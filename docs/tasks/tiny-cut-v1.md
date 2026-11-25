@@ -11,14 +11,15 @@
 ### 依赖关系图
 
 ```text
-Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载)
-  └──► Slice 01 (素材导入与体检)
-         ├──► Slice 02 (分级预处理：秒级转封装 & 硬件转 CFR)
-         └──► Slice 03 (单一磁性轨道基础、缩放与定位)
-                ├──► Slice 04 (中心预览、跨片段无缝连播与步进)
-                │      └──► Slice 05 (核心剪辑动作、丝滑动效与 100 步撤销)
-                ├──► Slice 06 (防冻帧唯一最优导出引擎)
-                └──► Slice 07 (简易工程保存与异常退出自动暂存恢复)
+Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载) [completed]
+  └──► Slice 00b (UI 基础设施：主题 Token、多语言、沉浸式标题栏与设置面板)
+         └──► Slice 01 (素材导入与体检)
+                ├──► Slice 02 (分级预处理：秒级转封装 & 硬件转 CFR)
+                └──► Slice 03 (单一磁性轨道基础、缩放与定位)
+                       ├──► Slice 04 (中心预览、跨片段无缝连播与步进)
+                       │      └──► Slice 05 (核心剪辑动作、丝滑动效与 100 步撤销)
+                       ├──► Slice 06 (防冻帧唯一最优导出引擎)
+                       └──► Slice 07 (简易工程保存与异常退出自动暂存恢复)
 ```
 
 ---
@@ -45,10 +46,39 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载)
 
 ---
 
-## Slice 01: 素材池导入、并发体检与缩略图
+## Slice 00b: UI 基础设施（主题 Token、多语言、沉浸式标题栏与设置面板）
 
 - **Status**: pending
 - **Blocked by**: Slice 00
+
+### What to build
+在正式铺开业务 UI 前，建立全应用统一的视觉 Token、多语言、沉浸式窗口外壳与极简设置持久化底座：
+1. **集中式样式变量与黑白双色主题（`internal/ui/theme`）**：
+   - 定义强类型 `Palette`、`Typography`（正文无衬线 + 等宽数字字体 Token）、`Spacing`、`Radius`、`Motion`（`120~180ms`）常量与解析器。
+   - 实现 `System`（跟随系统）/ `Dark`（默认深石墨暗房）/ `Light`（纯净浅色）三态主题，切换实时生效无需重启。
+2. **集中式多语言系统（`internal/i18n`）**：
+   - 定义强类型 `Key` 常量与 `zh-CN` / `en-US` 语言词典，支持 `Auto`（跟随系统）/ `zh-CN` / `en-US` 实时切换。
+   - 同步将 Slice 00 已实现的 `internal/ui/ffmpeg_setup.go` 迁入统一的 `theme` Token 与 `i18n` 文案，消除硬编码颜色与裸字符串。
+3. **沉浸式自定义标题栏（`internal/ui` + `internal/app`）**：
+   - 启用 MyGo 原生 `TitleBarHidden` + `36px` 顶栏，利用 `c.TitleBar()` 避让系统窗口控制按钮并用 `DragWindow()` 支持拖拽与双击最大化。
+   - 布局左区（`tiny-cut` 标识、工程名与未保存点占位、打开/保存快捷按钮）、中区（拖拽区 + 便携模式 `Portable` 轻徽标）、右区（黑白主题一键切换按钮 + 设置齿轮按钮 `Ctrl+,`）。
+4. **极简设置面板与持久化（`internal/settings` + `internal/ui`）**：
+   - 将配置原子写入 `<AppDataDir>\settings.json`（便携模式自动落 `<exe-dir>\data\settings.json`），含 **外观**（主题、语言）、**存储与引擎**（运行模式/数据目录打开、缓存大小与一键清理、退出自动清理开关、FFmpeg 命中路径与硬编器展示 + 重新检测）、**行为**（默认导出目录策略、导出后动作）。
+
+### Acceptance Criteria
+- [ ] 所有颜色、字号、间距、圆角、动效时长均收敛于 `internal/ui/theme`，`ffmpeg_setup.go` 及新 UI 无硬编码色值或裸文案
+- [ ] `internal/i18n` 支持 `Auto` / `zh-CN` / `en-US` 实时切换，单元测试强制校验所有语言包 Key 集合 100% 对齐
+- [ ] 主窗口采用沉浸式标题栏（保留 Windows 11 原生最小化/最大化/关闭按钮、阴影与圆角），空白区可拖动及双击最大化，便携模式下显示轻徽标
+- [ ] 标题栏一键切换黑白主题与设置面板（`Ctrl+,`）内修改主题/语言均即时刷新全界面，重启后通过 `settings.json` 完整保持
+- [ ] 设置面板完整呈现外观、存储与引擎（含缓存清理与 FFmpeg 状态复检）、行为三组配置，便携模式下 `settings.json` 严格写入 `<exe-dir>\data\settings.json`
+- [ ] 设置原子读写、默认值回退、主题解析与 i18n Key 完整性具备单元测试覆盖
+
+---
+
+## Slice 01: 素材池导入、并发体检与缩略图
+
+- **Status**: pending
+- **Blocked by**: Slice 00b
 
 ### What to build
 实现左侧素材池的端到端闭环：

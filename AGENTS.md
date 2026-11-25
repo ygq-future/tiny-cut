@@ -16,6 +16,7 @@
 - **Unified `out/` Artifact Root**: Route ALL binaries (`out/bin/`), coverage (`out/coverage/`), and release archives (`out/dist/`) strictly inside `out/`. Never run bare `go build` dropping executables at the root.
 - **Zero Foreign Runtimes**: All build, quality, packaging, and commit-validation automation stays in pure Go (`scripts/ctl/`). Never introduce Node, Python, or per-subdirectory `.ps1`/`.bat`/`.sh` scripts.
 - **Version SSOT**: Root `VERSION` is the single source of truth; build injects it via `-ldflags` into `tiny-cut/internal/app.Version` and `ctl quality --stage version` enforces parity.
+- **UI Tokens & i18n SSOT**: Never hardcode hex colors, typography, spacing, animation durations, or raw user-facing text in feature views. Always consume centralized constants from `internal/ui/theme` and strongly-typed keys from `internal/i18n`.
 
 ## Code Retrieval (XERJ)
 - XERJ prefix: `"tcut"`
