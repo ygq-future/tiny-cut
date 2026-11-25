@@ -12,26 +12,32 @@ import (
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/settings"
 	appUI "tiny-cut/internal/ui"
+	"tiny-cut/internal/ui/assets"
 	"tiny-cut/internal/ui/theme"
 )
 
-// Name is the canonical application name.
+// Name is the canonical application slug for directories, binaries, and CLI version output.
 const Name = "tiny-cut"
+
+// DisplayName is the canonical user-facing application name shown in window titles, UI, and tray.
+const DisplayName = "TinyCut"
 
 // Version is the application semantic version, overridden at build time via -ldflags.
 var Version = "0.1.0"
 
 // Metadata describes runtime build identity for diagnostics and CLI version output.
 type Metadata struct {
-	Name    string
-	Version string
+	Name        string
+	DisplayName string
+	Version     string
 }
 
 // NewMetadata returns the current application identity metadata.
 func NewMetadata() Metadata {
 	return Metadata{
-		Name:    Name,
-		Version: Version,
+		Name:        Name,
+		DisplayName: DisplayName,
+		Version:     Version,
 	}
 }
 
@@ -52,8 +58,12 @@ func DefaultWindowOptions(meta Metadata) mygo.WindowOptions {
 // WindowOptionsWithShell builds the main-window configuration with an immersive hidden title bar
 // backed by the given ShellState.
 func WindowOptionsWithShell(meta Metadata, shell *appUI.ShellState) mygo.WindowOptions {
+	title := meta.DisplayName
+	if title == "" {
+		title = DisplayName
+	}
 	return mygo.WindowOptions{
-		Title:             meta.Name,
+		Title:             title,
 		Width:             1280,
 		Height:            760,
 		MinWidth:          1024,
@@ -136,6 +146,7 @@ func Run() error {
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
+		applyProcessWindowIcons()
 		shell.BindWindowControls(
 			win.Minimize,
 			func() {
@@ -148,6 +159,25 @@ func Run() error {
 			win.IsMaximized,
 			win.Close,
 		)
+
+		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
+			{
+				Label: meta.DisplayName,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					win.Show()
+					win.Focus()
+				},
+			},
+			mygo.Separator(),
+			{Role: mygo.RoleQuit},
+		})
+		_, _ = mygo.NewTray(mygo.TrayOptions{
+			ID:             meta.Name,
+			Icon:           assets.TrayIconPNG(),
+			IconIsTemplate: true,
+			ToolTip:        meta.DisplayName,
+			Menu:           trayMenu,
+		})
 	})
 
 	runErr := mygo.App.Run()

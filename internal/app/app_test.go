@@ -18,9 +18,12 @@ func TestMetadataVersionString(t *testing.T) {
 
 func TestDefaultWindowOptions(t *testing.T) {
 	meta := NewMetadata()
+	if meta.DisplayName != DisplayName {
+		t.Fatalf("expected DisplayName %q, got %q", DisplayName, meta.DisplayName)
+	}
 	opts := DefaultWindowOptions(meta)
-	if opts.Title != Name {
-		t.Fatalf("expected Title %q, got %q", Name, opts.Title)
+	if opts.Title != DisplayName {
+		t.Fatalf("expected Title %q, got %q", DisplayName, opts.Title)
 	}
 	if opts.MinWidth != 1024 || opts.MinHeight != 640 {
 		t.Fatalf("expected minimum size 1024x640, got %dx%d", opts.MinWidth, opts.MinHeight)

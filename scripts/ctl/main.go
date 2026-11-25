@@ -57,6 +57,8 @@ func run(args []string) error {
 		return cmdQuality(root, args[1:])
 	case "pack":
 		return cmdPack(root)
+	case "icons":
+		return cmdIcons(root)
 	case "commit-msg":
 		if len(args) < 2 {
 			return errors.New("usage: go run ./scripts/ctl commit-msg <msg-file>")

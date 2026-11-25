@@ -103,7 +103,7 @@ const (
 
 var catalogs = map[Language]map[Key]string{
 	LangZhCN: {
-		KeyAppName:              "tiny-cut",
+		KeyAppName:              "TinyCut",
 		KeyUntitledProject:      "未命名工程",
 		KeyActionOpen:           "打开",
 		KeyActionSave:           "保存",
@@ -182,7 +182,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyAfterExportPlay:          "立即播放",
 	},
 	LangEnUS: {
-		KeyAppName:              "tiny-cut",
+		KeyAppName:              "TinyCut",
 		KeyUntitledProject:      "Untitled",
 		KeyActionOpen:           "Open",
 		KeyActionSave:           "Save",

@@ -4,5 +4,8 @@ vendor/
 *.min.css
 *.map
 *.svg
+*.png
+*.ico
+*.syso
 *.lock
 go.sum

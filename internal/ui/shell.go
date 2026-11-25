@@ -10,6 +10,7 @@ import (
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/settings"
+	"tiny-cut/internal/ui/assets"
 	"tiny-cut/internal/ui/components"
 	"tiny-cut/internal/ui/theme"
 )
@@ -270,15 +271,24 @@ func renderTitleBar(
 		Gap(theme.Spacing.SM).
 		AlignItems(mygoui.Center).
 		Children(func() {
-			// Left zone: brand, project name placeholder, compact open/save actions
+			// Left zone: brand icon, app name, project name placeholder, compact open/save actions
 			mygoui.Row(c).Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
-				mygoui.Text(c, i18n.T(lang, i18n.KeyAppName)).
-					FontSize(theme.Typography.SizeBase).
-					FontWeight(theme.Typography.WeightSemibold).
-					TextColor(pal.Text)
-				mygoui.Text(c, i18n.T(lang, i18n.KeyUntitledProject)).
-					FontSize(theme.Typography.SizeSM).
-					TextColor(pal.TextMuted)
+				mygoui.Row(c).Height(24).Gap(6).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Icon(c, assets.MarkSVG()).
+						Size(15, 15).
+						TextColor(pal.Text)
+					mygoui.Text(c, i18n.T(lang, i18n.KeyAppName)).
+						SingleLine().
+						FontSize(theme.Typography.SizeSM).
+						FontWeight(theme.Typography.WeightSemibold).
+						TextColor(pal.Text)
+				})
+				mygoui.Row(c).Height(24).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, i18n.T(lang, i18n.KeyUntitledProject)).
+						SingleLine().
+						FontSize(theme.Typography.SizeSM).
+						TextColor(pal.TextMuted)
+				})
 				components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSizeXS,

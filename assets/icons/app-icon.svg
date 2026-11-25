@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Minimalist obsidian squircle base -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#09090b"/>
+  <rect x="11" y="11" width="234" height="234" rx="53" fill="none" stroke="#27272a" stroke-width="6"/>
+
+  <!-- Left trimmed clip block -->
+  <rect x="44" y="88" width="66" height="80" rx="14" fill="#fafafa"/>
+  <!-- Right trimmed clip block (slightly muted zinc for depth) -->
+  <rect x="146" y="88" width="66" height="80" rx="14" fill="#d4d4d8"/>
+
+  <!-- Subtle film sprocket notches on clip edges -->
+  <rect x="56" y="102" width="12" height="10" rx="3" fill="#09090b"/>
+  <rect x="56" y="144" width="12" height="10" rx="3" fill="#09090b"/>
+  <rect x="188" y="102" width="12" height="10" rx="3" fill="#09090b"/>
+  <rect x="188" y="144" width="12" height="10" rx="3" fill="#09090b"/>
+
+  <!-- Central precision razor / playhead stem -->
+  <rect x="123" y="54" width="10" height="156" rx="5" fill="#fafafa"/>
+  <!-- Top playhead diamond / chevron head -->
+  <path d="M108 44 H148 L128 68 Z" fill="#fafafa"/>
+</svg>
