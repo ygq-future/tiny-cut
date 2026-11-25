@@ -25,7 +25,7 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载)
 
 ## Slice 00: 便携数据目录解析与 FFmpeg 探测/一键补齐
 
-- **Status**: pending
+- **Status**: completed
 - **Blocked by**: None
 
 ### What to build
@@ -37,11 +37,11 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载)
    - 底部提供离线/受限兜底：一键复制 `winget install Gyan.FFmpeg` 命令、一键打开 `<AppDataDir>\bin\` 目录手动放入、以及「重新检测」按钮。
 
 ### Acceptance Criteria
-- [ ] 存在同级 `portable` 标记时，数据根目录严格解析为 `<exe-dir>\data\` 且不写入 `%LOCALAPPDATA%`；无标记时解析为 `%LOCALAPPDATA%\tiny-cut\`
-- [ ] `ffmpeg` / `ffprobe` 按 `PATH` → `<exe-dir>\bin\` → `<AppDataDir>\bin\` 顺序准确命中，系统已安装时零等待直接复用
-- [ ] 缺失时展示极简引导层；点击一键下载可实时显示等宽进度、支持安全取消，下载完成后仅解压 `ffmpeg.exe` 与 `ffprobe.exe` 至 `<AppDataDir>\bin\` 并自动进入主界面
-- [ ] 提供 `winget` 命令一键复制、打开 `bin/` 目录与重新检测按钮，网络失败时给出可读中文提示
-- [ ] 便携/标准目录解析、多路径查找优先级与 zip 精确提取逻辑具备单元测试覆盖（使用本地 mock HTTP/zip 夹具，不依赖外网）
+- [x] 存在同级 `portable` 标记时，数据根目录严格解析为 `<exe-dir>\data\` 且不写入 `%LOCALAPPDATA%`；无标记时解析为 `%LOCALAPPDATA%\tiny-cut\`
+- [x] `ffmpeg` / `ffprobe` 按 `PATH` → `<exe-dir>\bin\` → `<AppDataDir>\bin\` 顺序准确命中，系统已安装时零等待直接复用
+- [x] 缺失时展示极简引导层；点击一键下载可实时显示等宽进度、支持安全取消，下载完成后仅解压 `ffmpeg.exe` 与 `ffprobe.exe` 至 `<AppDataDir>\bin\` 并自动进入主界面
+- [x] 提供 `winget` 命令一键复制、打开 `bin/` 目录与重新检测按钮，网络失败时给出可读中文提示
+- [x] 便携/标准目录解析、多路径查找优先级与 zip 精确提取逻辑具备单元测试覆盖（使用本地 mock HTTP/zip 夹具，不依赖外网）
 
 ---
 
