@@ -1,0 +1,39 @@
+# tiny-cut Architecture
+
+`tiny-cut` is a Windows x64 single-track video trimming and concatenation desktop application built in pure Go (`github.com/egoist/mygo` native Direct3D 11 GPU UI + `ui/video` Media Foundation) backed by external `ffmpeg` / `ffprobe`.
+
+## Repository Topology
+
+```text
+tiny-cut/
+├── cmd/tiny-cut/        # Executable entrypoint (flags, version output, MyGo app bootstrap)
+├── internal/
+│   └── app/             # Application metadata, version SSOT injection & hollow lifecycle stub
+├── scripts/ctl/         # Native Go root runner (build, test, quality, pack, commit validation)
+├── docs/
+│   ├── requirements.md  # Product requirements & UX specification
+│   ├── architecture.md  # This document: boundaries & invariants
+│   ├── quality.md       # Unified Quality & LSP Gate contract
+│   ├── adr/             # Architecture Decision Records
+│   └── tasks/           # Vertical implementation slices
+├── .githooks/           # Local Git hook shims (pre-commit, commit-msg)
+├── .github/             # CI & Release workflows + release-note template
+├── out/                 # [GITIGNORED] Single output root (bin/, coverage/, dist/)
+└── VERSION              # Canonical application version SSOT
+```
+
+## Planned Module Boundaries (Future Slices)
+
+As vertical slices in [docs/tasks/tiny-cut-v1.md](tasks/tiny-cut-v1.md) are implemented, business packages will live under `internal/` with strict unidirectional dependencies:
+
+- `internal/media`: `ffprobe` inspection, VFR/compatibility diagnosis, thumbnail extraction, remux/CFR preprocessing, and single-standard anti-freeze export pipeline.
+- `internal/timeline`: Single magnetic timeline domain model, In/Out trim, split, ripple trim, reorder, and 100-step undo/redo state machine.
+- `internal/project`: Lightweight `.tinycut.json` serialization and debounced atomic `autosave.json` crash recovery.
+- `internal/ui`: MyGo native GPU layout (left media bin, center `ui/video` preview, bottom `ui.Canvas` timeline with 120–180ms transition animations).
+
+## Core Invariants
+
+1. **Pure Go / Zero Foreign Runtimes**: Application code, build orchestration, quality checks, and packaging all run strictly on the Go toolchain (`CGO_ENABLED=0` compatible).
+2. **Single Artifact Root (`out/`)**: All binaries (`out/bin/`), coverage profiles (`out/coverage/`), and release archives (`out/dist/`) are routed into `out/`.
+3. **Version SSOT**: Root `VERSION` is the single source of truth; `scripts/ctl` injects it into `tiny-cut/internal/app.Version` via `-ldflags` and enforces `RELEASE_TAG` parity.
+4. **Anti-Freeze Guarantee**: Export defaults to a single canonical CFR H.264 + 48kHz Stereo AAC MP4 pipeline with automatic hardware encoder selection (`h264_nvenc` -> `h264_qsv` -> `h264_amf` -> `libx264`), reserving stream-copy concat strictly for verified identical-spec CFR clips.

@@ -1,0 +1,23 @@
+# Unified build, cache, coverage & artifact root
+/out/
+
+# Go vendor / local test binaries
+vendor/
+*.test
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.idea/
+.vscode/

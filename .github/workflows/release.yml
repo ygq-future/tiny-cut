@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Pinned Go Quality Tools
+        shell: pwsh
+        run: |
+          go install golang.org/x/tools/gopls@v0.23.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+
+      - name: Verify Tag Matches Canonical Version SSOT & Run Quality Gate
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: go run ./scripts/ctl quality
+
+      - name: Package Windows Release Artifact into out/dist
+        shell: pwsh
+        run: go run ./scripts/ctl pack
+
+      - name: Create Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES_FILE=".github/release-note/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            NOTES_FILE=".github/release-note/template.md"
+          fi
+          gh release create "$GITHUB_REF_NAME" out/dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$NOTES_FILE" \
+            --draft

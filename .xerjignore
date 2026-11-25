@@ -1,0 +1,8 @@
+out/
+vendor/
+*.min.js
+*.min.css
+*.map
+*.svg
+*.lock
+go.sum

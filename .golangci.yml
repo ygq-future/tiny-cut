@@ -1,0 +1,34 @@
+version: "2"
+
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - gocritic
+    - misspell
+    - nilerr
+    - prealloc
+    - revive
+    - unconvert
+    - unparam
+    - wastedassign
+  settings:
+    revive:
+      rules:
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: error-strings
+        - name: error-naming
+        - name: var-declaration
+  exclusions:
+    generated: lax
+
+formatters:
+  enable:
+    - gofmt
