@@ -14,7 +14,9 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/ui/theme"
 )
 
 func buildTestZip(t *testing.T) []byte {
@@ -54,7 +56,7 @@ func TestFFmpegSetupUI_CopyWingetAndOpenDir(t *testing.T) {
 	})
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
-		RenderFFmpegSetup(c, state)
+		RenderFFmpegSetup(c, state, theme.Resolve(theme.ModeDark, true), i18n.LangZhCN)
 	}, 960, 640)
 
 	if !tester.HasText("需要 FFmpeg 媒体引擎") {
@@ -114,7 +116,7 @@ func TestFFmpegSetupUI_OneClickDownloadTransitionsToReady(t *testing.T) {
 			mygoui.Text(c, "MAIN_WORKSPACE_READY")
 			return
 		}
-		RenderFFmpegSetup(c, state)
+		RenderFFmpegSetup(c, state, theme.Resolve(theme.ModeDark, true), i18n.LangZhCN)
 	}, 960, 640)
 
 	if err := tester.Click("一键下载 FFmpeg"); err != nil {

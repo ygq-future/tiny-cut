@@ -1,0 +1,78 @@
+package theme
+
+import (
+	"testing"
+	"time"
+)
+
+func TestResolveThemeModes(t *testing.T) {
+	if !Resolve(ModeDark, false).Dark {
+		t.Fatal("ModeDark should always resolve to dark palette")
+	}
+	if Resolve(ModeLight, true).Dark {
+		t.Fatal("ModeLight should always resolve to light palette")
+	}
+	if !Resolve(ModeSystem, true).Dark {
+		t.Fatal("ModeSystem with systemDark=true should resolve to dark palette")
+	}
+	if Resolve(ModeSystem, false).Dark {
+		t.Fatal("ModeSystem with systemDark=false should resolve to light palette")
+	}
+	if !Resolve(Mode("unknown"), false).Dark {
+		t.Fatal("unknown mode should fall back to dark palette")
+	}
+}
+
+func TestToggleDarkLight(t *testing.T) {
+	if got := ToggleDarkLight(ModeDark, false); got != ModeLight {
+		t.Fatalf("expected ModeLight, got %q", got)
+	}
+	if got := ToggleDarkLight(ModeLight, true); got != ModeDark {
+		t.Fatalf("expected ModeDark, got %q", got)
+	}
+	if got := ToggleDarkLight(ModeSystem, true); got != ModeLight {
+		t.Fatalf("expected ModeLight when system is dark, got %q", got)
+	}
+	if got := ToggleDarkLight(ModeSystem, false); got != ModeDark {
+		t.Fatalf("expected ModeDark when system is light, got %q", got)
+	}
+}
+
+func TestToMyGoThemeAndTokens(t *testing.T) {
+	dark := ToMyGoTheme(Resolve(ModeDark, false))
+	if !dark.Dark {
+		t.Fatal("expected MyGo theme Dark=true")
+	}
+	light := ToMyGoTheme(Resolve(ModeLight, true))
+	if light.Dark {
+		t.Fatal("expected MyGo theme Dark=false")
+	}
+	if dark.Background == light.Background {
+		t.Fatal("dark and light background colors must differ")
+	}
+	if Motion.Fast < 120*time.Millisecond || Motion.Smooth > 180*time.Millisecond {
+		t.Fatalf("motion tokens out of 120-180ms range: %+v", Motion)
+	}
+	if Spacing.TitleBarHeight != 36 {
+		t.Fatalf("expected 36px titlebar height, got %v", Spacing.TitleBarHeight)
+	}
+}
+
+func TestMonochromeAccentConstraint(t *testing.T) {
+	for _, pal := range []Palette{Resolve(ModeDark, true), Resolve(ModeLight, false)} {
+		for name, c := range map[string]struct{ r, g, b uint8 }{
+			"Accent":        {pal.Accent.R, pal.Accent.G, pal.Accent.B},
+			"AccentHover":   {pal.AccentHover.R, pal.AccentHover.G, pal.AccentHover.B},
+			"AccentPressed": {pal.AccentPressed.R, pal.AccentPressed.G, pal.AccentPressed.B},
+			"AccentText":    {pal.AccentText.R, pal.AccentText.G, pal.AccentText.B},
+			"Focus":         {pal.Focus.R, pal.Focus.G, pal.Focus.B},
+			"Selection":     {pal.Selection.R, pal.Selection.G, pal.Selection.B},
+		} {
+			hi := max(c.r, max(c.g, c.b))
+			lo := min(c.r, min(c.g, c.b))
+			if hi-lo > 12 {
+				t.Errorf("dark=%v %s must be monochrome neutral (got RGB %d, %d, %d)", pal.Dark, name, c.r, c.g, c.b)
+			}
+		}
+	}
+}

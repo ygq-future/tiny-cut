@@ -48,7 +48,7 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载) [completed]
 
 ## Slice 00b: UI 基础设施（主题 Token、多语言、沉浸式标题栏与设置面板）
 
-- **Status**: pending
+- **Status**: completed
 - **Blocked by**: Slice 00
 
 ### What to build
@@ -66,12 +66,12 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载) [completed]
    - 将配置原子写入 `<AppDataDir>\settings.json`（便携模式自动落 `<exe-dir>\data\settings.json`），含 **外观**（主题、语言）、**存储与引擎**（运行模式/数据目录打开、缓存大小与一键清理、退出自动清理开关、FFmpeg 命中路径与硬编器展示 + 重新检测）、**行为**（默认导出目录策略、导出后动作）。
 
 ### Acceptance Criteria
-- [ ] 所有颜色、字号、间距、圆角、动效时长均收敛于 `internal/ui/theme`，`ffmpeg_setup.go` 及新 UI 无硬编码色值或裸文案
-- [ ] `internal/i18n` 支持 `Auto` / `zh-CN` / `en-US` 实时切换，单元测试强制校验所有语言包 Key 集合 100% 对齐
-- [ ] 主窗口采用沉浸式标题栏（保留 Windows 11 原生最小化/最大化/关闭按钮、阴影与圆角），空白区可拖动及双击最大化，便携模式下显示轻徽标
-- [ ] 标题栏一键切换黑白主题与设置面板（`Ctrl+,`）内修改主题/语言均即时刷新全界面，重启后通过 `settings.json` 完整保持
-- [ ] 设置面板完整呈现外观、存储与引擎（含缓存清理与 FFmpeg 状态复检）、行为三组配置，便携模式下 `settings.json` 严格写入 `<exe-dir>\data\settings.json`
-- [ ] 设置原子读写、默认值回退、主题解析与 i18n Key 完整性具备单元测试覆盖
+- [x] 所有颜色、字号、间距、圆角、动效时长均收敛于 `internal/ui/theme`，`ffmpeg_setup.go` 及新 UI 无硬编码色值或裸文案
+- [x] `internal/i18n` 支持 `Auto` / `zh-CN` / `en-US` 实时切换，单元测试强制校验所有语言包 Key 集合 100% 对齐
+- [x] 主窗口采用沉浸式标题栏（保留 Windows 11 原生最小化/最大化/关闭按钮、阴影与圆角），空白区可拖动及双击最大化，便携模式下显示轻徽标
+- [x] 标题栏一键切换黑白主题与设置面板（`Ctrl+,`）内修改主题/语言均即时刷新全界面，重启后通过 `settings.json` 完整保持
+- [x] 设置面板完整呈现外观、存储与引擎（含缓存清理与 FFmpeg 状态复检）、行为三组配置，便携模式下 `settings.json` 严格写入 `<exe-dir>\data\settings.json`
+- [x] 设置原子读写、默认值回退、主题解析与 i18n Key 完整性具备单元测试覆盖
 
 ---
 

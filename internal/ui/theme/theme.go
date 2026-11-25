@@ -1,0 +1,264 @@
+package theme
+
+import (
+	"strings"
+	"time"
+
+	mygoui "github.com/egoist/mygo/ui"
+)
+
+// Mode selects the color theme preference.
+type Mode string
+
+const (
+	ModeSystem Mode = "system"
+	ModeDark   Mode = "dark"
+	ModeLight  Mode = "light"
+)
+
+// WindowBackgroundCSS is the initial window background before the first frame paints.
+const WindowBackgroundCSS = "light-dark(#ffffff, #09090b)"
+
+// Palette holds all semantic colors for a resolved light or dark theme.
+// All primary highlights, accents, focus rings, and selections are strictly
+// monochrome (shadcn-style black/white/neutral zinc).
+type Palette struct {
+	Dark            bool
+	Background      mygoui.Color
+	Surface         mygoui.Color
+	SurfaceElevated mygoui.Color
+	SurfaceHover    mygoui.Color
+	SurfacePressed  mygoui.Color
+	Border          mygoui.Color
+	Text            mygoui.Color
+	TextMuted       mygoui.Color
+	Accent          mygoui.Color
+	AccentHover     mygoui.Color
+	AccentPressed   mygoui.Color
+	AccentText      mygoui.Color
+	Focus           mygoui.Color
+	Selection       mygoui.Color
+	Danger          mygoui.Color
+	Warning         mygoui.Color
+	Success         mygoui.Color
+	BadgeBg         mygoui.Color
+	BadgeText       mygoui.Color
+	TitleBarBg      mygoui.Color
+	TitleBarBorder  mygoui.Color
+}
+
+// TypographyTokens defines centralized font families, sizes, weights, and features.
+type TypographyTokens struct {
+	SansFamily     string
+	MonoFamily     string
+	TabularNums    string
+	SizeXS         float32
+	SizeSM         float32
+	SizeBase       float32
+	SizeMD         float32
+	SizeLG         float32
+	SizeXL         float32
+	WeightNormal   int
+	WeightMedium   int
+	WeightSemibold int
+}
+
+// SpacingTokens defines centralized layout spacing and chrome dimensions in DIPs.
+type SpacingTokens struct {
+	XS             float32
+	SM             float32
+	MD             float32
+	LG             float32
+	XL             float32
+	TitleBarHeight float32
+	ModalMaxWidth  float32
+	CardMaxWidth   float32
+}
+
+// RadiusTokens defines centralized corner radii in DIPs.
+type RadiusTokens struct {
+	SM   float32
+	MD   float32
+	LG   float32
+	XL   float32
+	Pill float32
+}
+
+// MotionTokens defines centralized UI animation durations (120–180ms).
+type MotionTokens struct {
+	Fast     time.Duration
+	Standard time.Duration
+	Smooth   time.Duration
+}
+
+// Typography is the single source of truth for text styling across the app.
+var Typography = TypographyTokens{
+	SansFamily:     "",
+	MonoFamily:     "Cascadia Mono",
+	TabularNums:    "tnum",
+	SizeXS:         11,
+	SizeSM:         12,
+	SizeBase:       13,
+	SizeMD:         14,
+	SizeLG:         16,
+	SizeXL:         18,
+	WeightNormal:   400,
+	WeightMedium:   500,
+	WeightSemibold: 600,
+}
+
+// Spacing is the single source of truth for spacing and chrome dimensions.
+var Spacing = SpacingTokens{
+	XS:             4,
+	SM:             8,
+	MD:             12,
+	LG:             16,
+	XL:             24,
+	TitleBarHeight: 36,
+	ModalMaxWidth:  540,
+	CardMaxWidth:   480,
+}
+
+// Radius is the single source of truth for corner radii.
+var Radius = RadiusTokens{
+	SM:   4,
+	MD:   6,
+	LG:   8,
+	XL:   12,
+	Pill: 999,
+}
+
+// Motion is the single source of truth for transition durations.
+var Motion = MotionTokens{
+	Fast:     120 * time.Millisecond,
+	Standard: 150 * time.Millisecond,
+	Smooth:   180 * time.Millisecond,
+}
+
+var darkPalette = Palette{
+	Dark:            true,
+	Background:      mygoui.Hex("#09090b"),
+	Surface:         mygoui.Hex("#111113"),
+	SurfaceElevated: mygoui.Hex("#18181b"),
+	SurfaceHover:    mygoui.Hex("#27272a"),
+	SurfacePressed:  mygoui.Hex("#3f3f46"),
+	Border:          mygoui.Hex("#27272a"),
+	Text:            mygoui.Hex("#fafafa"),
+	TextMuted:       mygoui.Hex("#a1a1aa"),
+	Accent:          mygoui.Hex("#fafafa"),
+	AccentHover:     mygoui.Hex("#e4e4e7"),
+	AccentPressed:   mygoui.Hex("#d4d4d8"),
+	AccentText:      mygoui.Hex("#09090b"),
+	Focus:           mygoui.Hex("#d4d4d8"),
+	Selection:       mygoui.Hex("#3f3f46"),
+	Danger:          mygoui.Hex("#ef4444"),
+	Warning:         mygoui.Hex("#f59e0b"),
+	Success:         mygoui.Hex("#22c55e"),
+	BadgeBg:         mygoui.Hex("#27272a"),
+	BadgeText:       mygoui.Hex("#e4e4e7"),
+	TitleBarBg:      mygoui.Hex("#09090b"),
+	TitleBarBorder:  mygoui.Hex("#27272a"),
+}
+
+var lightPalette = Palette{
+	Dark:            false,
+	Background:      mygoui.Hex("#ffffff"),
+	Surface:         mygoui.Hex("#ffffff"),
+	SurfaceElevated: mygoui.Hex("#f4f4f5"),
+	SurfaceHover:    mygoui.Hex("#e4e4e7"),
+	SurfacePressed:  mygoui.Hex("#d4d4d8"),
+	Border:          mygoui.Hex("#e4e4e7"),
+	Text:            mygoui.Hex("#09090b"),
+	TextMuted:       mygoui.Hex("#71717a"),
+	Accent:          mygoui.Hex("#18181b"),
+	AccentHover:     mygoui.Hex("#27272a"),
+	AccentPressed:   mygoui.Hex("#3f3f46"),
+	AccentText:      mygoui.Hex("#fafafa"),
+	Focus:           mygoui.Hex("#18181b"),
+	Selection:       mygoui.Hex("#e4e4e7"),
+	Danger:          mygoui.Hex("#dc2626"),
+	Warning:         mygoui.Hex("#d97706"),
+	Success:         mygoui.Hex("#16a34a"),
+	BadgeBg:         mygoui.Hex("#f4f4f5"),
+	BadgeText:       mygoui.Hex("#27272a"),
+	TitleBarBg:      mygoui.Hex("#fafafa"),
+	TitleBarBorder:  mygoui.Hex("#e4e4e7"),
+}
+
+// ParseMode converts a raw string into a valid Mode, falling back to ModeDark.
+func ParseMode(s string) Mode {
+	switch Mode(strings.ToLower(strings.TrimSpace(s))) {
+	case ModeSystem:
+		return ModeSystem
+	case ModeDark:
+		return ModeDark
+	case ModeLight:
+		return ModeLight
+	default:
+		return ModeDark
+	}
+}
+
+// NormalizeMode ensures m is one of the supported Mode constants.
+func NormalizeMode(m Mode) Mode {
+	return ParseMode(string(m))
+}
+
+// Resolve returns the concrete Palette for the requested theme mode and system dark flag.
+func Resolve(mode Mode, systemDark bool) Palette {
+	switch NormalizeMode(mode) {
+	case ModeLight:
+		return lightPalette
+	case ModeDark:
+		return darkPalette
+	case ModeSystem:
+		if systemDark {
+			return darkPalette
+		}
+		return lightPalette
+	default:
+		return darkPalette
+	}
+}
+
+// ToggleDarkLight switches between explicit Dark and Light modes based on the current resolved state.
+func ToggleDarkLight(mode Mode, systemDark bool) Mode {
+	if Resolve(mode, systemDark).Dark {
+		return ModeLight
+	}
+	return ModeDark
+}
+
+// ToMyGoTheme converts a Palette into a configured *mygoui.Theme.
+func ToMyGoTheme(p Palette) *mygoui.Theme {
+	var base *mygoui.Theme
+	if p.Dark {
+		base = mygoui.DarkTheme()
+	} else {
+		base = mygoui.LightTheme()
+	}
+	t := *base
+	t.Dark = p.Dark
+	t.Background = p.Background
+	t.Surface = p.Surface
+	t.SurfaceHover = p.SurfaceHover
+	t.SurfacePressed = p.SurfacePressed
+	t.Border = p.Border
+	t.Text = p.Text
+	t.TextMuted = p.TextMuted
+	t.Accent = p.Accent
+	t.AccentHover = p.AccentHover
+	t.AccentPressed = p.AccentPressed
+	t.AccentText = p.AccentText
+	t.InactiveAccent = p.SurfacePressed
+	t.Focus = p.Focus
+	t.Selection = p.Selection
+	t.Danger = p.Danger
+	t.Warning = p.Warning
+	t.Success = p.Success
+	t.Radius = Radius.MD
+	t.Spacing = Spacing.XS
+	t.FontSize = Typography.SizeBase
+	t.Font = Typography.SansFamily
+	return &t
+}

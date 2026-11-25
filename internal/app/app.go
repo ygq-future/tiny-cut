@@ -8,8 +8,11 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/settings"
 	appUI "tiny-cut/internal/ui"
+	"tiny-cut/internal/ui/theme"
 )
 
 // Name is the canonical application name.
@@ -39,28 +42,29 @@ func (m Metadata) VersionString() string {
 
 // DefaultWindowOptions builds the baseline main-window configuration for tiny-cut.
 func DefaultWindowOptions(meta Metadata) mygo.WindowOptions {
-	return WindowOptionsWithSetup(meta, nil)
+	shell := appUI.NewShellState(appUI.ShellConfig{
+		AppVersion: meta.Version,
+		Initial:    settings.Default(),
+	})
+	return WindowOptionsWithShell(meta, shell)
 }
 
-// WindowOptionsWithSetup builds the main-window configuration, rendering the
-// FFmpeg setup overlay when setup is non-nil and binaries are not yet ready.
-func WindowOptionsWithSetup(meta Metadata, setup *appUI.FFmpegSetupState) mygo.WindowOptions {
+// WindowOptionsWithShell builds the main-window configuration with an immersive hidden title bar
+// backed by the given ShellState.
+func WindowOptionsWithShell(meta Metadata, shell *appUI.ShellState) mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:           meta.Name,
-		Width:           1280,
-		Height:          760,
-		MinWidth:        1024,
-		MinHeight:       640,
-		BackgroundColor: "light-dark(#f5f5f7, #141416)",
-		StateKey:        "main",
+		Title:             meta.Name,
+		Width:             1280,
+		Height:            760,
+		MinWidth:          1024,
+		MinHeight:         640,
+		TitleBarStyle:     mygo.TitleBarHidden,
+		TitleBarHeight:    int(theme.Spacing.TitleBarHeight),
+		HideWindowButtons: true,
+		BackgroundColor:   theme.WindowBackgroundCSS,
+		StateKey:          "main",
 		Content: mygoui.View(func(c *mygoui.Context) {
-			if setup != nil && !setup.Ready() {
-				appUI.RenderFFmpegSetup(c, setup)
-				return
-			}
-			mygoui.Column(c).Fill().Center().Gap(8).Children(func() {
-				mygoui.Text(c, meta.VersionString())
-			})
+			appUI.RenderShell(c, shell)
 		}),
 	}
 }
@@ -77,13 +81,24 @@ func Run() error {
 		return fmt.Errorf("prepare data directories: %w", err)
 	}
 
+	settingsPath := settings.FilePath(paths.Root)
+	loadedSettings, _ := settings.Load(settingsPath)
+
 	discover := func() media.Binaries {
 		return media.DiscoverBinaries(media.DiscoverOptions{
 			ExeDir:        paths.ExeDir,
 			AppDataBinDir: paths.BinDir,
 		})
 	}
+	openDir := func(dir string) error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return mygo.Shell.OpenPath(dir)
+	}
+
 	initialBins := discover()
+	var shell *appUI.ShellState
 
 	var setupState *appUI.FFmpegSetupState
 	if !initialBins.Ready() {
@@ -96,17 +111,48 @@ func Run() error {
 					OnProgress: onProgress,
 				})
 			},
-			OpenDir: func(dir string) error {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					return err
+			OpenDir: openDir,
+			OnReady: func(bins media.Binaries) {
+				if shell != nil {
+					shell.UpdateBinaries(bins)
 				}
-				return mygo.Shell.OpenPath(dir)
 			},
 		})
 	}
 
-	mygo.App.WhenReady(func() {
-		mygo.NewWindow(WindowOptionsWithSetup(meta, setupState))
+	shell = appUI.NewShellState(appUI.ShellConfig{
+		AppVersion:   meta.Version,
+		DataRoot:     paths.Root,
+		CacheDir:     paths.CacheDir,
+		Portable:     paths.Portable,
+		SystemLocale: i18n.DetectSystemLocale(),
+		SettingsPath: settingsPath,
+		Initial:      loadedSettings,
+		InitialBins:  initialBins,
+		Setup:        setupState,
+		Discover:     discover,
+		OpenDir:      openDir,
 	})
-	return mygo.App.Run()
+
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
+		shell.BindWindowControls(
+			win.Minimize,
+			func() {
+				if win.IsMaximized() {
+					win.Unmaximize()
+				} else {
+					win.Maximize()
+				}
+			},
+			win.IsMaximized,
+			win.Close,
+		)
+	})
+
+	runErr := mygo.App.Run()
+	if shell.Settings().ClearCacheOnExit {
+		_ = settings.ClearDir(paths.CacheDir)
+	}
+	return runErr
 }

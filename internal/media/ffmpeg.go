@@ -390,3 +390,31 @@ func FormatUserError(err error) string {
 		return "下载失败，请检查网络连接或使用下方离线方式：" + msg
 	}
 }
+
+// ParseBestEncoder selects the highest-priority H.264 encoder from `ffmpeg -encoders` output.
+// Priority order: h264_nvenc -> h264_qsv -> h264_amf -> libx264.
+func ParseBestEncoder(encodersOutput string) string {
+	for _, candidate := range []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"} {
+		if strings.Contains(encodersOutput, candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// DetectBestEncoder queries ffmpegPath for available H.264 encoders and returns the best match.
+func DetectBestEncoder(ctx context.Context, ffmpegPath string) string {
+	if ffmpegPath == "" {
+		return ""
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, ffmpegPath, "-hide_banner", "-encoders")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return ParseBestEncoder(string(out))
+}

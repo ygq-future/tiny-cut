@@ -2,15 +2,17 @@ package ui
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"strings"
 	"sync"
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/ui/components"
+	"tiny-cut/internal/ui/theme"
 )
-
-const monoFontFamily = "Cascadia Mono"
 
 // FFmpegSetupConfig configures callbacks and target paths for FFmpegSetupState.
 type FFmpegSetupConfig struct {
@@ -19,6 +21,25 @@ type FFmpegSetupConfig struct {
 	Download func(ctx context.Context, onProgress func(media.DownloadProgress)) error
 	OpenDir  func(dir string) error
 	OnReady  func(bins media.Binaries)
+}
+
+type localizedMsg struct {
+	key  i18n.Key
+	args []any
+}
+
+func (m localizedMsg) empty() bool {
+	return m.key == ""
+}
+
+func (m localizedMsg) render(lang i18n.Language) string {
+	if m.key == "" {
+		return ""
+	}
+	if len(m.args) == 0 {
+		return i18n.T(lang, m.key)
+	}
+	return i18n.Tf(lang, m.key, m.args...)
 }
 
 // FFmpegSetupState manages the state of the missing-FFmpeg setup overlay.
@@ -30,8 +51,8 @@ type FFmpegSetupState struct {
 	downloading bool
 	progress    media.DownloadProgress
 	cancelFn    context.CancelFunc
-	errMsg      string
-	statusMsg   string
+	errMsg      localizedMsg
+	statusMsg   localizedMsg
 }
 
 // NewFFmpegSetupState creates a new setup overlay controller with initial discovery results.
@@ -66,11 +87,11 @@ func (s *FFmpegSetupState) Redetect(services mygoui.Services) bool {
 	s.mu.Lock()
 	s.bins = bins
 	if bins.Ready() {
-		s.errMsg = ""
-		s.statusMsg = ""
+		s.errMsg = localizedMsg{}
+		s.statusMsg = localizedMsg{}
 	} else {
-		s.errMsg = ""
-		s.statusMsg = "仍未检测到完整的 ffmpeg.exe 与 ffprobe.exe"
+		s.errMsg = localizedMsg{}
+		s.statusMsg = localizedMsg{key: i18n.KeyFFmpegStillMissing}
 	}
 	s.mu.Unlock()
 
@@ -95,8 +116,8 @@ func (s *FFmpegSetupState) StartDownload(services mygoui.Services) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.downloading = true
 	s.cancelFn = cancel
-	s.errMsg = ""
-	s.statusMsg = ""
+	s.errMsg = localizedMsg{}
+	s.statusMsg = localizedMsg{}
 	s.progress = media.DownloadProgress{Stage: media.StageDownloading, Total: -1}
 	s.mu.Unlock()
 
@@ -114,7 +135,7 @@ func (s *FFmpegSetupState) StartDownload(services mygoui.Services) {
 		s.downloading = false
 		s.cancelFn = nil
 		if err != nil {
-			s.errMsg = media.FormatUserError(err)
+			s.errMsg = classifyDownloadError(err)
 			s.mu.Unlock()
 			services.Invalidate()
 			return
@@ -123,7 +144,7 @@ func (s *FFmpegSetupState) StartDownload(services mygoui.Services) {
 
 		if !s.Redetect(services) {
 			s.mu.Lock()
-			s.errMsg = "下载完成但未能验证 ffmpeg.exe 与 ffprobe.exe，请检查 bin 目录"
+			s.errMsg = localizedMsg{key: i18n.KeyFFmpegVerifyFailed}
 			s.mu.Unlock()
 			services.Invalidate()
 		}
@@ -140,9 +161,8 @@ func (s *FFmpegSetupState) CancelDownload() {
 	}
 }
 
-// RenderFFmpegSetup renders the minimal missing-FFmpeg setup overlay.
-func RenderFFmpegSetup(c *mygoui.Context, s *FFmpegSetupState) {
-	theme := c.Theme()
+// RenderFFmpegSetup renders the minimal missing-FFmpeg setup overlay using centralized theme and i18n.
+func RenderFFmpegSetup(c *mygoui.Context, s *FFmpegSetupState, pal theme.Palette, lang i18n.Language) {
 	services := c.Services()
 
 	s.mu.Lock()
@@ -153,81 +173,113 @@ func RenderFFmpegSetup(c *mygoui.Context, s *FFmpegSetupState) {
 	statusMsg := s.statusMsg
 	s.mu.Unlock()
 
-	mygoui.Column(c).Fill().Center().Padding(24).Children(func() {
+	mygoui.Column(c).Fill().Center().Padding(theme.Spacing.XL).Background(pal.Background).Children(func() {
 		mygoui.Column(c).
-			MaxWidth(480).
+			MaxWidth(theme.Spacing.CardMaxWidth).
 			FillWidth().
-			Padding(24).
-			Gap(16).
-			Background(theme.Surface).
-			Border(1, theme.Border).
-			Radius(12).
+			Padding(theme.Spacing.XL).
+			Gap(theme.Spacing.LG).
+			Background(pal.Surface).
+			Border(1, pal.Border).
+			Radius(theme.Radius.XL).
 			Children(func() {
 				// Header
-				mygoui.Column(c).Gap(6).Children(func() {
-					mygoui.Text(c, "需要 FFmpeg 媒体引擎").FontSize(18).FontWeight(600).TextColor(theme.Text)
-					mygoui.Text(c, missingSummary(bins)).FontSize(13).TextColor(theme.TextMuted)
+				mygoui.Column(c).Gap(theme.Spacing.XS).Children(func() {
+					mygoui.Text(c, i18n.T(lang, i18n.KeyFFmpegTitle)).
+						FontSize(theme.Typography.SizeXL).
+						FontWeight(theme.Typography.WeightSemibold).
+						TextColor(pal.Text)
+					mygoui.Text(c, i18n.T(lang, missingSummaryKey(bins))).
+						FontSize(theme.Typography.SizeBase).
+						TextColor(pal.TextMuted)
 				})
 
 				// Primary action or active progress
 				if downloading {
-					mygoui.Column(c).Gap(10).Children(func() {
+					mygoui.Column(c).Gap(theme.Spacing.SM).Children(func() {
 						frac := progressFraction(progress)
-						mygoui.Progress(c, frac).FillWidth().Height(8)
+						mygoui.Progress(c, frac).FillWidth().Height(theme.Spacing.SM)
 
-						mygoui.Row(c).FillWidth().Gap(8).Children(func() {
-							mygoui.Text(c, formatProgressLabel(progress)).
-								Font(monoFontFamily).
-								FontFeatures("tnum").
-								FontSize(12).
-								TextColor(theme.TextMuted).
+						mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).Children(func() {
+							mygoui.Text(c, formatProgressLabel(lang, progress)).
+								Font(theme.Typography.MonoFamily).
+								FontFeatures(theme.Typography.TabularNums).
+								FontSize(theme.Typography.SizeSM).
+								TextColor(pal.TextMuted).
 								Grow(1)
-							if mygoui.Button(c, "取消下载").Clicked() {
+							if components.Button(c, pal, i18n.T(lang, i18n.KeyFFmpegCancelBtn), components.ButtonOptions{
+								Variant: components.ButtonDefault,
+								Size:    components.ButtonSizeSM,
+							}).Clicked() {
 								s.CancelDownload()
 							}
 						})
 					})
-				} else if mygoui.Button(c, "一键下载 FFmpeg").
-					FillWidth().
-					Background(theme.Accent).
-					TextColor(theme.AccentText).
-					Clicked() {
+				} else if components.Button(c, pal, i18n.T(lang, i18n.KeyFFmpegDownloadBtn), components.ButtonOptions{
+					Variant:   components.ButtonPrimary,
+					Size:      components.ButtonSizeMD,
+					FillWidth: true,
+				}).Clicked() {
 					s.StartDownload(services)
 				}
 
 				// Error or status feedback
-				if errMsg != "" {
-					mygoui.Text(c, errMsg).FontSize(12).TextColor(theme.Danger)
-				} else if statusMsg != "" {
-					mygoui.Text(c, statusMsg).FontSize(12).TextColor(theme.TextMuted)
+				if !errMsg.empty() {
+					mygoui.Text(c, errMsg.render(lang)).
+						FontSize(theme.Typography.SizeSM).
+						TextColor(pal.Danger)
+				} else if !statusMsg.empty() {
+					mygoui.Text(c, statusMsg.render(lang)).
+						FontSize(theme.Typography.SizeSM).
+						TextColor(pal.TextMuted)
 				}
 
 				// Offline / manual fallback actions
 				mygoui.Column(c).
-					Gap(8).
-					Padding(12, 0, 0, 0).
+					Gap(theme.Spacing.SM).
+					Padding(theme.Spacing.MD, 0, 0, 0).
 					BorderWidth(1, 0, 0, 0).
-					BorderColor(theme.Border).
+					BorderColor(pal.Border).
 					Children(func() {
-						mygoui.Text(c, "离线或手动安装").FontSize(12).TextColor(theme.TextMuted)
-						mygoui.Row(c).FillWidth().Gap(8).Children(func() {
-							if mygoui.Button(c, "复制 winget 命令").Disabled(downloading).Clicked() {
+						mygoui.Text(c, i18n.T(lang, i18n.KeyFFmpegOfflineTitle)).
+							FontSize(theme.Typography.SizeSM).
+							TextColor(pal.TextMuted)
+						mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).Children(func() {
+							if components.Button(c, pal, i18n.T(lang, i18n.KeyFFmpegCopyWinget), components.ButtonOptions{
+								Variant:  components.ButtonDefault,
+								Size:     components.ButtonSizeSM,
+								Disabled: downloading,
+							}).Clicked() {
 								services.WriteClipboard(media.WingetInstallCommand)
 								s.mu.Lock()
-								s.errMsg = ""
-								s.statusMsg = "已复制: " + media.WingetInstallCommand
+								s.errMsg = localizedMsg{}
+								s.statusMsg = localizedMsg{
+									key:  i18n.KeyFFmpegCopiedPrefix,
+									args: []any{media.WingetInstallCommand},
+								}
 								s.mu.Unlock()
 							}
-							if mygoui.Button(c, "打开 bin 目录").Disabled(downloading).Clicked() {
+							if components.Button(c, pal, i18n.T(lang, i18n.KeyFFmpegOpenBinDir), components.ButtonOptions{
+								Variant:  components.ButtonDefault,
+								Size:     components.ButtonSizeSM,
+								Disabled: downloading,
+							}).Clicked() {
 								if s.cfg.OpenDir != nil {
 									if err := s.cfg.OpenDir(s.cfg.BinDir); err != nil {
 										s.mu.Lock()
-										s.errMsg = "无法打开目录：" + err.Error()
+										s.errMsg = localizedMsg{
+											key:  i18n.KeyFFmpegOpenDirFailed,
+											args: []any{err.Error()},
+										}
 										s.mu.Unlock()
 									}
 								}
 							}
-							if mygoui.Button(c, "重新检测").Disabled(downloading).Clicked() {
+							if components.Button(c, pal, i18n.T(lang, i18n.KeyFFmpegRedetect), components.ButtonOptions{
+								Variant:  components.ButtonDefault,
+								Size:     components.ButtonSizeSM,
+								Disabled: downloading,
+							}).Clicked() {
 								s.Redetect(services)
 							}
 						})
@@ -236,16 +288,16 @@ func RenderFFmpegSetup(c *mygoui.Context, s *FFmpegSetupState) {
 	})
 }
 
-func missingSummary(bins media.Binaries) string {
+func missingSummaryKey(bins media.Binaries) i18n.Key {
 	switch {
 	case bins.FFmpeg == "" && bins.FFprobe == "":
-		return "未检测到 ffmpeg.exe 与 ffprobe.exe，可一键下载官方精简版至应用目录。"
+		return i18n.KeyFFmpegMissingBoth
 	case bins.FFmpeg == "":
-		return "未检测到 ffmpeg.exe，可一键下载官方精简版至应用目录。"
+		return i18n.KeyFFmpegMissingFFmpeg
 	case bins.FFprobe == "":
-		return "未检测到 ffprobe.exe，可一键下载官方精简版至应用目录。"
+		return i18n.KeyFFmpegMissingFFprobe
 	default:
-		return "媒体引擎已就绪。"
+		return i18n.KeyFFmpegReady
 	}
 }
 
@@ -260,15 +312,35 @@ func progressFraction(p media.DownloadProgress) float64 {
 	return pct / 100
 }
 
-func formatProgressLabel(p media.DownloadProgress) string {
+func formatProgressLabel(lang i18n.Language, p media.DownloadProgress) string {
 	if p.Stage == media.StageExtracting {
-		return "正在解压 ffmpeg.exe 与 ffprobe.exe..."
+		return i18n.T(lang, i18n.KeyFFmpegExtracting)
 	}
 	pct := p.Percent()
 	speedMB := p.BytesPerSec / (1024 * 1024)
 	if pct >= 0 {
-		return fmt.Sprintf("下载中 %5.1f%% · %.2f MB/s", pct, speedMB)
+		return i18n.Tf(lang, i18n.KeyFFmpegDownloadingPct, pct, speedMB)
 	}
 	downloadedMB := float64(p.Downloaded) / (1024 * 1024)
-	return fmt.Sprintf("下载中 %.1f MB · %.2f MB/s", downloadedMB, speedMB)
+	return i18n.Tf(lang, i18n.KeyFFmpegDownloadingMB, downloadedMB, speedMB)
+}
+
+func classifyDownloadError(err error) localizedMsg {
+	if errors.Is(err, context.Canceled) {
+		return localizedMsg{key: i18n.KeyFFmpegErrCanceled}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return localizedMsg{key: i18n.KeyFFmpegErrTimeout}
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "HTTP "):
+		return localizedMsg{key: i18n.KeyFFmpegErrHTTP, args: []any{msg}}
+	case strings.Contains(msg, "open zip archive"):
+		return localizedMsg{key: i18n.KeyFFmpegErrCorruptZip}
+	case strings.Contains(msg, "archive missing required binaries"):
+		return localizedMsg{key: i18n.KeyFFmpegErrMissingBins}
+	default:
+		return localizedMsg{key: i18n.KeyFFmpegErrGeneric, args: []any{msg}}
+	}
 }
