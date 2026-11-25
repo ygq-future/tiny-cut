@@ -414,9 +414,46 @@ func cmdPack(root string) error {
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
 		return err
 	}
-	archiveName := fmt.Sprintf("tiny-cut-v%s-%s-%s.zip", ver, runtime.GOOS, runtime.GOARCH)
-	archivePath := filepath.Join(distDir, archiveName)
 
+	srcPath := binaryPath(root)
+	ext := filepath.Ext(srcPath)
+	standaloneName := fmt.Sprintf("tiny-cut-v%s-%s-%s%s", ver, runtime.GOOS, runtime.GOARCH, ext)
+	standalonePath := filepath.Join(distDir, standaloneName)
+	if err := copyFile(srcPath, standalonePath); err != nil {
+		return err
+	}
+
+	portableName := fmt.Sprintf("tiny-cut-v%s-%s-%s-portable.zip", ver, runtime.GOOS, runtime.GOARCH)
+	portablePath := filepath.Join(distDir, portableName)
+	if err := writePortableZip(portablePath, srcPath); err != nil {
+		return err
+	}
+
+	fmt.Printf("Packaged %s\nPackaged %s\n", standalonePath, portablePath)
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = in.Close()
+	}()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func writePortableZip(archivePath, srcBinPath string) error {
 	zipFile, err := os.Create(archivePath)
 	if err != nil {
 		return err
@@ -426,8 +463,8 @@ func cmdPack(root string) error {
 	}()
 
 	zw := zip.NewWriter(zipFile)
-	srcPath := binaryPath(root)
-	srcFile, err := os.Open(srcPath)
+
+	srcFile, err := os.Open(srcBinPath)
 	if err != nil {
 		_ = zw.Close()
 		return err
@@ -436,20 +473,27 @@ func cmdPack(root string) error {
 		_ = srcFile.Close()
 	}()
 
-	entry, err := zw.Create(filepath.Base(srcPath))
+	binEntry, err := zw.Create(filepath.Base(srcBinPath))
 	if err != nil {
 		_ = zw.Close()
 		return err
 	}
-	if _, err := io.Copy(entry, srcFile); err != nil {
+	if _, err := io.Copy(binEntry, srcFile); err != nil {
 		_ = zw.Close()
 		return err
 	}
-	if err := zw.Close(); err != nil {
+
+	markerEntry, err := zw.Create("portable")
+	if err != nil {
+		_ = zw.Close()
 		return err
 	}
-	fmt.Printf("Packaged %s\n", archivePath)
-	return nil
+	if _, err := io.WriteString(markerEntry, "portable mode enabled: runtime data is stored in ./data\n"); err != nil {
+		_ = zw.Close()
+		return err
+	}
+
+	return zw.Close()
 }
 
 func cmdCommitMsg(msgFile string) error {
