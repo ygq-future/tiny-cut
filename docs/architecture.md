@@ -26,7 +26,7 @@ tiny-cut/
 
 As vertical slices in [docs/tasks/tiny-cut-v1.md](tasks/tiny-cut-v1.md) are implemented, business packages will live under `internal/` with strict unidirectional dependencies:
 
-- `internal/media`: `ffprobe` inspection, VFR/compatibility diagnosis, thumbnail extraction, remux/CFR preprocessing, and single-standard anti-freeze export pipeline.
+- `internal/media`: FFmpeg/ffprobe discovery (`PATH` -> `<exe-dir>\bin\` -> `<AppDataDir>\bin\`) & built-in one-click essentials downloader, `ffprobe` inspection, VFR/compatibility diagnosis, thumbnail extraction, remux/CFR preprocessing, and single-standard anti-freeze export pipeline.
 - `internal/timeline`: Single magnetic timeline domain model, In/Out trim, split, ripple trim, reorder, and 100-step undo/redo state machine.
 - `internal/project`: Lightweight `.tinycut.json` serialization and debounced atomic `autosave.json` crash recovery.
 - `internal/ui`: MyGo native GPU layout (left media bin, center `ui/video` preview, bottom `ui.Canvas` timeline with 120–180ms transition animations).

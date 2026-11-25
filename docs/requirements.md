@@ -213,7 +213,10 @@
 - **应用框架**：Go 1.27 + `github.com/egoist/mygo`（纯 Go，无 CGO，Windows Direct3D 11 原生 GPU 渲染）。
 - **视频预览**：`github.com/egoist/mygo/ui/video`（Windows Media Foundation 硬件解码）。
 - **轨道渲染**：`github.com/egoist/mygo/ui` + `ui.Canvas` GPU 自绘单轨与平滑动效引擎。
-- **媒体引擎**：外部调用 `ffmpeg` / `ffprobe`（优先查找程序同级 `bin/` 目录，其次自动使用系统 `PATH`；缺失时给出清晰引导提示）。
+- **媒体引擎**：外部调用 `ffmpeg` / `ffprobe`，查找优先级为：**系统 `PATH` 现存** → **程序目录 `<exe-dir>\bin\`** → **应用数据目录 `<AppDataDir>\bin\`**（标准版 `%LOCALAPPDATA%\tiny-cut\bin\`，便携版 `<exe-dir>\data\bin\`）。
+- **缺失一键补齐与兜底**：启动检测到缺失 `ffmpeg` 或 `ffprobe` 时展示极简引导层：
+  - **一键下载（主操作）**：纯 Go 下载 Windows 静态 essentials 构建包，实时展示等宽下载进度并支持取消，仅解压 `ffmpeg.exe` 与 `ffprobe.exe` 到 `<AppDataDir>\bin\`，完成后自动复检并直接进入主界面。
+  - **离线兜底（次操作）**：提供可一键复制的 `winget install Gyan.FFmpeg` 命令、「打开 `bin/` 目录手动放入」按钮与「重新检测」按钮。
 
 ### 5.2 分发形态、数据目录与性能约束
 - **双包分发与数据隔离**：

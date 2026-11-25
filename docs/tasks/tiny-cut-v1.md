@@ -11,21 +11,44 @@
 ### 依赖关系图
 
 ```text
-Slice 01 (素材导入与体检)
-  ├──► Slice 02 (分级预处理：秒级转封装 & 硬件转 CFR)
-  └──► Slice 03 (单一磁性轨道基础、缩放与定位)
-         ├──► Slice 04 (中心预览、跨片段无缝连播与步进)
-         │      └──► Slice 05 (核心剪辑动作、丝滑动效与 100 步撤销)
-         ├──► Slice 06 (防冻帧唯一最优导出引擎)
-         └──► Slice 07 (简易工程保存与异常退出自动暂存恢复)
+Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载)
+  └──► Slice 01 (素材导入与体检)
+         ├──► Slice 02 (分级预处理：秒级转封装 & 硬件转 CFR)
+         └──► Slice 03 (单一磁性轨道基础、缩放与定位)
+                ├──► Slice 04 (中心预览、跨片段无缝连播与步进)
+                │      └──► Slice 05 (核心剪辑动作、丝滑动效与 100 步撤销)
+                ├──► Slice 06 (防冻帧唯一最优导出引擎)
+                └──► Slice 07 (简易工程保存与异常退出自动暂存恢复)
 ```
+
+---
+
+## Slice 00: 便携数据目录解析与 FFmpeg 探测/一键补齐
+
+- **Status**: pending
+- **Blocked by**: None
+
+### What to build
+实现应用运行数据目录统一解析器与 `ffmpeg` / `ffprobe` 依赖探测及缺失一键补齐闭环：
+1. **统一应用数据目录解析（`AppDataDir`）**：启动时检测可执行文件同级是否存在 `portable` 标记文件；存在则返回 `<exe-dir>\data\`（便携模式），否则返回 `%LOCALAPPDATA%\tiny-cut\`（标准模式），并按需自动创建 `cache/` 与 `bin/` 子目录。
+2. **FFmpeg 优先级探测**：按 **系统 `PATH` 现存 → `<exe-dir>\bin\` → `<AppDataDir>\bin\`** 的顺序解析 `ffmpeg.exe` 与 `ffprobe.exe`，并验证可执行性。
+3. **缺失引导层与一键下载**：
+   - 当任一二进制缺失时展示极简引导层，主按钮支持**一键下载** Windows 静态 essentials 构建包（纯 Go `net/http` + `archive/zip`），实时显示等宽下载进度百分比与速度，支持安全取消并清理临时包；仅提取 `ffmpeg.exe` 与 `ffprobe.exe` 至 `<AppDataDir>\bin\`，完成后自动复检并无缝进入主界面。
+   - 底部提供离线/受限兜底：一键复制 `winget install Gyan.FFmpeg` 命令、一键打开 `<AppDataDir>\bin\` 目录手动放入、以及「重新检测」按钮。
+
+### Acceptance Criteria
+- [ ] 存在同级 `portable` 标记时，数据根目录严格解析为 `<exe-dir>\data\` 且不写入 `%LOCALAPPDATA%`；无标记时解析为 `%LOCALAPPDATA%\tiny-cut\`
+- [ ] `ffmpeg` / `ffprobe` 按 `PATH` → `<exe-dir>\bin\` → `<AppDataDir>\bin\` 顺序准确命中，系统已安装时零等待直接复用
+- [ ] 缺失时展示极简引导层；点击一键下载可实时显示等宽进度、支持安全取消，下载完成后仅解压 `ffmpeg.exe` 与 `ffprobe.exe` 至 `<AppDataDir>\bin\` 并自动进入主界面
+- [ ] 提供 `winget` 命令一键复制、打开 `bin/` 目录与重新检测按钮，网络失败时给出可读中文提示
+- [ ] 便携/标准目录解析、多路径查找优先级与 zip 精确提取逻辑具备单元测试覆盖（使用本地 mock HTTP/zip 夹具，不依赖外网）
 
 ---
 
 ## Slice 01: 素材池导入、并发体检与缩略图
 
 - **Status**: pending
-- **Blocked by**: None
+- **Blocked by**: Slice 00
 
 ### What to build
 实现左侧素材池的端到端闭环：
