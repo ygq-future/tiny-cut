@@ -69,7 +69,7 @@ type ShellState struct {
 	preview        *PreviewState
 	activePane     workspacePane
 	sidebarWidth   float32
-	previewPercent float32
+	timelineHeight float32
 	onMinimize     func()
 	onToggleMax    func()
 	isMaximized    func() bool
@@ -93,7 +93,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		current:        settings.Normalize(cfg.Initial),
 		bins:           cfg.InitialBins,
 		sidebarWidth:   theme.Spacing.SidebarDefaultWidth,
-		previewPercent: theme.Spacing.PreviewSplitPercent,
+		timelineHeight: theme.Spacing.TimelineDefaultHeight,
 		onMinimize:     cfg.OnMinimize,
 		onToggleMax:    cfg.OnToggleMaximize,
 		isMaximized:    cfg.IsMaximized,
@@ -327,6 +327,13 @@ func (s *ShellState) SidebarWidth() float32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sidebarWidth
+}
+
+// TimelineHeight returns the current bottom timeline height in DIPs.
+func (s *ShellState) TimelineHeight() float32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timelineHeight
 }
 
 // SetPickFiles registers the native file dialog callback for adding media assets.
@@ -574,6 +581,15 @@ func clampSidebarWidth(width, windowWidth float32) float32 {
 	return width
 }
 
+func clampTimelineHeight(height, bodyHeight float32) float32 {
+	minH := theme.Spacing.TimelineMinHeight
+	if bodyHeight <= 0 {
+		return max(height, minH)
+	}
+	maxH := max(minH, bodyHeight-theme.Spacing.PreviewMinHeight-1)
+	return clampFloat32(height, minH, maxH)
+}
+
 func renderWorkspace(
 	c *mygoui.Context,
 	s *ShellState,
@@ -592,36 +608,173 @@ func renderWorkspace(
 
 	s.mu.Lock()
 	pane := s.activePane
+	desiredSidebarW := s.sidebarWidth
+	desiredTimelineH := s.timelineHeight
 	s.mu.Unlock()
+
 	mediaDeleteEnabled := pane == paneMediaBin || len(s.timeline.SelectedClipIDs()) == 0
 	s.mediaBin.SetDeleteEnabled(mediaDeleteEnabled)
 	s.timeline.SetDeleteEnabled(!mediaDeleteEnabled)
 
-	winW, _ := c.Size()
+	winW, winH := c.Size()
+	ws := mygoui.Row(c).
+		Key("workspace-root").
+		Fill().
+		AlignItems(mygoui.Stretch)
 
-	s.mu.Lock()
-	s.sidebarWidth = clampSidebarWidth(s.sidebarWidth, winW)
-	width := s.sidebarWidth
-	s.mu.Unlock()
-
-	splitEl := mygoui.Split(c, &width, func() {
-		RenderMediaBin(c, s.mediaBin, pal, lang, dragOver, allowShortcuts)
-	}, func() {
-		childShortcuts := allowShortcuts && !s.mediaBin.ConfirmOpen()
-		mygoui.SplitVerticalPercent(c, &s.previewPercent, func() {
-			RenderPreview(c, s.preview, pal, lang, childShortcuts)
-		}, func() {
-			RenderTimeline(c, s.timeline, pal, lang, childShortcuts)
-		}).Fill().SplitReset(theme.Spacing.PreviewSplitPercent)
-	}).Fill().SplitReset(theme.Spacing.SidebarDefaultWidth)
-
-	width = clampSidebarWidth(width, winW)
-	s.mu.Lock()
-	s.sidebarWidth = width
-	s.mu.Unlock()
-	if splitEl.Changed() {
-		c.Services().Invalidate()
+	bodyH := ws.Bounds().H
+	if bodyH <= 0 {
+		tbH := max(theme.Spacing.TitleBarHeight, c.TitleBar().Height)
+		bodyH = max(winH-tbH, 0)
 	}
+
+	effectiveSidebarW := clampSidebarWidth(desiredSidebarW, winW)
+	effectiveTimelineH := clampTimelineHeight(desiredTimelineH, bodyH)
+	childShortcuts := allowShortcuts && !s.mediaBin.ConfirmOpen()
+	grip := theme.Spacing.SplitHandleGrip
+
+	ws.Children(func() {
+		vActive := false
+
+		mygoui.Box(c).
+			Width(effectiveSidebarW).
+			FillHeight().
+			Shrink(0).
+			Clip().
+			Children(func() {
+				RenderMediaBin(c, s.mediaBin, pal, lang, dragOver, allowShortcuts)
+			})
+
+		vDiv := mygoui.Box(c).Width(1).FillHeight().Shrink(0)
+		vDiv.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+			p.Fill(r, pal.Border, 0)
+			if vActive {
+				upperH := max(r.H-effectiveTimelineH-1, 0)
+				if upperH > 0 {
+					p.Fill(mygoui.Rect{X: r.X, Y: r.Y, W: r.W, H: upperH}, pal.Accent, 0)
+				}
+			}
+		})
+
+		rightCol := mygoui.Column(c).
+			Key("workspace-right").
+			Grow(1).
+			Shrink(1).
+			FillHeight().
+			Clip()
+
+		rightCol.Children(func() {
+			hActive := false
+
+			mygoui.Box(c).
+				FillWidth().
+				Grow(1).
+				Shrink(1).
+				Clip().
+				Children(func() {
+					RenderPreview(c, s.preview, pal, lang, childShortcuts)
+				})
+
+			hDiv := mygoui.Box(c).FillWidth().Height(1).Shrink(0)
+			hDiv.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+				line := pal.Border
+				if hActive {
+					line = pal.Accent
+				}
+				p.Fill(r, line, 0)
+			})
+
+			mygoui.Box(c).
+				Key("workspace-timeline-pane").
+				FillWidth().
+				Height(effectiveTimelineH).
+				Shrink(0).
+				Clip().
+				Children(func() {
+					RenderTimeline(c, s.timeline, pal, lang, childShortcuts)
+				})
+
+			hHandle := mygoui.Box(c).
+				Key("workspace-timeline-splitter").
+				Absolute().
+				Left(0).
+				Right(0).
+				Bottom(effectiveTimelineH - (grip-1)/2).
+				Height(grip).
+				Cursor(mygoui.CursorResizeNS)
+			hOvershoot := mygoui.Local(hHandle, "overshoot", func() float32 { return 0 })
+			_, dy, hHeld := hHandle.Dragged()
+			switch {
+			case hHandle.DoubleClicked():
+				*hOvershoot = 0
+				s.mu.Lock()
+				changed := s.timelineHeight != theme.Spacing.TimelineDefaultHeight
+				s.timelineHeight = theme.Spacing.TimelineDefaultHeight
+				s.mu.Unlock()
+				if changed {
+					c.Services().Invalidate()
+				}
+			case hHeld:
+				if dy != 0 {
+					want := effectiveTimelineH - dy + *hOvershoot
+					clamped := clampTimelineHeight(want, bodyH)
+					*hOvershoot = want - clamped
+					s.mu.Lock()
+					changed := clamped != s.timelineHeight
+					s.timelineHeight = clamped
+					s.mu.Unlock()
+					if changed {
+						c.Services().Invalidate()
+					}
+				}
+			default:
+				*hOvershoot = 0
+			}
+			hActive = hHeld || hHandle.Hovered()
+		})
+
+		vHandle := mygoui.Box(c).
+			Key("workspace-sidebar-splitter").
+			Absolute().
+			Left(effectiveSidebarW - (grip-1)/2).
+			Top(0).
+			Width(grip).
+			Cursor(mygoui.CursorResizeEW)
+		if bodyH <= 0 || bodyH > effectiveTimelineH+1 {
+			vHandle = vHandle.Bottom(effectiveTimelineH + 1)
+		} else {
+			vHandle = vHandle.Height(0)
+		}
+		vOvershoot := mygoui.Local(vHandle, "overshoot", func() float32 { return 0 })
+		dx, _, vHeld := vHandle.Dragged()
+		switch {
+		case vHandle.DoubleClicked():
+			*vOvershoot = 0
+			s.mu.Lock()
+			changed := s.sidebarWidth != theme.Spacing.SidebarDefaultWidth
+			s.sidebarWidth = theme.Spacing.SidebarDefaultWidth
+			s.mu.Unlock()
+			if changed {
+				c.Services().Invalidate()
+			}
+		case vHeld:
+			if dx != 0 {
+				want := effectiveSidebarW + dx + *vOvershoot
+				clamped := clampSidebarWidth(want, winW)
+				*vOvershoot = want - clamped
+				s.mu.Lock()
+				changed := clamped != s.sidebarWidth
+				s.sidebarWidth = clamped
+				s.mu.Unlock()
+				if changed {
+					c.Services().Invalidate()
+				}
+			}
+		default:
+			*vOvershoot = 0
+		}
+		vActive = vHeld || vHandle.Hovered()
+	})
 }
 
 func renderTitleBar(

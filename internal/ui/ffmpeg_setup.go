@@ -198,7 +198,7 @@ func RenderFFmpegSetup(c *mygoui.Context, s *FFmpegSetupState, pal theme.Palette
 				if downloading {
 					mygoui.Column(c).Gap(theme.Spacing.SM).Children(func() {
 						frac := progressFraction(progress)
-						mygoui.Progress(c, frac).FillWidth().Height(theme.Spacing.SM)
+						components.ProgressBar(c, pal, "ffmpeg-download-progress", frac, theme.Spacing.SM)
 
 						mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).Children(func() {
 							mygoui.Text(c, formatProgressLabel(lang, progress)).

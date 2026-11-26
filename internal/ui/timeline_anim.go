@@ -94,6 +94,7 @@ type trimDragState struct {
 	origEnd    time.Duration
 	sourceDur  time.Duration
 	origStarts map[string]float64
+	pps        float64
 	anchorX    float64
 	origIn     time.Duration
 	origOut    time.Duration

@@ -306,3 +306,43 @@ func TestSliderDragClampAndDisabled(t *testing.T) {
 		t.Fatalf("expected final=true OnChange event on release, got %+v", events)
 	}
 }
+
+func TestProgressBarSmoothSpringInterpolation(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	fraction := 0.0
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Column(c).Padding(theme.Spacing.SM).Children(func() {
+			ProgressBar(c, pal, "test-progress", fraction, theme.Spacing.ProgressBarHeight)
+		})
+	}, 240, 40)
+	tester.Frame()
+
+	// Step fraction forward: spring keeps frames pending instead of jumping immediately.
+	fraction = 0.6
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected ProgressBar spring animation to keep frames pending after target step")
+	}
+
+	// Still animating mid-spring.
+	tester.Advance(theme.Motion.ProgressSpringDuration / 3)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected ProgressBar spring animation to still be interpolating mid-duration")
+	}
+
+	// Settles once past ProgressSpringDuration.
+	tester.Advance(theme.Motion.ProgressSpringDuration * 2)
+	tester.Frame()
+	if tester.FramePending() {
+		t.Fatal("expected ProgressBar spring animation to settle after duration")
+	}
+
+	// Indeterminate negative fraction requests continuous animation frames.
+	fraction = -1
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected indeterminate ProgressBar to request animation frames")
+	}
+}

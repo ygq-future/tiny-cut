@@ -292,6 +292,49 @@ func (tl *Timeline) ClearSelection() {
 	clear(tl.selected)
 }
 
+// SelectAll selects every clip currently on the timeline and returns the selected count.
+func (tl *Timeline) SelectAll() int {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	clear(tl.selected)
+	for _, c := range tl.clips {
+		tl.selected[c.ID] = true
+	}
+	return len(tl.clips)
+}
+
+// SelectRange selects the contiguous range of clips between anchorID and targetID.
+// When additive is false, existing selection is replaced; when true, the range is added.
+func (tl *Timeline) SelectRange(anchorID, targetID string, additive bool) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	anchorIdx, targetIdx := -1, -1
+	for i, c := range tl.clips {
+		if c.ID == anchorID {
+			anchorIdx = i
+		}
+		if c.ID == targetID {
+			targetIdx = i
+		}
+	}
+	if targetIdx < 0 {
+		return false
+	}
+	if !additive {
+		clear(tl.selected)
+	}
+	if anchorIdx < 0 {
+		tl.selected[targetID] = true
+		return true
+	}
+	lo, hi := min(anchorIdx, targetIdx), max(anchorIdx, targetIdx)
+	for i := lo; i <= hi; i++ {
+		tl.selected[tl.clips[i].ID] = true
+	}
+	return true
+}
+
 // AssetRefCounts returns the number of timeline clips referencing each AssetID.
 func (tl *Timeline) AssetRefCounts() map[string]int {
 	tl.mu.Lock()

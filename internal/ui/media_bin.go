@@ -966,9 +966,7 @@ func renderMediaBinBanners(
 							s.CancelAllPreprocess(services)
 						}
 					})
-				mygoui.Progress(c, preprocessBarFraction(prep.OverallPercent)).
-					FillWidth().
-					Height(theme.Spacing.ProgressBarHeight)
+				components.ProgressBar(c, pal, "prep-banner-progress", preprocessBarFraction(prep.OverallPercent), theme.Spacing.ProgressBarHeight)
 			})
 	} else if needCount := prep.NeedsRemux + prep.NeedsTranscode + prep.NeedsUnify; hasMismatch || needCount > 0 {
 		bannerText := i18n.T(lang, i18n.KeyMediaPreprocessBanner)
@@ -1221,9 +1219,7 @@ func renderMediaCard(
 					renderMediaCardStatusRow(c, s, pal, lang, asset, logExpanded, rawLogText, &childActionClicked, services)
 				}
 				if asset.PreprocessState == media.PreprocessRunning {
-					mygoui.Progress(c, preprocessBarFraction(asset.PreprocessPercent)).
-						FillWidth().
-						Height(theme.Spacing.ProgressBarHeight)
+					components.ProgressBar(c, pal, "prep-card-progress-"+asset.ID, preprocessBarFraction(asset.PreprocessPercent), theme.Spacing.ProgressBarHeight)
 				}
 			})
 		})

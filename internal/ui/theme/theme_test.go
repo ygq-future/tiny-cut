@@ -56,6 +56,23 @@ func TestToMyGoThemeAndTokens(t *testing.T) {
 	if Spacing.TitleBarHeight != 36 {
 		t.Fatalf("expected 36px titlebar height, got %v", Spacing.TitleBarHeight)
 	}
+	if Spacing.TimelineMinHeight != Spacing.TimelineDefaultHeight {
+		t.Fatalf("expected TimelineMinHeight (%v) == TimelineDefaultHeight (%v)", Spacing.TimelineMinHeight, Spacing.TimelineDefaultHeight)
+	}
+	if Spacing.TimelineClipBorderWidth <= 0 || Spacing.TimelineClipBorderWidth >= Spacing.TimelineClipSelectedBorderWidth {
+		t.Fatalf("expected 0 < TimelineClipBorderWidth (%v) < TimelineClipSelectedBorderWidth (%v)",
+			Spacing.TimelineClipBorderWidth, Spacing.TimelineClipSelectedBorderWidth)
+	}
+	if Spacing.TimelineTrimHandleWidth <= Spacing.TimelineClipSelectedBorderWidth || Spacing.TimelineTrimHandleWidth > 2.5 {
+		t.Fatalf("expected TimelineTrimHandleWidth (%v) in (%v, 2.5]",
+			Spacing.TimelineTrimHandleWidth, Spacing.TimelineClipSelectedBorderWidth)
+	}
+	if Spacing.AssetScrubBarHeight <= Spacing.AssetScrubHeight {
+		t.Fatalf("expected AssetScrubBarHeight (%v) > AssetScrubHeight (%v)", Spacing.AssetScrubBarHeight, Spacing.AssetScrubHeight)
+	}
+	if Motion.ProgressSpringDuration <= 0 {
+		t.Fatalf("expected ProgressSpringDuration > 0, got %v", Motion.ProgressSpringDuration)
+	}
 }
 
 func TestMonochromeAccentConstraint(t *testing.T) {

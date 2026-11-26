@@ -454,3 +454,66 @@ func TestHistory_Bounded100StepsAndBranchClear(t *testing.T) {
 		t.Fatal("expected Clear to empty undo and redo stacks")
 	}
 }
+
+func TestTimeline_SelectAllAndSelectRange(t *testing.T) {
+	tl := New()
+	if got := tl.SelectAll(); got != 0 {
+		t.Fatalf("expected SelectAll on empty timeline to return 0, got %d", got)
+	}
+
+	clips := tl.Append(
+		ClipInput{AssetID: "a1", Name: "c1", SourceDuration: 4 * time.Second},
+		ClipInput{AssetID: "a2", Name: "c2", SourceDuration: 4 * time.Second},
+		ClipInput{AssetID: "a3", Name: "c3", SourceDuration: 4 * time.Second},
+		ClipInput{AssetID: "a4", Name: "c4", SourceDuration: 4 * time.Second},
+	)
+	if len(clips) != 4 {
+		t.Fatalf("expected 4 clips, got %d", len(clips))
+	}
+
+	// SelectAll selects all clips in timeline order.
+	if got := tl.SelectAll(); got != 4 {
+		t.Fatalf("expected SelectAll to return 4, got %d", got)
+	}
+	wantAll := []string{clips[0].ID, clips[1].ID, clips[2].ID, clips[3].ID}
+	if got := tl.SelectedClipIDs(); !slices.Equal(got, wantAll) {
+		t.Fatalf("SelectedClipIDs() = %v, want %v", got, wantAll)
+	}
+
+	// Forward SelectRange (non-additive): [1..3].
+	if !tl.SelectRange(clips[1].ID, clips[3].ID, false) {
+		t.Fatal("expected forward SelectRange to succeed")
+	}
+	want13 := []string{clips[1].ID, clips[2].ID, clips[3].ID}
+	if got := tl.SelectedClipIDs(); !slices.Equal(got, want13) {
+		t.Fatalf("forward SelectRange = %v, want %v", got, want13)
+	}
+
+	// Reverse SelectRange from same anchor (non-additive): [0..1].
+	if !tl.SelectRange(clips[1].ID, clips[0].ID, false) {
+		t.Fatal("expected reverse SelectRange to succeed")
+	}
+	want01 := []string{clips[0].ID, clips[1].ID}
+	if got := tl.SelectedClipIDs(); !slices.Equal(got, want01) {
+		t.Fatalf("reverse SelectRange = %v, want %v", got, want01)
+	}
+
+	// Additive SelectRange: keep [0..1] and add [2..3].
+	if !tl.SelectRange(clips[2].ID, clips[3].ID, true) {
+		t.Fatal("expected additive SelectRange to succeed")
+	}
+	if got := tl.SelectedClipIDs(); !slices.Equal(got, wantAll) {
+		t.Fatalf("additive SelectRange = %v, want %v", got, wantAll)
+	}
+
+	// Missing anchor falls back to selecting target alone; missing target returns false.
+	if !tl.SelectRange("missing-anchor", clips[2].ID, false) {
+		t.Fatal("expected missing anchor SelectRange to fall back to target")
+	}
+	if got := tl.SelectedClipIDs(); !slices.Equal(got, []string{clips[2].ID}) {
+		t.Fatalf("missing anchor SelectRange = %v, want [%s]", got, clips[2].ID)
+	}
+	if tl.SelectRange(clips[0].ID, "missing-target", false) {
+		t.Fatal("expected missing target SelectRange to return false")
+	}
+}

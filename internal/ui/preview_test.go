@@ -1194,3 +1194,83 @@ func TestPreview_TrimLivePreviewThrottleAndTrackRestore(t *testing.T) {
 		t.Fatalf("expected player reconciled back to playhead 1s, got %v", pA.lastSeek())
 	}
 }
+
+func TestPreview_AssetScrubBarAnimatesHeightSmoothly(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 10 * time.Second}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	if !shell.Timeline().AppendAsset(idA) {
+		t.Fatal("failed to append a.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	scrubLabel := i18n.T(i18n.LangZhCN, i18n.KeyPreviewAssetScrub)
+	if _, ok := tester.Find(scrubLabel); ok {
+		t.Fatal("did not expect asset scrub bar in Track Mode")
+	}
+
+	// Switch to Asset Mode -> scrub bar animates open smoothly instead of snapping.
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 failed: %v", err)
+	}
+	if !tester.FramePending() {
+		t.Fatal("expected active height animation frames when asset scrub bar enters")
+	}
+
+	tester.Advance(theme.Motion.Standard / 2)
+	tester.Frame()
+	midRect, ok := tester.Find(scrubLabel)
+	if !ok {
+		t.Fatal("expected asset scrub bar to be present mid-enter animation")
+	}
+
+	tester.Advance(theme.Motion.Standard + 40*time.Millisecond)
+	tester.Frame()
+	settledRect, ok := tester.Find(scrubLabel)
+	if !ok {
+		t.Fatal("expected asset scrub bar to be present after enter animation settles")
+	}
+
+	// Bar expands upward from the fixed control bar, so settled Y is strictly higher than mid Y.
+	if settledRect.Y >= midRect.Y {
+		t.Fatalf("expected smooth upward expansion of scrub bar: midY=%v settledY=%v", midRect.Y, settledRect.Y)
+	}
+	if delta := midRect.Y - settledRect.Y; delta <= 1 || delta >= theme.Spacing.AssetScrubBarHeight {
+		t.Fatalf("expected mid-animation offset in (1, %v), got %v", theme.Spacing.AssetScrubBarHeight, delta)
+	}
+
+	// Switch back to Track Mode -> scrub bar collapses smoothly before unmounting.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewBackToTrack)); err != nil {
+		t.Fatalf("click Back to Track failed: %v", err)
+	}
+	if !tester.FramePending() {
+		t.Fatal("expected active height animation frames when asset scrub bar exits")
+	}
+
+	tester.Advance(theme.Motion.Fast / 2)
+	tester.Frame()
+	exitMidRect, ok := tester.Find(scrubLabel)
+	if !ok {
+		t.Fatal("expected asset scrub bar to remain visible mid-exit collapse")
+	}
+	if exitMidRect.Y <= settledRect.Y {
+		t.Fatalf("expected scrub bar to collapse downward during exit: settledY=%v exitMidY=%v", settledRect.Y, exitMidRect.Y)
+	}
+
+	tester.Advance(theme.Motion.Fast + 40*time.Millisecond)
+	tester.Frame()
+	if _, ok := tester.Find(scrubLabel); ok {
+		t.Fatal("expected asset scrub bar to unmount after collapse finishes")
+	}
+}

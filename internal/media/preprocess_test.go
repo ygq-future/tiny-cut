@@ -65,6 +65,7 @@ func TestBuildRemuxArgs_UsesStreamCopyAndFaststart(t *testing.T) {
 
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
+		"-stats_period 0.1",
 		"-progress pipe:1",
 		"-i C:\\videos\\clip.mkv",
 		"-map 0:v:0",
@@ -108,6 +109,8 @@ func TestBuildTranscodeArgs_CFRHardwareAndFallbackFlags(t *testing.T) {
 				}
 			}
 			for _, want := range []string{
+				"-stats_period 0.1",
+				"-progress pipe:1",
 				"-fps_mode cfr",
 				"-r 30",
 				"-pix_fmt yuv420p",

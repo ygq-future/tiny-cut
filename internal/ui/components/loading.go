@@ -21,6 +21,32 @@ func Spinner(c *mygoui.Context, pal theme.Palette, size float32, label string, m
 	return el
 }
 
+// ProgressBar renders a monochrome progress bar that smoothly interpolates determinate
+// fraction updates in [0, 1] using a critically-damped spring, or shows indeterminate
+// motion when fraction < 0.
+func ProgressBar(c *mygoui.Context, pal theme.Palette, key string, fraction float64, height float32) mygoui.Element {
+	box := mygoui.Box(c).Key(key).FillWidth().Height(height)
+	if fraction < 0 {
+		box.Children(func() {
+			mygoui.Progress(c, -1).Fill().Background(pal.Border).TextColor(pal.Accent)
+		})
+		return box
+	}
+	target := float32(min(max(fraction, 0), 1))
+	display := box.AnimateTo("progress-value", target, mygoui.Animation{
+		Spring: mygoui.SpringOptions{
+			Duration:  theme.Motion.ProgressSpringDuration,
+			Bounce:    0,
+			Precision: 0.0005,
+		},
+	})
+	display = min(max(display, 0), 1)
+	box.Children(func() {
+		mygoui.Progress(c, float64(display)).Fill().Background(pal.Border).TextColor(pal.Accent)
+	})
+	return box
+}
+
 // LoadingOverlay renders a container-scoped monochrome loading veil with smooth 120ms
 // enter/exit fade. It covers and absorbs clicks strictly inside its parent container without
 // blocking sibling regions of the window.

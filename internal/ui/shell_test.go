@@ -215,3 +215,145 @@ func TestShellUI_ClearUnusedCachePreservesActivePreprocessedFile(t *testing.T) {
 		t.Fatalf("expected unused cache cleared notice for 1 file; texts=%v", tester.Texts())
 	}
 }
+
+func TestShellUI_TimelineHeightFixedAcrossWindowResizeAndMinClamped(t *testing.T) {
+	shell := NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    t.TempDir(),
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		OpenVideo:   stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	if shell.TimelineHeight() != theme.Spacing.TimelineDefaultHeight {
+		t.Fatalf("expected initial TimelineHeight %v, got %v", theme.Spacing.TimelineDefaultHeight, shell.TimelineHeight())
+	}
+	if theme.Spacing.TimelineMinHeight != theme.Spacing.TimelineDefaultHeight {
+		t.Fatalf("expected TimelineMinHeight == TimelineDefaultHeight, got %v vs %v",
+			theme.Spacing.TimelineMinHeight, theme.Spacing.TimelineDefaultHeight)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// 1. Drag horizontal splitter DOWN -> clamped at TimelineMinHeight (cannot shrink).
+	splitX := float32(720)
+	splitY := float32(760) - shell.TimelineHeight()
+	tester.Press(splitX, splitY)
+	tester.Move(splitX, splitY+60)
+	tester.Release(splitX, splitY+60)
+	tester.Frame()
+
+	if got := shell.TimelineHeight(); got != theme.Spacing.TimelineMinHeight {
+		t.Fatalf("expected timeline height clamped at min %v when dragged down, got %v", theme.Spacing.TimelineMinHeight, got)
+	}
+
+	// 2. Drag horizontal splitter UP by 80px -> timeline height grows to ~240px.
+	splitY = float32(760) - shell.TimelineHeight()
+	tester.Press(splitX, splitY)
+	tester.Move(splitX, splitY-80)
+	tester.Release(splitX, splitY-80)
+	tester.Frame()
+
+	customH := shell.TimelineHeight()
+	if customH < theme.Spacing.TimelineDefaultHeight+70 || customH > theme.Spacing.TimelineDefaultHeight+90 {
+		t.Fatalf("expected timeline height ~%v after dragging up 80px, got %v", theme.Spacing.TimelineDefaultHeight+80, customH)
+	}
+
+	fitLabel := i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow)
+	fitAt760, ok := tester.Find(fitLabel)
+	if !ok {
+		t.Fatal("expected timeline Fit button at 1280x760")
+	}
+	distFromBottom760 := float32(760) - fitAt760.Y
+
+	// 3. Resize window to maximized (1920x1080) and smaller (1024x640):
+	// both stored TimelineHeight and rendered pixel height must stay invariant.
+	tester.SetSize(1920, 1080)
+	tester.Frame()
+	if got := shell.TimelineHeight(); got != customH {
+		t.Fatalf("expected TimelineHeight %v preserved after maximizing to 1920x1080, got %v", customH, got)
+	}
+	fitAt1080, ok := tester.Find(fitLabel)
+	if !ok {
+		t.Fatal("expected timeline Fit button at 1920x1080")
+	}
+	distFromBottom1080 := float32(1080) - fitAt1080.Y
+	if distFromBottom1080 != distFromBottom760 {
+		t.Fatalf("expected rendered timeline height unchanged on maximize: 760->%v, 1080->%v", distFromBottom760, distFromBottom1080)
+	}
+
+	tester.SetSize(1024, 640)
+	tester.Frame()
+	if got := shell.TimelineHeight(); got != customH {
+		t.Fatalf("expected TimelineHeight %v preserved after resizing to 1024x640, got %v", customH, got)
+	}
+	fitAt640, ok := tester.Find(fitLabel)
+	if !ok {
+		t.Fatal("expected timeline Fit button at 1024x640")
+	}
+	distFromBottom640 := float32(640) - fitAt640.Y
+	if distFromBottom640 != distFromBottom760 {
+		t.Fatalf("expected rendered timeline height unchanged on shrink: 760->%v, 640->%v", distFromBottom760, distFromBottom640)
+	}
+
+	// 4. Double-click horizontal splitter resets timeline height to default.
+	tester.SetSize(1280, 760)
+	tester.Frame()
+	resetY := float32(760) - shell.TimelineHeight()
+	tester.ClickAt(splitX, resetY)
+	tester.Advance(40 * time.Millisecond)
+	tester.ClickAt(splitX, resetY)
+	tester.Frame()
+	if got := shell.TimelineHeight(); got != theme.Spacing.TimelineDefaultHeight {
+		t.Fatalf("expected double-click on timeline splitter to reset height to %v, got %v", theme.Spacing.TimelineDefaultHeight, got)
+	}
+}
+
+func TestShellUI_SidebarSplitterDisabledInTimelineRegion(t *testing.T) {
+	shell := NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    t.TempDir(),
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		OpenVideo:   stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	initialW := shell.SidebarWidth()
+	dividerX := initialW
+
+	// Dragging horizontally on the divider line inside the timeline height region must NOT resize the sidebar.
+	timelineY := float32(760) - shell.TimelineHeight()*0.5
+	tester.Press(dividerX, timelineY)
+	tester.Move(dividerX+90, timelineY)
+	tester.Release(dividerX+90, timelineY)
+	tester.Frame()
+
+	if got := shell.SidebarWidth(); got != initialW {
+		t.Fatalf("expected sidebar width unchanged (%v) when dragging in timeline region, got %v", initialW, got)
+	}
+
+	// Dragging horizontally on the divider line in the upper preview region DOES resize the sidebar.
+	previewY := float32(200)
+	tester.Press(dividerX, previewY)
+	tester.Move(dividerX+80, previewY)
+	tester.Release(dividerX+80, previewY)
+	tester.Frame()
+
+	if got := shell.SidebarWidth(); got <= initialW+60 {
+		t.Fatalf("expected sidebar width to increase when dragging in preview region (initial=%v, got=%v)", initialW, got)
+	}
+}

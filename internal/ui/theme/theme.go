@@ -89,51 +89,58 @@ type TypographyTokens struct {
 
 // SpacingTokens defines centralized layout spacing and chrome dimensions in DIPs.
 type SpacingTokens struct {
-	XS                       float32
-	SM                       float32
-	MD                       float32
-	LG                       float32
-	XL                       float32
-	TitleBarHeight           float32
-	ModalMaxWidth            float32
-	CardMaxWidth             float32
-	SidebarDefaultWidth      float32
-	SidebarMinWidth          float32
-	SidebarMaxWidth          float32
-	ConfirmListMaxHeight     float32
-	PreviewSplitPercent      float32
-	ThumbWidth               float32
-	ThumbHeight              float32
-	StatusDotSize            float32
-	EmptyIconSize            float32
-	ThumbIconSize            float32
-	CardInfoGap              float32
-	BadgePadY                float32
-	BadgePadX                float32
-	CountBadgePadY           float32
-	CountBadgePadX           float32
-	SpinnerSizeSM            float32
-	SpinnerSizeMD            float32
-	ProgressBarHeight        float32
-	TimelineToolbarHeight    float32
-	TimelineRulerHeight      float32
-	TimelineTrackPadY        float32
-	TimelineClipMinHeight    float32
-	TimelineClipMaxHeight    float32
-	TimelineScrollbarHeight  float32
-	TimelinePlayheadHeadW    float32
-	TimelinePlayheadHeadH    float32
-	TimelineRulerMinMajorPx  float32
-	TimelineTrimHotzoneWidth float32
-	PreviewControlBarHeight  float32
-	VolumeSliderWidth        float32
-	TransportBtnSize         float32
-	SliderHeight             float32
-	AssetScrubHeight         float32
-	SpeedBtnMinWidth         float32
-	SpeedBtnHeight           float32
-	SpeedPopoverWidth        float32
-	SpeedOptionHeight        float32
+	XS                              float32
+	SM                              float32
+	MD                              float32
+	LG                              float32
+	XL                              float32
+	TitleBarHeight                  float32
+	ModalMaxWidth                   float32
+	CardMaxWidth                    float32
+	SidebarDefaultWidth             float32
+	SidebarMinWidth                 float32
+	SidebarMaxWidth                 float32
+	ConfirmListMaxHeight            float32
+	TimelineDefaultHeight           float32
+	TimelineMinHeight               float32
+	PreviewMinHeight                float32
+	SplitHandleGrip                 float32
+	ThumbWidth                      float32
+	ThumbHeight                     float32
+	StatusDotSize                   float32
+	EmptyIconSize                   float32
+	ThumbIconSize                   float32
+	CardInfoGap                     float32
+	BadgePadY                       float32
+	BadgePadX                       float32
+	CountBadgePadY                  float32
+	CountBadgePadX                  float32
+	SpinnerSizeSM                   float32
+	SpinnerSizeMD                   float32
+	ProgressBarHeight               float32
+	TimelineToolbarHeight           float32
+	TimelineRulerHeight             float32
+	TimelineTrackPadY               float32
+	TimelineClipMinHeight           float32
+	TimelineClipMaxHeight           float32
+	TimelineClipBorderWidth         float32
+	TimelineClipSelectedBorderWidth float32
+	TimelineScrollbarHeight         float32
+	TimelinePlayheadHeadW           float32
+	TimelinePlayheadHeadH           float32
+	TimelineRulerMinMajorPx         float32
+	TimelineTrimHotzoneWidth        float32
+	TimelineTrimHandleWidth         float32
+	PreviewControlBarHeight         float32
+	VolumeSliderWidth               float32
+	TransportBtnSize                float32
+	SliderHeight                    float32
+	AssetScrubHeight                float32
+	AssetScrubBarHeight             float32
+	SpeedBtnMinWidth                float32
+	SpeedBtnHeight                  float32
+	SpeedPopoverWidth               float32
+	SpeedOptionHeight               float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -147,9 +154,10 @@ type RadiusTokens struct {
 
 // MotionTokens defines centralized UI animation durations (120–180ms).
 type MotionTokens struct {
-	Fast     time.Duration
-	Standard time.Duration
-	Smooth   time.Duration
+	Fast                   time.Duration
+	Standard               time.Duration
+	Smooth                 time.Duration
+	ProgressSpringDuration time.Duration
 }
 
 // Typography is the single source of truth for text styling across the app.
@@ -170,51 +178,58 @@ var Typography = TypographyTokens{
 
 // Spacing is the single source of truth for spacing and chrome dimensions.
 var Spacing = SpacingTokens{
-	XS:                       4,
-	SM:                       8,
-	MD:                       12,
-	LG:                       16,
-	XL:                       24,
-	TitleBarHeight:           36,
-	ModalMaxWidth:            540,
-	CardMaxWidth:             480,
-	SidebarDefaultWidth:      320,
-	SidebarMinWidth:          280,
-	SidebarMaxWidth:          520,
-	ConfirmListMaxHeight:     200,
-	PreviewSplitPercent:      68,
-	ThumbWidth:               80,
-	ThumbHeight:              48,
-	StatusDotSize:            6,
-	EmptyIconSize:            22,
-	ThumbIconSize:            14,
-	CardInfoGap:              2,
-	BadgePadY:                1,
-	BadgePadX:                5,
-	CountBadgePadY:           2,
-	CountBadgePadX:           6,
-	SpinnerSizeSM:            12,
-	SpinnerSizeMD:            16,
-	ProgressBarHeight:        4,
-	TimelineToolbarHeight:    32,
-	TimelineRulerHeight:      26,
-	TimelineTrackPadY:        10,
-	TimelineClipMinHeight:    56,
-	TimelineClipMaxHeight:    96,
-	TimelineScrollbarHeight:  10,
-	TimelinePlayheadHeadW:    10,
-	TimelinePlayheadHeadH:    8,
-	TimelineRulerMinMajorPx:  88,
-	TimelineTrimHotzoneWidth: 8,
-	PreviewControlBarHeight:  40,
-	VolumeSliderWidth:        88,
-	TransportBtnSize:         28,
-	SliderHeight:             20,
-	AssetScrubHeight:         18,
-	SpeedBtnMinWidth:         38,
-	SpeedBtnHeight:           20,
-	SpeedPopoverWidth:        60,
-	SpeedOptionHeight:        22,
+	XS:                              4,
+	SM:                              8,
+	MD:                              12,
+	LG:                              16,
+	XL:                              24,
+	TitleBarHeight:                  36,
+	ModalMaxWidth:                   540,
+	CardMaxWidth:                    480,
+	SidebarDefaultWidth:             320,
+	SidebarMinWidth:                 280,
+	SidebarMaxWidth:                 520,
+	ConfirmListMaxHeight:            200,
+	TimelineDefaultHeight:           200,
+	TimelineMinHeight:               200,
+	PreviewMinHeight:                200,
+	SplitHandleGrip:                 6,
+	ThumbWidth:                      80,
+	ThumbHeight:                     48,
+	StatusDotSize:                   6,
+	EmptyIconSize:                   22,
+	ThumbIconSize:                   14,
+	CardInfoGap:                     2,
+	BadgePadY:                       1,
+	BadgePadX:                       5,
+	CountBadgePadY:                  2,
+	CountBadgePadX:                  6,
+	SpinnerSizeSM:                   12,
+	SpinnerSizeMD:                   16,
+	ProgressBarHeight:               4,
+	TimelineToolbarHeight:           32,
+	TimelineRulerHeight:             26,
+	TimelineTrackPadY:               10,
+	TimelineClipMinHeight:           56,
+	TimelineClipMaxHeight:           96,
+	TimelineClipBorderWidth:         0.75,
+	TimelineClipSelectedBorderWidth: 1,
+	TimelineScrollbarHeight:         10,
+	TimelinePlayheadHeadW:           10,
+	TimelinePlayheadHeadH:           8,
+	TimelineRulerMinMajorPx:         88,
+	TimelineTrimHotzoneWidth:        8,
+	TimelineTrimHandleWidth:         2,
+	PreviewControlBarHeight:         40,
+	VolumeSliderWidth:               88,
+	TransportBtnSize:                28,
+	SliderHeight:                    20,
+	AssetScrubHeight:                18,
+	AssetScrubBarHeight:             28,
+	SpeedBtnMinWidth:                38,
+	SpeedBtnHeight:                  20,
+	SpeedPopoverWidth:               60,
+	SpeedOptionHeight:               22,
 }
 
 // Radius is the single source of truth for corner radii.
@@ -228,9 +243,10 @@ var Radius = RadiusTokens{
 
 // Motion is the single source of truth for transition durations.
 var Motion = MotionTokens{
-	Fast:     120 * time.Millisecond,
-	Standard: 150 * time.Millisecond,
-	Smooth:   180 * time.Millisecond,
+	Fast:                   120 * time.Millisecond,
+	Standard:               150 * time.Millisecond,
+	Smooth:                 180 * time.Millisecond,
+	ProgressSpringDuration: 320 * time.Millisecond,
 }
 
 var darkPalette = Palette{

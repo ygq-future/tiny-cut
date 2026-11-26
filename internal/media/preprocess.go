@@ -166,6 +166,7 @@ func BuildRemuxArgs(inputPath, outputPath string) []string {
 		"-hide_banner",
 		"-loglevel", "error",
 		"-nostats",
+		"-stats_period", "0.1",
 		"-progress", "pipe:1",
 		"-y",
 		"-i", inputPath,
@@ -211,6 +212,7 @@ func BuildTranscodeArgs(
 		"-hide_banner",
 		"-loglevel", "error",
 		"-nostats",
+		"-stats_period", "0.1",
 		"-progress", "pipe:1",
 		"-y",
 		"-i", inputPath,
@@ -299,7 +301,7 @@ func ParseFFmpegProgress(r io.Reader, total time.Duration, onProgress func(Prepr
 
 			if onProgress != nil {
 				now := time.Now()
-				if done || lastEmit.IsZero() || now.Sub(lastEmit) >= 50*time.Millisecond {
+				if done || lastEmit.IsZero() || now.Sub(lastEmit) >= 30*time.Millisecond {
 					lastEmit = now
 					onProgress(PreprocessProgress{
 						Processed: processed,

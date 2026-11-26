@@ -111,9 +111,8 @@ func RenderPreview(
 			hasTrackClip, trackClipName,
 		)
 
-		if mode == PreviewModeAsset && hasPlayableSource && total > 0 {
-			renderAssetScrubBar(c, s, pal, lang, pos, total)
-		}
+		showScrub := mode == PreviewModeAsset && hasPlayableSource && total > 0
+		renderAssetScrubBar(c, s, pal, lang, showScrub, pos, total)
 
 		renderPreviewControlBar(
 			c, s, pal, lang,
@@ -301,37 +300,77 @@ func renderPreviewModeBadge(
 	}
 }
 
+type lastAssetScrub struct {
+	posSec   float64
+	totalSec float64
+}
+
 func renderAssetScrubBar(
 	c *mygoui.Context,
 	s *PreviewState,
 	pal theme.Palette,
 	lang i18n.Language,
+	visible bool,
 	pos time.Duration,
 	total time.Duration,
 ) {
-	posSec := pos.Seconds()
-	totalSec := total.Seconds()
-	now := c.Now()
-	mygoui.Row(c).
-		Key("preview-asset-scrub").
-		Transition(assetScrubTransition()).
+	wrap := mygoui.Box(c).
+		Key("preview-asset-scrub-wrap").
 		FillWidth().
-		Padding(theme.Spacing.XS, theme.Spacing.MD).
-		Background(pal.Surface).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(pal.Border).
-		Children(func() {
+		Clip()
+
+	last := mygoui.Local(wrap, "last-scrub", func() lastAssetScrub { return lastAssetScrub{} })
+	if visible && total > 0 {
+		last.posSec = pos.Seconds()
+		last.totalSec = total.Seconds()
+	}
+
+	target := float32(0)
+	dur := theme.Motion.Fast
+	if visible {
+		target = 1
+		dur = theme.Motion.Standard
+	}
+	progress := wrap.Animate("asset-scrub-presence", target, dur)
+	if !visible && progress <= 0.001 {
+		wrap.Height(0)
+		return
+	}
+
+	posSec := last.posSec
+	totalSec := max(last.totalSec, 0.001)
+	barH := theme.Spacing.AssetScrubBarHeight
+	now := c.Now()
+
+	wrap.Height(barH * progress).Opacity(progress).Children(func() {
+		row := mygoui.Row(c).
+			Key("preview-asset-scrub").
+			FillWidth().
+			Height(barH).
+			AlignItems(mygoui.Center).
+			Padding(theme.Spacing.XS, theme.Spacing.MD).
+			Background(pal.Surface).
+			BorderWidth(1, 0, 0, 0).
+			BorderColor(pal.Border)
+		if !visible {
+			row = row.IgnoreInput(true)
+		}
+		row.Children(func() {
 			components.Slider(c, pal, &posSec, 0, totalSec, components.SliderOptions{
 				FillWidth:    true,
 				Height:       theme.Spacing.AssetScrubHeight,
 				Label:        i18n.T(lang, i18n.KeyPreviewAssetScrub),
 				NonFocusable: true,
 				OnChange: func(v float64, final bool) {
-					target := time.Duration(math.Round(v * float64(time.Second)))
-					s.ScrubAsset(target, now, final)
+					if !visible {
+						return
+					}
+					targetTime := time.Duration(math.Round(v * float64(time.Second)))
+					s.ScrubAsset(targetTime, now, final)
 				},
 			})
 		})
+	})
 }
 
 func previewBadgeTransition() mygoui.ElementTransition {
@@ -342,15 +381,6 @@ func previewBadgeTransition() mygoui.ElementTransition {
 		ExitDuration: theme.Motion.Fast,
 		ExitEase:     mygoui.EaseOut,
 		Exit:         &mygoui.Motion{Y: -4, Opacity: 0},
-	}
-}
-
-func assetScrubTransition() mygoui.ElementTransition {
-	return mygoui.ElementTransition{
-		Duration: theme.Motion.Fast,
-		Ease:     mygoui.EaseOut,
-		Enter:    &mygoui.Motion{Collapse: true, Opacity: 0},
-		Exit:     &mygoui.Motion{Collapse: true, Opacity: 0},
 	}
 }
 

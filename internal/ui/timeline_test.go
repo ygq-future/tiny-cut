@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1115,5 +1116,204 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 	tester2.Frame()
 	if got := shell2.Timeline().Clips()[1]; got.SourceIn != 1*time.Second || got.SourceOut != 10*time.Second || got.Duration() != 9*time.Second {
 		t.Fatalf("expected clip B restored to SourceIn=1s SourceOut=10s dur=9s, got %+v", got)
+	}
+}
+
+func TestTimelineUI_ScrollbarToggleDoesNotChangeTrackGeometry(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 2 * time.Minute, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 2 * time.Minute}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	if !shell.Timeline().AppendAsset(idA) {
+		t.Fatal("failed to append a.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// At default 40 px/s, 120s overflows viewport -> scrollbar is visible.
+	vpOver := shell.Timeline().DisplayViewport()
+	if vpOver.ContentWidth(shell.Timeline().TotalDuration()) <= vpOver.Width {
+		t.Fatalf("expected overflow so scrollbar renders: contentW=%v vpW=%v",
+			vpOver.ContentWidth(shell.Timeline().TotalDuration()), vpOver.Width)
+	}
+	laneTopWithBar := shell.Timeline().lastLaneTop
+	clipHWithBar := shell.Timeline().lastClipH
+
+	// FitToWindow hides scrollbar -> track lane geometry must stay completely invariant.
+	shell.Timeline().FitToWindow(time.Now(), false)
+	tester.Frame()
+	vpFit := shell.Timeline().DisplayViewport()
+	if vpFit.ContentWidth(shell.Timeline().TotalDuration()) > vpFit.Width+1 {
+		t.Fatalf("expected FitToWindow to hide scrollbar: contentW=%v vpW=%v",
+			vpFit.ContentWidth(shell.Timeline().TotalDuration()), vpFit.Width)
+	}
+	laneTopWithoutBar := shell.Timeline().lastLaneTop
+	clipHWithoutBar := shell.Timeline().lastClipH
+
+	if laneTopWithBar != laneTopWithoutBar || clipHWithBar != clipHWithoutBar {
+		t.Fatalf("expected scrollbar toggle not to change track geometry: withBar=(laneTop=%v clipH=%v) withoutBar=(laneTop=%v clipH=%v)",
+			laneTopWithBar, clipHWithBar, laneTopWithoutBar, clipHWithoutBar)
+	}
+}
+
+func TestTimelineUI_TrimDuringFitAnimationRespectsTargetMinWidth(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"longA.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+		"longB.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"longA.mp4": 10 * time.Minute,
+		"longB.mp4": 10 * time.Minute,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "longA.mp4")
+	idB := assetIDByBaseName(pool, "longB.mp4")
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append clips")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Trigger animated FitToWindow and advance only 40ms (mid-animation).
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow)); err != nil {
+		t.Fatalf("click Fit button failed: %v", err)
+	}
+	tester.Advance(40 * time.Millisecond)
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+
+	targetVP := shell.Timeline().Viewport()
+	canvasLeftX := float32(1280) - float32(targetVP.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+
+	// Note: mid-animation displayVP would have been much higher PPS, but pointer-down settles to targetVP.
+	rightEdgeX := canvasLeftX + float32(targetVP.TimeToX(10*time.Minute)) - 3
+	tester.Press(rightEdgeX, laneMidY)
+	tester.Advance(20 * time.Millisecond)
+	tester.Move(canvasLeftX+2, laneMidY)
+	tester.Frame()
+
+	// FitToWindow / ZoomAt called mid-trim drag must be ignored.
+	shell.Timeline().ZoomByCenter(4.0, tester.Now(), false)
+	shell.Timeline().FitToWindow(tester.Now(), false)
+
+	tester.Release(canvasLeftX+2, laneMidY)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	clips := shell.Timeline().Clips()
+	settledVP := shell.Timeline().DisplayViewport()
+	widthPx := clips[0].Duration().Seconds() * settledVP.PixelsPerSecond
+	if widthPx < timelineTrimMinVisualPx-0.5 {
+		t.Fatalf("expected clip A visual width >= %.1fpx after trim during Fit animation, got %.2fpx (dur=%v pps=%.4f)",
+			timelineTrimMinVisualPx, widthPx, clips[0].Duration(), settledVP.PixelsPerSecond)
+	}
+}
+
+func TestTimelineUI_SelectionShortcutsShiftRangeCtrlAAndEscape(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 4 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 4 * time.Second}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	for range 4 {
+		if !shell.Timeline().AppendAsset(idA) {
+			t.Fatal("failed to append clip")
+		}
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	clips := shell.Timeline().Clips()
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+	clipCenterX := func(idx int) float32 {
+		c := clips[idx]
+		mid := c.TimelineStart + c.Duration()/2
+		return canvasLeftX + float32(vp.TimeToX(mid))
+	}
+
+	// 1. Click clip 1 (second clip) as anchor, then Shift+Click clip 3 near its right edge -> selects [1, 2, 3].
+	tester.ClickAt(clipCenterX(1), laneMidY)
+	tester.Frame()
+	c3RightEdgeX := canvasLeftX + float32(vp.TimeToX(clips[3].TimelineEnd)) - 2
+	tester.ClickAtWith(mygoui.Shift, c3RightEdgeX, laneMidY)
+	tester.Frame()
+
+	want13 := []string{clips[1].ID, clips[2].ID, clips[3].ID}
+	if got := shell.Timeline().SelectedClipIDs(); !slices.Equal(got, want13) {
+		t.Fatalf("Shift+Click forward = %v, want %v", got, want13)
+	}
+
+	// 2. Shift+Click clip 0 (backward from anchor clip 1) -> selects [0, 1].
+	tester.ClickAtWith(mygoui.Shift, clipCenterX(0), laneMidY)
+	tester.Frame()
+
+	want01 := []string{clips[0].ID, clips[1].ID}
+	if got := shell.Timeline().SelectedClipIDs(); !slices.Equal(got, want01) {
+		t.Fatalf("Shift+Click backward = %v, want %v", got, want01)
+	}
+
+	// 3. Ctrl+Click clip 3 -> additive toggle selects [0, 1, 3].
+	tester.ClickAtWith(mygoui.Ctrl, clipCenterX(3), laneMidY)
+	tester.Frame()
+
+	want013 := []string{clips[0].ID, clips[1].ID, clips[3].ID}
+	if got := shell.Timeline().SelectedClipIDs(); !slices.Equal(got, want013) {
+		t.Fatalf("Ctrl+Click additive = %v, want %v", got, want013)
+	}
+
+	// 4. Esc clears clip selection.
+	tester.Key(0, mygoui.KeyEscape)
+	tester.Frame()
+	if got := shell.Timeline().SelectedClipIDs(); len(got) != 0 {
+		t.Fatalf("expected Esc to clear selection, got %v", got)
+	}
+
+	// 5. Ctrl+A selects all 4 clips, and clicking a media asset first still routes Delete to timeline after Ctrl+A.
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 in media bin failed: %v", err)
+	}
+	tester.Key(mygoui.Ctrl, mygoui.KeyA)
+	tester.Frame()
+	wantAll := []string{clips[0].ID, clips[1].ID, clips[2].ID, clips[3].ID}
+	if got := shell.Timeline().SelectedClipIDs(); !slices.Equal(got, wantAll) {
+		t.Fatalf("Ctrl+A = %v, want %v", got, wantAll)
+	}
+
+	tester.Key(0, mygoui.KeyDelete)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+	if got := shell.Timeline().ClipCount(); got != 0 {
+		t.Fatalf("expected Delete after Ctrl+A to delete all 4 timeline clips, remaining=%d", got)
 	}
 }
