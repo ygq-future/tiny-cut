@@ -145,6 +145,26 @@ const (
 	KeyPreviewEmptyTitle             Key = "preview.empty_title"
 	KeyPreviewAssetSelected          Key = "preview.asset_selected"
 	KeyTimelinePlaceholder           Key = "timeline.placeholder"
+
+	// Media Preprocessing (Slice 02)
+	KeyMediaPreprocessActionRemux    Key = "media_bin.preprocess_action_remux"
+	KeyMediaPreprocessActionCFR      Key = "media_bin.preprocess_action_cfr"
+	KeyMediaPreprocessActionUnify    Key = "media_bin.preprocess_action_unify"
+	KeyMediaPreprocessActionAll      Key = "media_bin.preprocess_action_all"
+	KeyMediaPreprocessActionUnifyAll Key = "media_bin.preprocess_action_unify_all"
+	KeyMediaPreprocessCancel         Key = "media_bin.preprocess_cancel"
+	KeyMediaPreprocessCancelAll      Key = "media_bin.preprocess_cancel_all"
+	KeyMediaPreprocessRetry          Key = "media_bin.preprocess_retry"
+	KeyMediaPreprocessQueued         Key = "media_bin.preprocess_queued"
+	KeyMediaPreprocessRemuxing       Key = "media_bin.preprocess_remuxing"
+	KeyMediaPreprocessTranscoding    Key = "media_bin.preprocess_transcoding"
+	KeyMediaPreprocessBannerActive   Key = "media_bin.preprocess_banner_active"
+	KeyMediaPreprocessBannerCount    Key = "media_bin.preprocess_banner_count"
+	KeyMediaPreprocessDoneRemux      Key = "media_bin.preprocess_done_remux"
+	KeyMediaPreprocessDoneCFR        Key = "media_bin.preprocess_done_cfr"
+	KeyMediaPreprocessFailed         Key = "media_bin.preprocess_failed"
+	KeyMediaPreprocessCanceledNotice Key = "media_bin.preprocess_canceled_notice"
+	KeySettingsUnusedCacheCleared    Key = "settings.unused_cache_cleared"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -271,6 +291,25 @@ var catalogs = map[Language]map[Key]string{
 		KeyPreviewEmptyTitle:             "选择左侧素材或向轨道添加片段",
 		KeyPreviewAssetSelected:          "已选中素材: %s",
 		KeyTimelinePlaceholder:           "单轨磁性拼接轨道（拖拽或双击素材入轨将在后续切片上线）",
+
+		KeyMediaPreprocessActionRemux:    "转封装",
+		KeyMediaPreprocessActionCFR:      "转 CFR",
+		KeyMediaPreprocessActionUnify:    "统一格式",
+		KeyMediaPreprocessActionAll:      "一键转换",
+		KeyMediaPreprocessActionUnifyAll: "一键统一格式",
+		KeyMediaPreprocessCancel:         "取消",
+		KeyMediaPreprocessCancelAll:      "全部取消",
+		KeyMediaPreprocessRetry:          "重试",
+		KeyMediaPreprocessQueued:         "等待转换...",
+		KeyMediaPreprocessRemuxing:       "正在转封装",
+		KeyMediaPreprocessTranscoding:    "正在转 CFR",
+		KeyMediaPreprocessBannerActive:   "正在转换 %d/%d",
+		KeyMediaPreprocessBannerCount:    "%d 个素材建议预处理",
+		KeyMediaPreprocessDoneRemux:      "已转封装",
+		KeyMediaPreprocessDoneCFR:        "已转 CFR",
+		KeyMediaPreprocessFailed:         "转换失败",
+		KeyMediaPreprocessCanceledNotice: "已取消预处理",
+		KeySettingsUnusedCacheCleared:    "已清理 %d 个无用缓存文件",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -395,6 +434,25 @@ var catalogs = map[Language]map[Key]string{
 		KeyPreviewEmptyTitle:             "Select media on the left or add clips to the timeline",
 		KeyPreviewAssetSelected:          "Selected media: %s",
 		KeyTimelinePlaceholder:           "Single Magnetic Timeline (clip insertion & scrubbing coming in Slice 03)",
+
+		KeyMediaPreprocessActionRemux:    "Remux",
+		KeyMediaPreprocessActionCFR:      "To CFR",
+		KeyMediaPreprocessActionUnify:    "Unify",
+		KeyMediaPreprocessActionAll:      "Convert All",
+		KeyMediaPreprocessActionUnifyAll: "Unify All",
+		KeyMediaPreprocessCancel:         "Cancel",
+		KeyMediaPreprocessCancelAll:      "Cancel All",
+		KeyMediaPreprocessRetry:          "Retry",
+		KeyMediaPreprocessQueued:         "Queued...",
+		KeyMediaPreprocessRemuxing:       "Remuxing",
+		KeyMediaPreprocessTranscoding:    "Converting CFR",
+		KeyMediaPreprocessBannerActive:   "Converting %d/%d",
+		KeyMediaPreprocessBannerCount:    "%d clip(s) need preprocessing",
+		KeyMediaPreprocessDoneRemux:      "Remuxed",
+		KeyMediaPreprocessDoneCFR:        "CFR Ready",
+		KeyMediaPreprocessFailed:         "Convert Failed",
+		KeyMediaPreprocessCanceledNotice: "Preprocessing canceled",
+		KeySettingsUnusedCacheCleared:    "Cleared %d unused cache file(s)",
 	},
 }
 

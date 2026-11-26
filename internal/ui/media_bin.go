@@ -145,6 +145,57 @@ func (s *MediaBinState) ResetThumbCache() {
 	s.mu.Unlock()
 }
 
+// PreprocessAsset starts background preprocessing for a single asset.
+func (s *MediaBinState) PreprocessAsset(assetID string, services mygoui.Services) bool {
+	if s.pool == nil || assetID == "" {
+		return false
+	}
+	ok := s.pool.PreprocessAsset(assetID)
+	services.Invalidate()
+	return ok
+}
+
+// PreprocessAll queues background preprocessing for all assets that need remuxing,
+// CFR conversion, or spec unification.
+func (s *MediaBinState) PreprocessAll(services mygoui.Services) int {
+	if s.pool == nil {
+		return 0
+	}
+	n := s.pool.PreprocessAll()
+	services.Invalidate()
+	return n
+}
+
+// CancelPreprocess cancels queued or running preprocessing for assetID.
+func (s *MediaBinState) CancelPreprocess(assetID string, services mygoui.Services) bool {
+	if s.pool == nil || assetID == "" {
+		return false
+	}
+	ok := s.pool.CancelPreprocess(assetID)
+	if ok {
+		s.mu.Lock()
+		s.importNotice = localizedMsg{key: i18n.KeyMediaPreprocessCanceledNotice}
+		s.mu.Unlock()
+	}
+	services.Invalidate()
+	return ok
+}
+
+// CancelAllPreprocess cancels all queued and running preprocessing jobs.
+func (s *MediaBinState) CancelAllPreprocess(services mygoui.Services) int {
+	if s.pool == nil {
+		return 0
+	}
+	n := s.pool.CancelAllPreprocess()
+	if n > 0 {
+		s.mu.Lock()
+		s.importNotice = localizedMsg{key: i18n.KeyMediaPreprocessCanceledNotice}
+		s.mu.Unlock()
+	}
+	services.Invalidate()
+	return n
+}
+
 // SetPickFiles updates the file picker callback (used after window creation).
 func (s *MediaBinState) SetPickFiles(fn func() ([]string, error)) {
 	s.mu.Lock()
@@ -566,9 +617,11 @@ func RenderMediaBin(
 
 	var items []media.Asset
 	hasMismatch := false
+	var prepSummary media.PreprocessSummary
 	if s.pool != nil {
 		items = s.pool.Snapshot()
 		hasMismatch = s.pool.HasSpecMismatch()
+		prepSummary = s.pool.PreprocessSummary()
 	}
 
 	s.mu.Lock()
@@ -582,7 +635,6 @@ func RenderMediaBin(
 	selectedCount := 0
 	unusedCount := 0
 	pendingCount := 0
-	needsPreprocess := false
 	for _, a := range items {
 		if selectedCopy[a.ID] {
 			selectedCount++
@@ -593,14 +645,6 @@ func RenderMediaBin(
 		if a.Status == media.HealthPending {
 			pendingCount++
 		}
-		if a.Status == media.HealthRemux || a.Status == media.HealthTranscode {
-			needsPreprocess = true
-		}
-	}
-
-	borderColor := pal.Border
-	if workspaceDragOver {
-		borderColor = pal.Focus
 	}
 
 	root := mygoui.Column(c).
@@ -609,13 +653,13 @@ func RenderMediaBin(
 		Clip().
 		Background(pal.Surface).
 		BorderWidth(0, 1, 0, 0).
-		BorderColor(borderColor)
+		BorderColor(pal.Border)
 
 	root.Children(func() {
 		renderMediaBinHeader(c, s, pal, lang, len(items), selectedCount, unusedCount, pendingCount, busy, services)
-		renderMediaBinBanners(c, pal, lang, workspaceDragOver, hasMismatch, needsPreprocess, notice)
+		renderMediaBinBanners(c, s, pal, lang, workspaceDragOver, hasMismatch, prepSummary, notice, services)
 
-		mygoui.Box(c).FillWidth().Grow(1).Clip().Children(func() {
+		mygoui.Box(c).Key("media-bin-content").FillWidth().Grow(1).Clip().Transition(mediaContentTransition()).Children(func() {
 			mygoui.Scroll(c).
 				Fill().
 				Padding(theme.Spacing.SM).
@@ -637,7 +681,7 @@ func RenderMediaBin(
 				})
 
 			if len(items) == 0 {
-				renderMediaBinEmpty(c, s, pal, lang, workspaceDragOver, services)
+				renderMediaBinEmpty(c, s, pal, lang, services)
 			}
 		})
 
@@ -733,20 +777,25 @@ func renderMediaBinHeader(
 
 func renderMediaBinBanners(
 	c *mygoui.Context,
+	s *MediaBinState,
 	pal theme.Palette,
 	lang i18n.Language,
 	dragOver bool,
 	hasMismatch bool,
-	needsPreprocess bool,
+	prep media.PreprocessSummary,
 	notice localizedMsg,
+	services mygoui.Services,
 ) {
 	if dragOver {
 		mygoui.Row(c).
+			Key("media-bin-banner-drop").
 			FillWidth().
+			Clip().
 			Padding(theme.Spacing.XS, theme.Spacing.MD).
 			Background(pal.SurfaceElevated).
 			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.Focus).
+			BorderColor(pal.Border).
+			Transition(mediaBannerTransition()).
 			Children(func() {
 				mygoui.Text(c, i18n.T(lang, i18n.KeyMediaBinDropHint)).
 					FontSize(theme.Typography.SizeXS).
@@ -755,35 +804,98 @@ func renderMediaBinBanners(
 			})
 	}
 
-	if hasMismatch || needsPreprocess {
-		bannerKey := i18n.KeyMediaPreprocessBanner
-		if hasMismatch {
-			bannerKey = i18n.KeyMediaMismatchBanner
-		}
-		mygoui.Row(c).
+	if prep.Running > 0 || prep.Queued > 0 {
+		step := min(prep.Completed+1, prep.BatchTotal)
+		mygoui.Column(c).
+			Key("media-bin-banner-prep-active").
 			FillWidth().
+			Clip().
+			Padding(theme.Spacing.XS, theme.Spacing.MD).
+			Gap(theme.Spacing.XS).
+			Background(pal.SurfaceElevated).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Border).
+			Transition(mediaBannerTransition()).
+			Children(func() {
+				mygoui.Row(c).
+					FillWidth().
+					Gap(theme.Spacing.XS).
+					AlignItems(mygoui.Center).
+					Children(func() {
+						components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, "", false)
+						mygoui.Text(c, i18n.Tf(lang, i18n.KeyMediaPreprocessBannerActive, step, prep.BatchTotal)).
+							SingleLine().
+							FontSize(theme.Typography.SizeXS).
+							FontWeight(theme.Typography.WeightMedium).
+							TextColor(pal.Text).
+							Grow(1)
+						if prep.OverallPercent >= 0 {
+							mygoui.Text(c, fmt.Sprintf("%5.1f%%", prep.OverallPercent)).
+								SingleLine().
+								Font(theme.Typography.MonoFamily).
+								FontFeatures(theme.Typography.TabularNums).
+								FontSize(theme.Typography.SizeXS).
+								TextColor(pal.TextMuted)
+						}
+						if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaPreprocessCancelAll), components.ButtonOptions{
+							Variant: components.ButtonDefault,
+							Size:    components.ButtonSize2XS,
+						}).Clicked() {
+							s.CancelAllPreprocess(services)
+						}
+					})
+				mygoui.Progress(c, preprocessBarFraction(prep.OverallPercent)).
+					FillWidth().
+					Height(theme.Spacing.ProgressBarHeight)
+			})
+	} else if needCount := prep.NeedsRemux + prep.NeedsTranscode + prep.NeedsUnify; hasMismatch || needCount > 0 {
+		bannerText := i18n.T(lang, i18n.KeyMediaPreprocessBanner)
+		actionKey := i18n.KeyMediaPreprocessActionAll
+		if hasMismatch {
+			bannerText = i18n.T(lang, i18n.KeyMediaMismatchBanner)
+			if prep.NeedsRemux == 0 && prep.NeedsTranscode == 0 {
+				actionKey = i18n.KeyMediaPreprocessActionUnifyAll
+			}
+		} else if prep.NeedsRemux+prep.NeedsTranscode > 0 {
+			bannerText = i18n.Tf(lang, i18n.KeyMediaPreprocessBannerCount, prep.NeedsRemux+prep.NeedsTranscode)
+		}
+
+		mygoui.Row(c).
+			Key("media-bin-banner-prep-prompt").
+			FillWidth().
+			Clip().
 			Padding(theme.Spacing.XS, theme.Spacing.MD).
 			Gap(theme.Spacing.XS).
 			AlignItems(mygoui.Center).
 			Background(pal.SurfaceElevated).
 			BorderWidth(0, 0, 1, 0).
 			BorderColor(pal.Border).
+			Transition(mediaBannerTransition()).
 			Children(func() {
 				mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Warning)
-				mygoui.Text(c, i18n.T(lang, bannerKey)).
+				mygoui.Text(c, bannerText).
 					FontSize(theme.Typography.SizeXS).
 					TextColor(pal.TextMuted).
 					Grow(1)
+				if components.Button(c, pal, i18n.T(lang, actionKey), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSize2XS,
+				}).Clicked() {
+					s.PreprocessAll(services)
+				}
 			})
 	}
 
 	if !notice.empty() {
 		mygoui.Row(c).
+			Key("media-bin-banner-notice").
 			FillWidth().
+			Clip().
 			Padding(theme.Spacing.XS, theme.Spacing.MD).
 			Background(pal.Background).
 			BorderWidth(0, 0, 1, 0).
 			BorderColor(pal.Border).
+			Transition(mediaBannerTransition()).
 			Children(func() {
 				mygoui.Text(c, notice.render(lang)).
 					FontSize(theme.Typography.SizeXS).
@@ -798,14 +910,8 @@ func renderMediaBinEmpty(
 	s *MediaBinState,
 	pal theme.Palette,
 	lang i18n.Language,
-	dragOver bool,
 	services mygoui.Services,
 ) {
-	zoneBorder := pal.Border
-	if dragOver {
-		zoneBorder = pal.Focus
-	}
-
 	mygoui.Column(c).
 		Key("media-bin-empty").
 		Absolute().
@@ -823,7 +929,7 @@ func renderMediaBinEmpty(
 				Padding(theme.Spacing.XL, theme.Spacing.LG).
 				Gap(theme.Spacing.SM).
 				Background(pal.SurfaceElevated).
-				Border(1, zoneBorder).
+				Border(1, pal.Border).
 				Radius(theme.Radius.LG).
 				Children(func() {
 					mygoui.Icon(c, assets.MarkSVG()).
@@ -880,7 +986,12 @@ func renderMediaCard(
 		card = card.Background(pal.SurfaceHover)
 	}
 
-	logToggled := false
+	childActionClicked := false
+	rawLogText := strings.TrimSpace(asset.RawLog)
+	if asset.PreprocessState == media.PreprocessFailed && strings.TrimSpace(asset.PreprocessRawLog) != "" {
+		rawLogText = strings.TrimSpace(asset.PreprocessRawLog)
+	}
+
 	card.Children(func() {
 		mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
 			// Thumbnail slot
@@ -966,49 +1077,20 @@ func renderMediaCard(
 					}
 				}
 
-				// Row 3: health badge + optional spec-mismatch pill or error log toggle
+				// Row 3: health badge, preprocessing progress/actions, or log toggle
 				if asset.Status != media.HealthPending {
-					mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
-						dotColor, labelKey := healthBadgeSpec(pal, asset.Status)
-						mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(dotColor)
-						mygoui.Text(c, i18n.T(lang, labelKey)).
-							SingleLine().
-							FontSize(theme.Typography.SizeXS).
-							TextColor(pal.TextMuted).
-							Grow(1)
-
-						if asset.SpecMismatch && asset.Status != media.HealthError {
-							mygoui.Row(c).
-								Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
-								Background(pal.BadgeBg).
-								Radius(theme.Radius.SM).
-								Children(func() {
-									mygoui.Text(c, i18n.T(lang, i18n.KeyMediaSpecMismatch)).
-										SingleLine().
-										FontSize(theme.Typography.SizeXS).
-										TextColor(pal.BadgeText)
-								})
-						}
-
-						if asset.Status == media.HealthError && strings.TrimSpace(asset.RawLog) != "" {
-							toggleKey := i18n.KeyMediaShowLog
-							if logExpanded {
-								toggleKey = i18n.KeyMediaHideLog
-							}
-							if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
-								Variant: components.ButtonGhost,
-								Size:    components.ButtonSizeXS,
-							}).Clicked() {
-								logToggled = true
-								s.toggleLog(asset.ID)
-							}
-						}
-					})
+					renderMediaCardStatusRow(c, s, pal, lang, asset, logExpanded, rawLogText, &childActionClicked, services)
+				}
+				if asset.PreprocessState == media.PreprocessRunning {
+					mygoui.Progress(c, preprocessBarFraction(asset.PreprocessPercent)).
+						FillWidth().
+						Height(theme.Spacing.ProgressBarHeight)
 				}
 			})
 		})
 
-		if asset.Status == media.HealthError && logExpanded && strings.TrimSpace(asset.RawLog) != "" {
+		showLogDrawer := logExpanded && rawLogText != "" && (asset.Status == media.HealthError || asset.PreprocessState == media.PreprocessFailed)
+		if showLogDrawer {
 			mygoui.Column(c).
 				Key(asset.ID+":log").
 				FillWidth().
@@ -1018,7 +1100,7 @@ func renderMediaCard(
 				Radius(theme.Radius.SM).
 				Transition(mediaLogTransition()).
 				Children(func() {
-					mygoui.Text(c, asset.RawLog).
+					mygoui.Text(c, rawLogText).
 						Font(theme.Typography.MonoFamily).
 						FontSize(theme.Typography.SizeXS).
 						TextColor(pal.TextMuted)
@@ -1026,9 +1108,179 @@ func renderMediaCard(
 		}
 	})
 
-	if !logToggled && card.Clicked() {
+	if !childActionClicked && card.Clicked() {
 		s.selectCard(ordered, asset.ID, card.ClickModifiers())
 	}
+}
+
+func renderMediaCardStatusRow(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+	asset media.Asset,
+	logExpanded bool,
+	rawLogText string,
+	childActionClicked *bool,
+	services mygoui.Services,
+) {
+	mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+		switch asset.PreprocessState {
+		case media.PreprocessQueued:
+			components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, "", true)
+			mygoui.Text(c, i18n.T(lang, i18n.KeyMediaPreprocessQueued)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.TextMuted).
+				Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaPreprocessCancel), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.CancelPreprocess(asset.ID, services)
+			}
+			return
+		case media.PreprocessRunning:
+			stateKey := i18n.KeyMediaPreprocessRemuxing
+			if asset.PreprocessMode == media.PreprocessTranscode {
+				stateKey = i18n.KeyMediaPreprocessTranscoding
+			}
+			components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, "", false)
+			mygoui.Text(c, i18n.T(lang, stateKey)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.Text).
+				Grow(1)
+			if asset.PreprocessPercent >= 0 {
+				mygoui.Text(c, fmt.Sprintf("%5.1f%%", asset.PreprocessPercent)).
+					SingleLine().
+					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.TextMuted)
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaPreprocessCancel), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.CancelPreprocess(asset.ID, services)
+			}
+			return
+		case media.PreprocessFailed:
+			mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Danger)
+			mygoui.Text(c, i18n.T(lang, i18n.KeyMediaPreprocessFailed)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.Danger).
+				Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaPreprocessRetry), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.PreprocessAsset(asset.ID, services)
+			}
+			if rawLogText != "" {
+				toggleKey := i18n.KeyMediaShowLog
+				if logExpanded {
+					toggleKey = i18n.KeyMediaHideLog
+				}
+				if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
+					Variant: components.ButtonGhost,
+					Size:    components.ButtonSize2XS,
+				}).Clicked() {
+					*childActionClicked = true
+					s.toggleLog(asset.ID)
+				}
+			}
+			return
+		}
+
+		dotColor, labelKey := healthBadgeSpec(pal, asset.Status)
+		mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(dotColor)
+		mygoui.Text(c, i18n.T(lang, labelKey)).
+			SingleLine().
+			FontSize(theme.Typography.SizeXS).
+			TextColor(pal.TextMuted).
+			Grow(1)
+
+		if asset.SpecMismatch && asset.Status != media.HealthError {
+			mygoui.Row(c).
+				Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
+				Background(pal.BadgeBg).
+				Radius(theme.Radius.SM).
+				Children(func() {
+					mygoui.Text(c, i18n.T(lang, i18n.KeyMediaSpecMismatch)).
+						SingleLine().
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.BadgeText)
+				})
+		}
+
+		if asset.PreprocessState == media.PreprocessDone && asset.PreprocessedPath != "" {
+			doneKey := i18n.KeyMediaPreprocessDoneCFR
+			if asset.PreprocessMode == media.PreprocessRemux {
+				doneKey = i18n.KeyMediaPreprocessDoneRemux
+			}
+			mygoui.Row(c).
+				Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
+				Background(pal.BadgeBg).
+				Radius(theme.Radius.SM).
+				Children(func() {
+					mygoui.Text(c, i18n.T(lang, doneKey)).
+						SingleLine().
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.BadgeText)
+				})
+		}
+
+		if actionKey, ok := cardPreprocessActionKey(asset); ok {
+			if components.Button(c, pal, i18n.T(lang, actionKey), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.PreprocessAsset(asset.ID, services)
+			}
+		}
+
+		if asset.Status == media.HealthError && rawLogText != "" {
+			toggleKey := i18n.KeyMediaShowLog
+			if logExpanded {
+				toggleKey = i18n.KeyMediaHideLog
+			}
+			if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.toggleLog(asset.ID)
+			}
+		}
+	})
+}
+
+func preprocessBarFraction(percent float64) float64 {
+	if percent < 0 {
+		return -1
+	}
+	return percent / 100
+}
+
+func cardPreprocessActionKey(asset media.Asset) (i18n.Key, bool) {
+	switch asset.Status {
+	case media.HealthRemux:
+		return i18n.KeyMediaPreprocessActionRemux, true
+	case media.HealthTranscode:
+		return i18n.KeyMediaPreprocessActionCFR, true
+	case media.HealthNative:
+		if asset.NeedsUnify {
+			return i18n.KeyMediaPreprocessActionUnify, true
+		}
+	}
+	return "", false
 }
 
 func mediaCardTransition() mygoui.ElementTransition {
@@ -1061,6 +1313,26 @@ func mediaLogTransition() mygoui.ElementTransition {
 		Ease:     mygoui.EaseOut,
 		Enter:    &mygoui.Motion{Collapse: true, Opacity: 0},
 		Exit:     &mygoui.Motion{Collapse: true, Opacity: 0},
+	}
+}
+
+func mediaBannerTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration:     theme.Motion.Standard,
+		Ease:         mygoui.EaseOut,
+		Enter:        &mygoui.Motion{Collapse: true, Opacity: 0, Y: -4},
+		ExitDuration: theme.Motion.Fast,
+		ExitEase:     mygoui.EaseOut,
+		Exit:         &mygoui.Motion{Collapse: true, Opacity: 0, Y: -4},
+	}
+}
+
+func mediaContentTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration: theme.Motion.Standard,
+		Ease:     mygoui.EaseOut,
+		Position: true,
+		Size:     true,
 	}
 }
 

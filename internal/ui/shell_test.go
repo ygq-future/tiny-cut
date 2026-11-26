@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 
@@ -112,5 +114,100 @@ func TestShellUI_ThemeToggleAndSettingsPersistence(t *testing.T) {
 	}
 	if persisted.Theme != theme.ModeLight || persisted.Language != i18n.LangEnUS {
 		t.Fatalf("persisted settings mismatch: %+v", persisted)
+	}
+}
+
+func TestShellUI_ClearUnusedCachePreservesActivePreprocessedFile(t *testing.T) {
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	prepDir := filepath.Join(cacheDir, "preprocessed")
+	srcDir := t.TempDir()
+	if err := os.MkdirAll(prepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srcVideo := filepath.Join(srcDir, "clip.mkv")
+	if err := os.WriteFile(srcVideo, []byte("src"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	activeCache := filepath.Join(prepDir, "active.mp4")
+	orphanCache := filepath.Join(prepDir, "orphan.mp4")
+	if err := os.WriteFile(activeCache, make([]byte, 1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanCache, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           1,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			health := media.HealthRemux
+			if filePath == activeCache {
+				health = media.HealthNative
+			}
+			return media.ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: health}, nil
+		},
+		PreprocessFunc: func(_ context.Context, _ media.PreprocessRequest, _ func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			return media.PreprocessResult{OutputPath: activeCache, Mode: media.PreprocessRemux, Encoder: "copy"}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		AppVersion:   "0.1.0",
+		DataRoot:     dataRoot,
+		CacheDir:     cacheDir,
+		SettingsPath: settings.FilePath(dataRoot),
+		Initial:      settings.Default(),
+		InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:         pool,
+		DetectEncoder: func(context.Context, string) string {
+			return "libx264"
+		},
+	})
+
+	shell.MediaBin().ImportPaths([]string{srcVideo}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !pool.PreprocessAsset(pool.Snapshot()[0].ID) {
+		t.Fatal("expected PreprocessAsset to enqueue activeCache")
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyComma)
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeySettingsClearCache)); err != nil {
+		t.Fatalf("click clear cache failed: %v", err)
+	}
+
+	if _, err := os.Stat(activeCache); err != nil {
+		t.Fatalf("expected active preprocessed cache to be preserved, got err=%v", err)
+	}
+	if _, err := os.Stat(orphanCache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphan cache to be deleted, got err=%v", err)
+	}
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeySettingsUnusedCacheCleared, 1)) {
+		t.Fatalf("expected unused cache cleared notice for 1 file; texts=%v", tester.Texts())
 	}
 }

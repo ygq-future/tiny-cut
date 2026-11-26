@@ -29,7 +29,10 @@ type Palette struct {
 	SurfaceElevated mygoui.Color
 	SurfaceHover    mygoui.Color
 	SurfacePressed  mygoui.Color
+	ControlHover    mygoui.Color
+	ControlPressed  mygoui.Color
 	Border          mygoui.Color
+	BorderHover     mygoui.Color
 	Text            mygoui.Color
 	TextMuted       mygoui.Color
 	Accent          mygoui.Color
@@ -90,6 +93,7 @@ type SpacingTokens struct {
 	CountBadgePadX       float32
 	SpinnerSizeSM        float32
 	SpinnerSizeMD        float32
+	ProgressBarHeight    float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -151,6 +155,7 @@ var Spacing = SpacingTokens{
 	CountBadgePadX:       6,
 	SpinnerSizeSM:        12,
 	SpinnerSizeMD:        16,
+	ProgressBarHeight:    4,
 }
 
 // Radius is the single source of truth for corner radii.
@@ -174,9 +179,12 @@ var darkPalette = Palette{
 	Background:      mygoui.Hex("#09090b"),
 	Surface:         mygoui.Hex("#111113"),
 	SurfaceElevated: mygoui.Hex("#18181b"),
-	SurfaceHover:    mygoui.Hex("#27272a"),
-	SurfacePressed:  mygoui.Hex("#3f3f46"),
+	SurfaceHover:    mygoui.Hex("#202024"),
+	SurfacePressed:  mygoui.Hex("#2e2e34"),
+	ControlHover:    mygoui.Hex("#323238"),
+	ControlPressed:  mygoui.Hex("#3f3f46"),
 	Border:          mygoui.Hex("#27272a"),
+	BorderHover:     mygoui.Hex("#52525b"),
 	Text:            mygoui.Hex("#fafafa"),
 	TextMuted:       mygoui.Hex("#a1a1aa"),
 	Accent:          mygoui.Hex("#fafafa"),
@@ -184,11 +192,11 @@ var darkPalette = Palette{
 	AccentPressed:   mygoui.Hex("#d4d4d8"),
 	AccentText:      mygoui.Hex("#09090b"),
 	Focus:           mygoui.Hex("#d4d4d8"),
-	Selection:       mygoui.Hex("#3f3f46"),
+	Selection:       mygoui.Hex("#27272a"),
 	Danger:          mygoui.Hex("#ef4444"),
 	Warning:         mygoui.Hex("#f59e0b"),
 	Success:         mygoui.Hex("#22c55e"),
-	BadgeBg:         mygoui.Hex("#27272a"),
+	BadgeBg:         mygoui.Hex("#2a2a30"),
 	BadgeText:       mygoui.Hex("#e4e4e7"),
 	TitleBarBg:      mygoui.Hex("#09090b"),
 	TitleBarBorder:  mygoui.Hex("#27272a"),
@@ -199,9 +207,12 @@ var lightPalette = Palette{
 	Background:      mygoui.Hex("#ffffff"),
 	Surface:         mygoui.Hex("#ffffff"),
 	SurfaceElevated: mygoui.Hex("#f4f4f5"),
-	SurfaceHover:    mygoui.Hex("#e4e4e7"),
-	SurfacePressed:  mygoui.Hex("#d4d4d8"),
+	SurfaceHover:    mygoui.Hex("#ececef"),
+	SurfacePressed:  mygoui.Hex("#e0e0e5"),
+	ControlHover:    mygoui.Hex("#dcdce0"),
+	ControlPressed:  mygoui.Hex("#d0d0d6"),
 	Border:          mygoui.Hex("#e4e4e7"),
+	BorderHover:     mygoui.Hex("#a1a1aa"),
 	Text:            mygoui.Hex("#09090b"),
 	TextMuted:       mygoui.Hex("#71717a"),
 	Accent:          mygoui.Hex("#18181b"),
@@ -213,7 +224,7 @@ var lightPalette = Palette{
 	Danger:          mygoui.Hex("#dc2626"),
 	Warning:         mygoui.Hex("#d97706"),
 	Success:         mygoui.Hex("#16a34a"),
-	BadgeBg:         mygoui.Hex("#f4f4f5"),
+	BadgeBg:         mygoui.Hex("#e4e4e7"),
 	BadgeText:       mygoui.Hex("#27272a"),
 	TitleBarBg:      mygoui.Hex("#fafafa"),
 	TitleBarBorder:  mygoui.Hex("#e4e4e7"),

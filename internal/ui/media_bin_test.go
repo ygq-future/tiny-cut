@@ -702,3 +702,364 @@ func TestMediaBinUI_RemoveCardAnimatesExitAndSiblingReflow(t *testing.T) {
 		t.Fatal("expected empty drop guidance after final card exit transition settles")
 	}
 }
+
+func TestMediaBinUI_PreprocessBannerSingleAllCancelAndErrorLog(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	p1 := filepath.Join(srcDir, "1_clip.mkv")
+	p2 := filepath.Join(srcDir, "2_vfr.mp4")
+	for _, p := range []string{p1, p2} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	allowRemuxFinish := make(chan struct{})
+	allowCancelBlock := make(chan struct{})
+	failVFR := true
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           2,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			if strings.HasPrefix(filepath.Clean(filePath), filepath.Clean(cacheDir)) {
+				return media.ProbeResult{
+					Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+					AvgFrameRate: 30, RealFrameRate: 30, Duration: 8 * time.Second,
+					HasAudio: true, AudioCodec: "aac", Health: media.HealthNative,
+				}, nil
+			}
+			if filepath.Base(filePath) == "1_clip.mkv" {
+				return media.ProbeResult{
+					Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30,
+					Duration: 8 * time.Second, Health: media.HealthRemux,
+				}, nil
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 28,
+				RealFrameRate: 30, IsVFR: true, Duration: 8 * time.Second, Health: media.HealthTranscode,
+			}, nil
+		},
+		PreprocessFunc: func(ctx context.Context, req media.PreprocessRequest, onProgress func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			onProgress(media.PreprocessProgress{Percent: 42.5})
+			if filepath.Base(req.InputPath) == "1_clip.mkv" {
+				select {
+				case <-allowRemuxFinish:
+				case <-ctx.Done():
+					return media.PreprocessResult{}, ctx.Err()
+				}
+				outPath := filepath.Join(req.CacheDir, "preprocessed", "1_clip.mp4")
+				_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
+				_ = os.WriteFile(outPath, []byte("ok"), 0o644)
+				onProgress(media.PreprocessProgress{Percent: 100, Done: true})
+				return media.PreprocessResult{OutputPath: outPath, Mode: media.PreprocessRemux, Encoder: "copy"}, nil
+			}
+			if failVFR {
+				return media.PreprocessResult{}, &media.PreprocessError{
+					Mode:    media.PreprocessTranscode,
+					Encoder: "libx264",
+					RawLog:  "ffmpeg stderr: encoder initialization failed",
+					Err:     errors.New("exit status 1"),
+				}
+			}
+			select {
+			case <-allowCancelBlock:
+			case <-ctx.Done():
+				return media.PreprocessResult{}, ctx.Err()
+			}
+			return media.PreprocessResult{}, ctx.Err()
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    cacheDir,
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+	})
+	shell.MediaBin().ImportPaths([]string{p1, p2}, mygoui.Services{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// Banner shows Convert All CTA and cards show single-item actions.
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessActionAll)) {
+		t.Fatalf("expected Convert All button in banner; texts=%v", tester.Texts())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessActionRemux)) {
+		t.Fatal("expected single-card Remux action on 1_clip.mkv")
+	}
+
+	// Click single-card Remux -> enters running state with tabular percentage & Cancel button.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessActionRemux)); err != nil {
+		t.Fatalf("click single remux failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tester.Frame()
+		if tester.HasText("42.5%") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tester.HasText("42.5%") {
+		t.Fatalf("expected live progress percentage 42.5%% during remux; texts=%v", tester.Texts())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessCancelAll)) {
+		t.Fatal("expected Cancel All button in active progress banner")
+	}
+
+	// Complete remux -> card updates to Native + Remuxed pill.
+	close(allowRemuxFinish)
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessDoneRemux)) {
+		t.Fatalf("expected Remuxed pill after remux completes; texts=%v", tester.Texts())
+	}
+
+	// Click Convert All while failVFR=true -> 2_vfr.mp4 shows Convert Failed + Retry + Show Log.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessActionAll)); err != nil {
+		t.Fatalf("click Convert All failed: %v", err)
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessFailed)) {
+		t.Fatalf("expected Convert Failed label on 2_vfr.mp4; texts=%v", tester.Texts())
+	}
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyMediaShowLog)); err != nil {
+		t.Fatalf("click Show Log on failed preprocess failed: %v", err)
+	}
+	foundErrLog := false
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "encoder initialization failed") {
+			foundErrLog = true
+			break
+		}
+	}
+	if !foundErrLog {
+		t.Fatalf("expected raw ffmpeg error log after expanding drawer; texts=%v", tester.Texts())
+	}
+
+	// Retry 2_vfr.mp4 in blocking mode, then click Cancel All to verify UI cancel flow.
+	failVFR = false
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessRetry)); err != nil {
+		t.Fatalf("click Retry failed: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tester.Frame()
+		if tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessCancelAll)) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessCancelAll)); err != nil {
+		t.Fatalf("click Cancel All failed: %v", err)
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessCanceledNotice)) {
+		t.Fatalf("expected canceled notice after Cancel All; texts=%v", tester.Texts())
+	}
+}
+
+func TestMediaBinUI_DragOverBannerAnimatesSmoothly(t *testing.T) {
+	srcDir := t.TempDir()
+	p1 := filepath.Join(srcDir, "one.mp4")
+	if err := os.WriteFile(p1, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := media.NewPool(media.PoolOptions{
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(context.Context, string, string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 5 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+	})
+	defer pool.Close()
+
+	bin := NewMediaBinState(MediaBinConfig{Pool: pool})
+	bin.ImportPaths([]string{p1}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	pal := theme.Resolve(theme.ModeDark, true)
+	dragOver := false
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Box(c).Size(320, 600).Children(func() {
+			RenderMediaBin(c, bin, pal, i18n.LangZhCN, dragOver, true)
+		})
+	}, 320, 600)
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	initialCard, ok := tester.Find("one.mp4")
+	if !ok {
+		t.Fatal("expected one.mp4 card to render")
+	}
+
+	// Activate dragOver -> drop hint banner animates open smoothly instead of jumping.
+	dragOver = true
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected active transition frames when dragOver banner enters")
+	}
+	tester.Advance(theme.Motion.Standard / 2)
+	tester.Frame()
+	midCard, ok := tester.Find("one.mp4")
+	if !ok {
+		t.Fatal("expected one.mp4 card mid-animation")
+	}
+
+	tester.Advance(theme.Motion.Standard)
+	tester.Frame()
+	settledCard, ok := tester.Find("one.mp4")
+	if !ok {
+		t.Fatal("expected one.mp4 card after dragOver banner settles")
+	}
+	if settledCard.Y <= initialCard.Y {
+		t.Fatalf("expected card to shift downward under drop banner: initialY=%v settledY=%v", initialCard.Y, settledCard.Y)
+	}
+	if midCard.Y <= initialCard.Y || midCard.Y >= settledCard.Y {
+		t.Fatalf("expected smooth intermediate Y during banner collapse-enter: initial=%v mid=%v settled=%v",
+			initialCard.Y, midCard.Y, settledCard.Y)
+	}
+
+	// Deactivate dragOver -> banner collapses smoothly back to initial position.
+	dragOver = false
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected active transition frames when dragOver banner exits")
+	}
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+	closedCard, ok := tester.Find("one.mp4")
+	if !ok {
+		t.Fatal("expected one.mp4 card after dragOver exits")
+	}
+	if closedCard.Y != initialCard.Y {
+		t.Fatalf("expected card to return to initialY=%v after dragOver exit, got %v", initialCard.Y, closedCard.Y)
+	}
+}
+
+func TestMediaBinUI_ReimportPreprocessedCacheSkipsConvertPrompt(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	p1 := filepath.Join(srcDir, "clip.mkv")
+	if err := os.WriteFile(p1, []byte("mkv-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedPath := media.PreprocessCachePath(cacheDir, p1, info.ModTime().Unix(), info.Size(), media.PreprocessRemux, media.TargetSpec{})
+	if err := os.MkdirAll(filepath.Dir(cachedPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachedPath, []byte("remuxed-mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			if filePath == cachedPath {
+				return media.ProbeResult{
+					FormatName: "mov,mp4", ContainerExt: ".mp4",
+					Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+					AvgFrameRate: 30, RealFrameRate: 30, Duration: 6 * time.Second, Health: media.HealthNative,
+				}, nil
+			}
+			return media.ProbeResult{
+				FormatName: "matroska,webm", ContainerExt: ".mkv",
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30, Duration: 6 * time.Second, Health: media.HealthRemux,
+			}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    cacheDir,
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+	})
+	shell.MediaBin().ImportPaths([]string{p1}, mygoui.Services{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaHealthNative)) {
+		t.Fatalf("expected Native Ready badge on cached re-import; texts=%v", tester.Texts())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessDoneRemux)) {
+		t.Fatalf("expected Remuxed pill on cached re-import; texts=%v", tester.Texts())
+	}
+	if tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyMediaPreprocessActionAll)) {
+		t.Fatalf("did not expect Convert All banner when cached file was auto-reused; texts=%v", tester.Texts())
+	}
+}

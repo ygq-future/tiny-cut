@@ -76,3 +76,28 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 		}
 	}
 }
+
+func TestButtonHoverDistinctFromCardHover(t *testing.T) {
+	for _, pal := range []Palette{Resolve(ModeDark, true), Resolve(ModeLight, false)} {
+		if pal.ControlHover == pal.SurfaceHover || pal.ControlHover == pal.Selection {
+			t.Fatalf("dark=%v ControlHover must differ from card SurfaceHover/Selection", pal.Dark)
+		}
+		if pal.BorderHover == pal.SurfaceHover || pal.BorderHover == pal.ControlHover || pal.BorderHover == pal.Selection {
+			t.Fatalf("dark=%v BorderHover must remain visible against hover/selection surfaces", pal.Dark)
+		}
+		if pal.BadgeBg == pal.SurfaceHover || pal.BadgeBg == pal.SurfaceElevated {
+			t.Fatalf("dark=%v BadgeBg must remain distinct from card resting/hover backgrounds", pal.Dark)
+		}
+		for name, c := range map[string]struct{ r, g, b uint8 }{
+			"ControlHover":   {pal.ControlHover.R, pal.ControlHover.G, pal.ControlHover.B},
+			"ControlPressed": {pal.ControlPressed.R, pal.ControlPressed.G, pal.ControlPressed.B},
+			"BorderHover":    {pal.BorderHover.R, pal.BorderHover.G, pal.BorderHover.B},
+		} {
+			hi := max(c.r, max(c.g, c.b))
+			lo := min(c.r, min(c.g, c.b))
+			if hi-lo > 12 {
+				t.Errorf("dark=%v %s must stay monochrome neutral (got RGB %d, %d, %d)", pal.Dark, name, c.r, c.g, c.b)
+			}
+		}
+	}
+}

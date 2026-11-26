@@ -100,7 +100,7 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载) [completed]
 
 ## Slice 02: 分级预处理引擎（秒级转封装与硬件转 CFR）
 
-- **Status**: pending
+- **Status**: completed
 - **Blocked by**: Slice 01
 
 ### What to build
@@ -113,12 +113,12 @@ Slice 00 (便携/标准数据目录、FFmpeg 探测与一键下载) [completed]
 6. 缓存统一落在受控应用数据目录的 `cache/` 下（标准模式 `%LOCALAPPDATA%\tiny-cut\cache\`，便携模式 `<exe-dir>\data\cache\`），提供手动一键清理无用缓存入口。
 
 ### Acceptance Criteria
-- [ ] MKV/FLV/TS（CFR H.264+AAC）走 `-c copy` 秒级重封装，不触发重编码
-- [ ] VFR 或不兼容编码素材经预处理后输出标准 CFR MP4，优先调用本机可用硬编器并支持 `libx264` 自动降级
-- [ ] 转换过程实时更新进度、支持安全取消且取消后清理残缺临时文件
-- [ ] 转换完成无缝替换预览源，正在轨道中使用的片段自动生效且不丢失已有裁剪点
-- [ ] 临时缓存严格写入应用数据目录 `cache/`（便携模式下写入 `<exe-dir>\data\cache\` 且不触碰 `%LOCALAPPDATA%`），绝不污染原视频所在目录，并可一键清理
-- [ ] FFmpeg 命令构造、硬编探测回退、便携/标准缓存路径解析与进度解析具备单元测试覆盖
+- [x] MKV/FLV/TS（CFR H.264+AAC）走 `-c copy` 秒级重封装，不触发重编码
+- [x] VFR 或不兼容编码素材经预处理后输出标准 CFR MP4，优先调用本机可用硬编器并支持 `libx264` 自动降级
+- [x] 转换过程实时更新进度、支持安全取消且取消后清理残缺临时文件
+- [x] 转换完成无缝替换预览源，正在轨道中使用的片段自动生效且不丢失已有裁剪点
+- [x] 临时缓存严格写入应用数据目录 `cache/`（便携模式下写入 `<exe-dir>\data\cache\` 且不触碰 `%LOCALAPPDATA%`），绝不污染原视频所在目录，并可一键清理
+- [x] FFmpeg 命令构造、硬编探测回退、便携/标准缓存路径解析与进度解析具备单元测试覆盖
 
 ---
 

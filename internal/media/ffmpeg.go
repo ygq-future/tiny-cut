@@ -391,21 +391,57 @@ func FormatUserError(err error) string {
 	}
 }
 
+// EncoderPriority defines the hardware-first H.264 encoder preference order.
+var EncoderPriority = []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
+
+// ParseAvailableEncoders returns all encoders from EncoderPriority present in
+// `ffmpeg -encoders` output, preserving strict priority order.
+func ParseAvailableEncoders(encodersOutput string) []string {
+	available := make([]string, 0, len(EncoderPriority))
+	for _, candidate := range EncoderPriority {
+		if strings.Contains(encodersOutput, candidate) {
+			available = append(available, candidate)
+		}
+	}
+	return available
+}
+
 // ParseBestEncoder selects the highest-priority H.264 encoder from `ffmpeg -encoders` output.
 // Priority order: h264_nvenc -> h264_qsv -> h264_amf -> libx264.
 func ParseBestEncoder(encodersOutput string) string {
-	for _, candidate := range []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"} {
-		if strings.Contains(encodersOutput, candidate) {
-			return candidate
-		}
+	available := ParseAvailableEncoders(encodersOutput)
+	if len(available) == 0 {
+		return ""
 	}
-	return ""
+	return available[0]
 }
 
-// DetectBestEncoder queries ffmpegPath for available H.264 encoders and returns the best match.
-func DetectBestEncoder(ctx context.Context, ffmpegPath string) string {
-	if ffmpegPath == "" {
-		return ""
+// EncoderFallbackChain deduplicates and orders candidates according to EncoderPriority,
+// always appending libx264 as the guaranteed software fallback.
+func EncoderFallbackChain(candidates []string) []string {
+	present := make(map[string]struct{}, len(candidates)+1)
+	for _, c := range candidates {
+		norm := strings.ToLower(strings.TrimSpace(c))
+		if norm != "" {
+			present[norm] = struct{}{}
+		}
+	}
+	chain := make([]string, 0, len(EncoderPriority))
+	for _, enc := range EncoderPriority {
+		if _, ok := present[enc]; ok {
+			chain = append(chain, enc)
+		}
+	}
+	if _, hasSW := present["libx264"]; !hasSW {
+		chain = append(chain, "libx264")
+	}
+	return chain
+}
+
+// DetectAvailableEncoders queries ffmpegPath for compiled H.264 encoders in priority order.
+func DetectAvailableEncoders(ctx context.Context, ffmpegPath string) []string {
+	if strings.TrimSpace(ffmpegPath) == "" {
+		return nil
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -414,7 +450,65 @@ func DetectBestEncoder(ctx context.Context, ffmpegPath string) string {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.Output()
 	if err != nil {
+		return nil
+	}
+	return ParseAvailableEncoders(string(out))
+}
+
+// SelectWorkingEncoder probes hardware encoder candidates in priority order and returns
+// the first working encoder, falling back to libx264 when reached.
+func SelectWorkingEncoder(
+	ctx context.Context,
+	ffmpegPath string,
+	candidates []string,
+	probeFn func(ctx context.Context, ffmpegPath, encoder string) error,
+) string {
+	if probeFn == nil {
+		probeFn = probeHardwareEncoder
+	}
+	for _, enc := range EncoderFallbackChain(candidates) {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if enc == "libx264" {
+			return enc
+		}
+		if probeFn(ctx, ffmpegPath, enc) == nil {
+			return enc
+		}
+	}
+	return "libx264"
+}
+
+func probeHardwareEncoder(ctx context.Context, ffmpegPath, encoder string) error {
+	if strings.TrimSpace(ffmpegPath) == "" {
+		return errors.New("ffmpeg path is empty")
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		runCtx,
+		ffmpegPath,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-f", "lavfi",
+		"-i", "color=c=black:s=256x144:d=0.1",
+		"-frames:v", "1",
+		"-c:v", encoder,
+		"-f", "null",
+		"-",
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run()
+}
+
+// DetectBestEncoder queries ffmpegPath for available H.264 encoders, probes hardware
+// candidates for runtime availability, and returns the best working encoder.
+func DetectBestEncoder(ctx context.Context, ffmpegPath string) string {
+	candidates := DetectAvailableEncoders(ctx, ffmpegPath)
+	if len(candidates) == 0 {
 		return ""
 	}
-	return ParseBestEncoder(string(out))
+	return SelectWorkingEncoder(ctx, ffmpegPath, candidates, probeHardwareEncoder)
 }

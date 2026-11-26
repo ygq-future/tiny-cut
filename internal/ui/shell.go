@@ -71,9 +71,6 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if cfg.CalcCacheSize == nil {
 		cfg.CalcCacheSize = settings.DirSize
 	}
-	if cfg.ClearCache == nil {
-		cfg.ClearCache = settings.ClearDir
-	}
 	if cfg.DetectEncoder == nil {
 		cfg.DetectEncoder = media.DetectBestEncoder
 	}
@@ -250,23 +247,43 @@ func (s *ShellState) redetectEngine(services mygoui.Services) {
 }
 
 func (s *ShellState) clearCache(services mygoui.Services) {
-	if s.cfg.ClearCache == nil {
-		return
+	var notice localizedMsg
+	if s.cfg.ClearCache != nil {
+		if err := s.cfg.ClearCache(s.cfg.CacheDir); err != nil {
+			s.mu.Lock()
+			s.cacheNotice = localizedMsg{key: i18n.KeySettingsClearCacheFailed, args: []any{err.Error()}}
+			s.mu.Unlock()
+			services.Invalidate()
+			return
+		}
+		notice = localizedMsg{key: i18n.KeySettingsCacheCleared}
+	} else {
+		var active []string
+		if s.pool != nil {
+			active = s.pool.ActiveCachePaths()
+		}
+		res, err := media.CleanUnusedCache(s.cfg.CacheDir, active)
+		if err != nil {
+			s.mu.Lock()
+			s.cacheNotice = localizedMsg{key: i18n.KeySettingsClearCacheFailed, args: []any{err.Error()}}
+			s.mu.Unlock()
+			services.Invalidate()
+			return
+		}
+		if res.RemovedFiles > 0 {
+			notice = localizedMsg{key: i18n.KeySettingsUnusedCacheCleared, args: []any{res.RemovedFiles}}
+		} else {
+			notice = localizedMsg{key: i18n.KeySettingsCacheCleared}
+		}
 	}
-	if err := s.cfg.ClearCache(s.cfg.CacheDir); err != nil {
-		s.mu.Lock()
-		s.cacheNotice = localizedMsg{key: i18n.KeySettingsClearCacheFailed, args: []any{err.Error()}}
-		s.mu.Unlock()
-		services.Invalidate()
-		return
-	}
+
 	if s.mediaBin != nil {
 		s.mediaBin.ResetThumbCache()
 	}
 	size, _ := s.cfg.CalcCacheSize(s.cfg.CacheDir)
 	s.mu.Lock()
 	s.cacheSizeBytes = size
-	s.cacheNotice = localizedMsg{key: i18n.KeySettingsCacheCleared}
+	s.cacheNotice = notice
 	s.mu.Unlock()
 	services.Invalidate()
 }

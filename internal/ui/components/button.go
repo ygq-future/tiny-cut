@@ -26,6 +26,8 @@ const (
 	ButtonSizeSM ButtonSize = iota
 	// ButtonSizeXS is an ultra-compact chrome size (24px height, fits 36px title bars cleanly).
 	ButtonSizeXS
+	// ButtonSize2XS is an inline height-matched size (18px height) for SizeXS banner/status rows.
+	ButtonSize2XS
 	// ButtonSizeMD is a prominent CTA button size (32px height).
 	ButtonSizeMD
 )
@@ -41,7 +43,13 @@ type ButtonOptions struct {
 // Button renders a theme-aware monochrome button built on ButtonBase.
 func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptions) mygoui.Element {
 	var height, padX, fontSize float32
+	radius := theme.Radius.MD
 	switch opts.Size {
+	case ButtonSize2XS:
+		height = 18
+		padX = 6
+		fontSize = theme.Typography.SizeXS
+		radius = theme.Radius.SM
 	case ButtonSizeXS:
 		height = 24
 		padX = 8
@@ -59,7 +67,7 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 	btn := mygoui.ButtonBase(c).
 		Height(height).
 		Padding(0, padX).
-		Radius(theme.Radius.MD).
+		Radius(radius).
 		Center().
 		Disabled(opts.Disabled)
 
@@ -86,9 +94,9 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 		textColor = pal.AccentText
 	case ButtonGhost:
 		if pressed {
-			btn = btn.Background(pal.SurfacePressed)
+			btn = btn.Background(pal.ControlPressed)
 		} else if hovered {
-			btn = btn.Background(pal.SurfaceHover)
+			btn = btn.Background(pal.ControlHover)
 		}
 		textColor = pal.TextMuted
 		if hovered || pressed {
@@ -96,12 +104,15 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 		}
 	default:
 		bg := pal.SurfaceElevated
+		border := pal.Border
 		if pressed {
-			bg = pal.SurfacePressed
+			bg = pal.ControlPressed
+			border = pal.BorderHover
 		} else if hovered {
-			bg = pal.SurfaceHover
+			bg = pal.ControlHover
+			border = pal.BorderHover
 		}
-		btn = btn.Background(bg).Border(1, pal.Border)
+		btn = btn.Background(bg).Border(1, border)
 		textColor = pal.Text
 	}
 

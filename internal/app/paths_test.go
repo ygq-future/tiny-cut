@@ -3,7 +3,10 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"tiny-cut/internal/media"
 )
 
 func TestResolveDataPaths_StandardMode(t *testing.T) {
@@ -78,5 +81,53 @@ func TestResolveDataPaths_PortableModeDoesNotTouchLocalAppData(t *testing.T) {
 	}
 	if _, statErr := os.Stat(localAppData); !os.IsNotExist(statErr) {
 		t.Fatalf("portable mode must not create or write to LOCALAPPDATA %q", localAppData)
+	}
+}
+
+func TestPreprocessCachePath_PortableAndStandardIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	portableExeDir := filepath.Join(tmp, "portable-app")
+	standardExeDir := filepath.Join(tmp, "standard-app")
+	localAppData := filepath.Join(tmp, "LocalAppData")
+	sourceDir := filepath.Join(tmp, "source-videos")
+
+	for _, d := range []string{portableExeDir, standardExeDir, sourceDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(portableExeDir, "portable"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	portablePaths, err := ResolveDataPaths(filepath.Join(portableExeDir, "tiny-cut.exe"), localAppData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standardPaths, err := ResolveDataPaths(filepath.Join(standardExeDir, "tiny-cut.exe"), localAppData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sourceVideo := filepath.Join(sourceDir, "input.mkv")
+	spec := media.TargetSpec{Width: 1920, Height: 1080, FPS: 30}
+
+	portableCache := media.PreprocessCachePath(portablePaths.CacheDir, sourceVideo, 1700000000, 1024, media.PreprocessRemux, spec)
+	standardCache := media.PreprocessCachePath(standardPaths.CacheDir, sourceVideo, 1700000000, 1024, media.PreprocessRemux, spec)
+
+	wantPortableDir := filepath.Join(portableExeDir, "data", "cache", "preprocessed")
+	if filepath.Dir(portableCache) != wantPortableDir {
+		t.Fatalf("expected portable preprocess cache under %q, got %q", wantPortableDir, portableCache)
+	}
+	if strings.HasPrefix(strings.ToLower(portableCache), strings.ToLower(localAppData)) {
+		t.Fatalf("portable preprocess cache %q must not point into LOCALAPPDATA %q", portableCache, localAppData)
+	}
+	if strings.HasPrefix(strings.ToLower(portableCache), strings.ToLower(sourceDir)) {
+		t.Fatalf("preprocess cache %q must never write inside source directory %q", portableCache, sourceDir)
+	}
+
+	wantStandardDir := filepath.Join(localAppData, Name, "cache", "preprocessed")
+	if filepath.Dir(standardCache) != wantStandardDir {
+		t.Fatalf("expected standard preprocess cache under %q, got %q", wantStandardDir, standardCache)
 	}
 }

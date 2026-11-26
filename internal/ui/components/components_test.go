@@ -171,3 +171,34 @@ func TestLoadingOverlayScopedBlocking(t *testing.T) {
 		t.Fatalf("expected InsideBtn to be clickable again, got %d", insideClicks)
 	}
 }
+
+func TestButtonSize2XSCompactHeight(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	clicked := false
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Row(c).Padding(theme.Spacing.SM).Children(func() {
+			if Button(c, pal, "InlineBtn", ButtonOptions{
+				Variant: ButtonPrimary,
+				Size:    ButtonSize2XS,
+			}).Clicked() {
+				clicked = true
+			}
+		})
+	}, 400, 100)
+	tester.Frame()
+
+	rect, ok := tester.Find("InlineBtn")
+	if !ok {
+		t.Fatal("expected InlineBtn to render")
+	}
+	if rect.H > 18 {
+		t.Fatalf("expected ButtonSize2XS height <= 18px to align with SizeXS text, got %v", rect.H)
+	}
+	if err := tester.Click("InlineBtn"); err != nil {
+		t.Fatalf("click InlineBtn failed: %v", err)
+	}
+	if !clicked {
+		t.Fatal("expected InlineBtn click to register")
+	}
+}
