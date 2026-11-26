@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -386,7 +387,38 @@ func ProbeFile(ctx context.Context, ffprobePath, filePath string) (ProbeResult, 
 		}
 		return res, parseErr
 	}
+	if !res.IsVFR && isISOBMFFFormat(res.ContainerExt, res.FormatName) {
+		if isVFR, ok, _ := DetectMP4VFR(absPath); ok && isVFR {
+			applyDetectedVFR(&res)
+		}
+	}
 	return res, nil
+}
+
+func isISOBMFFFormat(ext, formatName string) bool {
+	if isNativeMFContainer(ext, formatName) {
+		return true
+	}
+	lower := strings.ToLower(formatName)
+	for _, token := range []string{"mp4", "mov", "3gp", "m4a", "mj2", "quicktime"} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyDetectedVFR(res *ProbeResult) {
+	if res == nil {
+		return
+	}
+	res.IsVFR = true
+	if !slices.Contains(res.Reasons, ReasonVFR) {
+		res.Reasons = append(res.Reasons, ReasonVFR)
+	}
+	if res.Health != HealthError {
+		res.Health = HealthTranscode
+	}
 }
 
 func buildRawCommandLog(bin string, args []string, stderr string, err error) string {

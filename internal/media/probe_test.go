@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -164,5 +165,36 @@ func TestProbeFile_MissingAndUnconfiguredErrors(t *testing.T) {
 	cacheB := ThumbnailCachePath(`C:\Cache`, `d:\clips\demo.mp4`, 123, 456)
 	if cacheA != cacheB {
 		t.Fatalf("expected case-insensitive thumbnail cache path parity, got %q vs %q", cacheA, cacheB)
+	}
+}
+
+func TestApplyDetectedVFR(t *testing.T) {
+	t.Parallel()
+
+	native := ProbeResult{Health: HealthNative}
+	applyDetectedVFR(&native)
+	if !native.IsVFR || native.Health != HealthTranscode {
+		t.Fatalf("expected HealthNative -> HealthTranscode with IsVFR=true, got %+v", native)
+	}
+	if !slices.Contains(native.Reasons, ReasonVFR) {
+		t.Fatalf("expected ReasonVFR in reasons, got %v", native.Reasons)
+	}
+
+	remux := ProbeResult{
+		Health:  HealthRemux,
+		Reasons: []HealthReason{ReasonContainerUnsupported, ReasonVFR},
+	}
+	applyDetectedVFR(&remux)
+	if remux.Health != HealthTranscode {
+		t.Fatalf("expected HealthRemux -> HealthTranscode, got %q", remux.Health)
+	}
+	vfrCount := 0
+	for _, r := range remux.Reasons {
+		if r == ReasonVFR {
+			vfrCount++
+		}
+	}
+	if vfrCount != 1 {
+		t.Fatalf("expected ReasonVFR without duplication, got %v", remux.Reasons)
 	}
 }

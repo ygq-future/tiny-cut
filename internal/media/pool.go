@@ -961,17 +961,8 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 		candidates = append(candidates, cand)
 	}
 
-	switch src.Health {
-	case HealthRemux:
-		addCandidate(PreprocessRemux, TargetSpec{})
-		if baseline != nil {
-			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
-		}
-	case HealthTranscode:
+	addSourceTranscodeCandidates := func() {
 		addCandidate(PreprocessTranscode, targetSpecFromProbe(&src))
-		if baseline != nil && SpecsDiffer(*baseline, src) {
-			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
-		}
 		// Also probe standard CFR frame rates at the source dimensions in case this clip
 		// was previously converted alongside a baseline clip of the same resolution.
 		if src.Width > 0 && src.Height > 0 {
@@ -991,6 +982,20 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 					FPS:    stdFPS,
 				})
 			}
+		}
+	}
+
+	switch src.Health {
+	case HealthRemux:
+		addCandidate(PreprocessRemux, TargetSpec{})
+		if baseline != nil {
+			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
+		}
+		addSourceTranscodeCandidates()
+	case HealthTranscode:
+		addSourceTranscodeCandidates()
+		if baseline != nil && SpecsDiffer(*baseline, src) {
+			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
 		}
 	case HealthNative:
 		if baseline != nil && SpecsDiffer(*baseline, src) {
@@ -1100,23 +1105,66 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 	}
 
 	var probed ProbeResult
-	var probeErr error
 	if err == nil {
-		probed, probeErr = p.opts.ProbeFunc(job.ctx, bins.FFprobe, res.OutputPath)
-		if probeErr != nil && res.ReusedCache && job.ctx.Err() == nil {
+		var probeErr error
+		res, probed, probeErr = p.probePreprocessedOutput(job.ctx, bins.FFprobe, req, res, onProgress)
+		if probeErr != nil {
+			err = probeErr
+		} else if req.Mode == PreprocessRemux && probed.Health == HealthTranscode {
+			upgradeSource := mergeProbeFallback(probed, job.source)
 			removeFileWithRetry(res.OutputPath)
+
+			var upgradeTarget TargetSpec
+			var active bool
+			p.mu.Lock()
+			curEntry, stillActive := p.prepCancels[job.assetID]
+			if asset, exists := p.byID[job.assetID]; exists && stillActive && curEntry.jobID == job.jobID && asset.PreprocessState == PreprocessRunning {
+				active = true
+				baseline := p.baselineProbeLocked()
+				if asset.SpecMismatch && baseline != nil {
+					upgradeTarget = targetSpecFromProbe(baseline)
+				} else {
+					upgradeTarget = targetSpecFromProbe(&upgradeSource)
+				}
+				asset.PreprocessMode = PreprocessTranscode
+				if upgradeSource.Duration <= 0 {
+					asset.PreprocessPercent = -1
+				} else {
+					asset.PreprocessPercent = 0
+				}
+			}
+			p.mu.Unlock()
+			if !active {
+				return
+			}
+			p.notifyChange()
+
+			encoders = p.resolveEncoders(job.ctx, bins.FFmpeg)
+			req = PreprocessRequest{
+				InputPath:  job.inputPath,
+				CacheDir:   p.opts.CacheDir,
+				Mode:       PreprocessTranscode,
+				Source:     upgradeSource,
+				Target:     upgradeTarget,
+				FFmpegPath: bins.FFmpeg,
+				Encoders:   encoders,
+			}
 			res, err = p.opts.PreprocessFunc(job.ctx, req, onProgress)
-			if err == nil && job.ctx.Err() == nil {
-				probed, probeErr = p.opts.ProbeFunc(job.ctx, bins.FFprobe, res.OutputPath)
+			if job.ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				res, probed, probeErr = p.probePreprocessedOutput(job.ctx, bins.FFprobe, req, res, onProgress)
+				if probeErr != nil {
+					err = probeErr
+				}
 			}
 		}
 		if err == nil {
-			switch {
-			case probeErr != nil:
-				err = probeErr
-			case probed.Health == HealthError:
+			switch probed.Health {
+			case HealthError:
 				err = errors.New("preprocessed output failed video validation")
-			case probed.Health == HealthTranscode:
+			case HealthTranscode:
 				err = errors.New("preprocessed output still requires transcoding")
 			}
 		}
@@ -1178,6 +1226,55 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 		onReplaced(job.assetID, replacedPath)
 	}
 	p.notifyChange()
+}
+
+func (p *Pool) probePreprocessedOutput(
+	ctx context.Context,
+	ffprobePath string,
+	req PreprocessRequest,
+	res PreprocessResult,
+	onProgress func(PreprocessProgress),
+) (PreprocessResult, ProbeResult, error) {
+	probed, probeErr := p.opts.ProbeFunc(ctx, ffprobePath, res.OutputPath)
+	if probeErr != nil && res.ReusedCache && ctx.Err() == nil {
+		removeFileWithRetry(res.OutputPath)
+		var retryErr error
+		res, retryErr = p.opts.PreprocessFunc(ctx, req, onProgress)
+		if retryErr != nil {
+			return res, ProbeResult{}, retryErr
+		}
+		if ctx.Err() != nil {
+			return res, ProbeResult{}, ctx.Err()
+		}
+		probed, probeErr = p.opts.ProbeFunc(ctx, ffprobePath, res.OutputPath)
+	}
+	return res, probed, probeErr
+}
+
+func mergeProbeFallback(primary, fallback ProbeResult) ProbeResult {
+	out := primary
+	if out.Width <= 0 {
+		out.Width = fallback.Width
+	}
+	if out.Height <= 0 {
+		out.Height = fallback.Height
+	}
+	if out.Duration <= 0 {
+		out.Duration = fallback.Duration
+	}
+	if out.AvgFrameRate <= 0 {
+		out.AvgFrameRate = fallback.AvgFrameRate
+	}
+	if out.RealFrameRate <= 0 {
+		out.RealFrameRate = fallback.RealFrameRate
+	}
+	if !out.HasAudio && fallback.HasAudio {
+		out.HasAudio = fallback.HasAudio
+		out.AudioCodec = fallback.AudioCodec
+		out.AudioSampleRate = fallback.AudioSampleRate
+		out.AudioChannels = fallback.AudioChannels
+	}
+	return out
 }
 
 func (p *Pool) resolveEncoders(ctx context.Context, ffmpegPath string) []string {

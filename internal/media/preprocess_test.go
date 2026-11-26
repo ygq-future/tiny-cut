@@ -764,3 +764,229 @@ func TestPool_ReimportAutoAttachesExistingPreprocessCache(t *testing.T) {
 		t.Fatalf("expected modified source file not to reuse stale cache, got %+v", stale)
 	}
 }
+
+func TestPool_RemuxAutoUpgradesToTranscodeWhenOutputIsHiddenVFR(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	tsPath := filepath.Join(srcDir, "cam_hidden_vfr.ts")
+	if err := os.WriteFile(tsPath, []byte("mpegts-hidden-vfr"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(tsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remuxOut := PreprocessCachePath(cacheDir, tsPath, info.ModTime().Unix(), info.Size(), PreprocessRemux, TargetSpec{})
+	transcodeOut := PreprocessCachePath(
+		cacheDir,
+		tsPath,
+		info.ModTime().Unix(),
+		info.Size(),
+		PreprocessTranscode,
+		TargetSpec{Width: 360, Height: 480, FPS: 15},
+	)
+
+	var mu sync.Mutex
+	var seenModes []PreprocessMode
+	var seenInputs []string
+	var replacedPaths []string
+
+	probeFn := func(_ context.Context, _, filePath string) (ProbeResult, error) {
+		switch filepath.Clean(filePath) {
+		case filepath.Clean(tsPath):
+			return ProbeResult{
+				FormatName: "mpegts", ContainerExt: ".ts",
+				Width: 360, Height: 480, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 14.45, RealFrameRate: 14.25, Duration: 10 * time.Minute,
+				HasAudio: true, AudioCodec: "aac", Health: HealthRemux,
+			}, nil
+		case filepath.Clean(remuxOut):
+			return ProbeResult{
+				FormatName: "mov,mp4", ContainerExt: ".mp4",
+				Width: 360, Height: 480, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 14.45, RealFrameRate: 14.25, IsVFR: true, Duration: 10 * time.Minute,
+				HasAudio: true, AudioCodec: "aac", Health: HealthTranscode, Reasons: []HealthReason{ReasonVFR},
+			}, nil
+		case filepath.Clean(transcodeOut):
+			return ProbeResult{
+				FormatName: "mov,mp4", ContainerExt: ".mp4",
+				Width: 360, Height: 480, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 15, RealFrameRate: 15, IsVFR: false, Duration: 10 * time.Minute,
+				HasAudio: true, AudioCodec: "aac", Health: HealthNative,
+			}, nil
+		default:
+			return ProbeResult{}, fmt.Errorf("unexpected probe path %q", filePath)
+		}
+	}
+
+	prepFn := func(_ context.Context, req PreprocessRequest, onProgress func(PreprocessProgress)) (PreprocessResult, error) {
+		mu.Lock()
+		seenModes = append(seenModes, req.Mode)
+		seenInputs = append(seenInputs, req.InputPath)
+		mu.Unlock()
+
+		st, statErr := os.Stat(req.InputPath)
+		if statErr != nil {
+			return PreprocessResult{}, statErr
+		}
+		outPath := PreprocessCachePath(req.CacheDir, req.InputPath, st.ModTime().Unix(), st.Size(), req.Mode, req.Target)
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return PreprocessResult{}, err
+		}
+		if err := os.WriteFile(outPath, []byte("cache-"+string(req.Mode)), 0o644); err != nil {
+			return PreprocessResult{}, err
+		}
+		onProgress(PreprocessProgress{Percent: 100, Done: true})
+		enc := "copy"
+		if req.Mode == PreprocessTranscode {
+			enc = "h264_nvenc"
+		}
+		return PreprocessResult{OutputPath: outPath, Mode: req.Mode, Encoder: enc}, nil
+	}
+
+	pool := NewPool(PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           1,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"h264_nvenc", "libx264"} },
+		ProbeFunc:         probeFn,
+		PreprocessFunc:    prepFn,
+		OnSourceReplaced: func(_, effectivePath string) {
+			mu.Lock()
+			replacedPaths = append(replacedPaths, effectivePath)
+			mu.Unlock()
+		},
+	})
+	defer pool.Close()
+
+	pool.AddPaths([]string{tsPath})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	id := pool.Snapshot()[0].ID
+	if !pool.PreprocessAsset(id) {
+		t.Fatal("expected PreprocessAsset to enqueue initial remux job")
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	gotModes := append([]PreprocessMode(nil), seenModes...)
+	gotInputs := append([]string(nil), seenInputs...)
+	gotReplaced := append([]string(nil), replacedPaths...)
+	mu.Unlock()
+
+	if !slices.Equal(gotModes, []PreprocessMode{PreprocessRemux, PreprocessTranscode}) {
+		t.Fatalf("expected upgrade sequence [remux, transcode], got %v", gotModes)
+	}
+	if !slices.Equal(gotInputs, []string{tsPath, tsPath}) {
+		t.Fatalf("expected both steps to use original source %q, got %v", tsPath, gotInputs)
+	}
+	if !slices.Equal(gotReplaced, []string{transcodeOut}) {
+		t.Fatalf("expected single OnSourceReplaced with %q, got %v", transcodeOut, gotReplaced)
+	}
+	if _, statErr := os.Stat(remuxOut); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected discarded remux cache %q to be removed, stat err=%v", remuxOut, statErr)
+	}
+
+	asset := pool.Snapshot()[0]
+	if asset.Status != HealthNative || asset.PreprocessState != PreprocessDone ||
+		asset.PreprocessMode != PreprocessTranscode || asset.PreprocessErr != "" ||
+		asset.EffectivePath() != transcodeOut {
+		t.Fatalf("unexpected upgraded asset state: %+v", asset)
+	}
+
+	// Re-importing the same hidden-VFR .ts file must automatically attach the CFR cache without re-running FFmpeg.
+	var forbiddenCalls atomic.Int32
+	pool2 := NewPool(PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc:   probeFn,
+		PreprocessFunc: func(context.Context, PreprocessRequest, func(PreprocessProgress)) (PreprocessResult, error) {
+			forbiddenCalls.Add(1)
+			return PreprocessResult{}, errors.New("unexpected preprocessing on cached re-import")
+		},
+	})
+	defer pool2.Close()
+
+	pool2.AddPaths([]string{tsPath})
+	if err := pool2.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if forbiddenCalls.Load() != 0 {
+		t.Fatalf("expected zero preprocess calls on re-import, got %d", forbiddenCalls.Load())
+	}
+	reimported := pool2.Snapshot()[0]
+	if reimported.Status != HealthNative || reimported.PreprocessState != PreprocessDone ||
+		reimported.PreprocessMode != PreprocessTranscode || reimported.PreprocessEncoder != "cached" ||
+		reimported.EffectivePath() != transcodeOut {
+		t.Fatalf("expected re-imported .ts to auto-attach upgraded CFR cache %q, got %+v", transcodeOut, reimported)
+	}
+}
+
+func TestPool_TranscodeOutputStillTranscodeFailsWithoutLoop(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	srcPath := filepath.Join(srcDir, "broken.mp4")
+	if err := os.WriteFile(srcPath, []byte("broken-vfr"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	pool := NewPool(PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           1,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
+			return ProbeResult{
+				FormatName: "mov,mp4", ContainerExt: ".mp4",
+				Width: 1280, Height: 720, VideoCodec: "h264",
+				AvgFrameRate: 30, RealFrameRate: 30, IsVFR: true, Duration: 5 * time.Second,
+				Health: HealthTranscode, Reasons: []HealthReason{ReasonVFR},
+			}, nil
+		},
+		PreprocessFunc: func(_ context.Context, req PreprocessRequest, _ func(PreprocessProgress)) (PreprocessResult, error) {
+			calls.Add(1)
+			outPath := filepath.Join(req.CacheDir, "preprocessed", "out.mp4")
+			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+				return PreprocessResult{}, err
+			}
+			if err := os.WriteFile(outPath, []byte("still-vfr"), 0o644); err != nil {
+				return PreprocessResult{}, err
+			}
+			return PreprocessResult{OutputPath: outPath, Mode: PreprocessTranscode, Encoder: "libx264"}, nil
+		},
+	})
+	defer pool.Close()
+
+	pool.AddPaths([]string{srcPath})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	id := pool.Snapshot()[0].ID
+	if !pool.PreprocessAsset(id) {
+		t.Fatal("expected PreprocessAsset to enqueue")
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls.Load() != 1 {
+		t.Fatalf("expected transcode to run once without looping, got %d calls", calls.Load())
+	}
+	a := pool.Snapshot()[0]
+	if a.PreprocessState != PreprocessFailed || a.PreprocessErr == "" {
+		t.Fatalf("expected PreprocessFailed when transcode output remains HealthTranscode, got %+v", a)
+	}
+}
