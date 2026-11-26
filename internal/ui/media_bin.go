@@ -1,0 +1,1236 @@
+package ui
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	mygoui "github.com/egoist/mygo/ui"
+
+	"tiny-cut/internal/i18n"
+	"tiny-cut/internal/media"
+	"tiny-cut/internal/ui/assets"
+	"tiny-cut/internal/ui/components"
+	"tiny-cut/internal/ui/theme"
+)
+
+// MediaBinConfig configures callbacks for MediaBinState.
+type MediaBinConfig struct {
+	Pool      *media.Pool
+	PickFiles func() ([]string, error)
+}
+
+type removeConfirmKind uint8
+
+const (
+	confirmRemoveReferenced removeConfirmKind = iota
+	confirmRemoveMultiple
+	confirmClearUnused
+)
+
+type removeConfirmItem struct {
+	ID          string
+	Name        string
+	Duration    time.Duration
+	HasDuration bool
+	RefCount    int
+}
+
+type busyEntry struct {
+	id       uint64
+	labelKey i18n.Key
+}
+
+// MediaBinState holds interactive selection, error log expansion, confirmation modal,
+// scoped loading stack, and off-thread thumbnail bitmap caches for the left media pool.
+type MediaBinState struct {
+	pool      *media.Pool
+	pickFiles func() ([]string, error)
+
+	mu                   sync.Mutex
+	selected             map[string]bool
+	anchorID             string
+	activeID             string
+	expandedLogs         map[string]bool
+	confirmOpen          bool
+	confirmKind          removeConfirmKind
+	pendingRemoveItems   []removeConfirmItem
+	pendingRefAssetCount int
+	pendingRefTotal      int
+	busyStack            []busyEntry
+	nextBusyID           uint64
+	importNotice         localizedMsg
+	thumbs               map[string]*mygoui.Bitmap
+	thumbLoading         map[string]bool
+	thumbFailed          map[string]bool
+	services             mygoui.Services
+}
+
+// NewMediaBinState creates a MediaBinState bound to cfg.Pool.
+func NewMediaBinState(cfg MediaBinConfig) *MediaBinState {
+	return &MediaBinState{
+		pool:         cfg.Pool,
+		pickFiles:    cfg.PickFiles,
+		selected:     make(map[string]bool),
+		expandedLogs: make(map[string]bool),
+		thumbs:       make(map[string]*mygoui.Bitmap),
+		thumbLoading: make(map[string]bool),
+		thumbFailed:  make(map[string]bool),
+	}
+}
+
+// ConfirmOpen reports whether the referenced-asset removal modal is currently visible.
+func (s *MediaBinState) ConfirmOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.confirmOpen
+}
+
+// BeginBusy marks the left media bin as running a scoped blocking operation with labelKey
+// and returns an idempotent release function. Concurrent callers nest cleanly via a stack.
+func (s *MediaBinState) BeginBusy(labelKey i18n.Key) func() {
+	if labelKey == "" {
+		labelKey = i18n.KeyMediaBinLoadingDefault
+	}
+	s.mu.Lock()
+	s.nextBusyID++
+	id := s.nextBusyID
+	s.busyStack = append(s.busyStack, busyEntry{id: id, labelKey: labelKey})
+	services := s.services
+	s.mu.Unlock()
+	services.Invalidate()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			for i, entry := range s.busyStack {
+				if entry.id == id {
+					s.busyStack = append(s.busyStack[:i], s.busyStack[i+1:]...)
+					break
+				}
+			}
+			svc := s.services
+			s.mu.Unlock()
+			svc.Invalidate()
+		})
+	}
+}
+
+// Busy reports whether the left media bin currently has any active scoped blocking operation.
+func (s *MediaBinState) Busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.busyStack) > 0
+}
+
+// BusyLabelKey returns the localized label key for the active scoped loading indicator.
+func (s *MediaBinState) BusyLabelKey() i18n.Key {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.busyStack) == 0 {
+		return ""
+	}
+	return s.busyStack[len(s.busyStack)-1].labelKey
+}
+
+// ResetThumbCache clears decoded and failed thumbnail entries (e.g. after clearing disk cache).
+func (s *MediaBinState) ResetThumbCache() {
+	s.mu.Lock()
+	clear(s.thumbs)
+	clear(s.thumbFailed)
+	s.mu.Unlock()
+}
+
+// SetPickFiles updates the file picker callback (used after window creation).
+func (s *MediaBinState) SetPickFiles(fn func() ([]string, error)) {
+	s.mu.Lock()
+	s.pickFiles = fn
+	s.mu.Unlock()
+}
+
+// ImportPaths imports files/folders synchronously and records non-blocking import feedback.
+func (s *MediaBinState) ImportPaths(paths []string, services mygoui.Services) media.ImportSummary {
+	if s.pool == nil || len(paths) == 0 {
+		return media.ImportSummary{}
+	}
+	summary := s.pool.AddPaths(paths)
+	s.applyImportSummary(summary, services)
+	return summary
+}
+
+// ImportPathsAsync scans and imports files/folders off the UI thread so large drops never stall frames.
+func (s *MediaBinState) ImportPathsAsync(paths []string, services mygoui.Services) {
+	if s.pool == nil || len(paths) == 0 {
+		return
+	}
+	done := s.BeginBusy(i18n.KeyMediaBinLoadingImport)
+	s.pool.ImportAsync(paths, func(summary media.ImportSummary) {
+		done()
+		s.applyImportSummary(summary, services)
+	})
+}
+
+func (s *MediaBinState) applyImportSummary(summary media.ImportSummary, services mygoui.Services) {
+	s.mu.Lock()
+	switch {
+	case summary.Added > 0:
+		s.importNotice = localizedMsg{key: i18n.KeyMediaImportSummary, args: []any{summary.Added}}
+		if len(summary.AddedIDs) > 0 && s.activeID == "" {
+			s.activeID = summary.AddedIDs[0]
+			s.selected[summary.AddedIDs[0]] = true
+			s.anchorID = summary.AddedIDs[0]
+		}
+	case summary.SkippedDuplicate > 0:
+		s.importNotice = localizedMsg{key: i18n.KeyMediaImportSkippedDup, args: []any{summary.SkippedDuplicate}}
+	case summary.IgnoredNonVideo > 0:
+		s.importNotice = localizedMsg{key: i18n.KeyMediaImportIgnored, args: []any{summary.IgnoredNonVideo}}
+	}
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
+// TriggerFilePicker opens the native file picker asynchronously and imports selected paths.
+func (s *MediaBinState) TriggerFilePicker(services mygoui.Services) {
+	s.mu.Lock()
+	picker := s.pickFiles
+	s.mu.Unlock()
+	if picker == nil {
+		return
+	}
+
+	go func() {
+		paths, err := picker()
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		done := s.BeginBusy(i18n.KeyMediaBinLoadingImport)
+		defer done()
+		s.ImportPaths(paths, services)
+	}()
+}
+
+// SelectedIDs returns the currently selected asset IDs in pool display order.
+func (s *MediaBinState) SelectedIDs() []string {
+	if s.pool == nil {
+		return nil
+	}
+	all := s.pool.Snapshot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]string, 0, len(s.selected))
+	for _, a := range all {
+		if s.selected[a.ID] {
+			out = append(out, a.ID)
+		}
+	}
+	return out
+}
+
+// ActiveAsset returns the currently focused/selected asset for preview, if any.
+func (s *MediaBinState) ActiveAsset() (media.Asset, bool) {
+	if s.pool == nil {
+		return media.Asset{}, false
+	}
+	s.mu.Lock()
+	id := s.activeID
+	s.mu.Unlock()
+	if id == "" {
+		return media.Asset{}, false
+	}
+	return s.pool.AssetByID(id)
+}
+
+// PendingRemoveIDs returns the asset IDs currently awaiting confirmation in the removal modal.
+func (s *MediaBinState) PendingRemoveIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.pendingRemoveItems))
+	for i, item := range s.pendingRemoveItems {
+		out[i] = item.ID
+	}
+	return out
+}
+
+// RequestRemoveSelected removes a single unreferenced asset immediately, or opens a
+// confirmation modal listing items to remove when multiple assets are selected or any
+// selected asset is referenced on the timeline.
+func (s *MediaBinState) RequestRemoveSelected() {
+	ids := s.SelectedIDs()
+	if len(ids) == 0 || s.pool == nil {
+		return
+	}
+
+	items := s.buildConfirmItems(ids)
+	if len(items) == 0 {
+		return
+	}
+
+	refIDs, totalRefs := s.pool.HasReferenced(ids)
+	if len(items) == 1 && len(refIDs) == 0 {
+		s.removeIDs(ids)
+		s.mu.Lock()
+		services := s.services
+		s.mu.Unlock()
+		services.Invalidate()
+		return
+	}
+
+	kind := confirmRemoveReferenced
+	if len(items) > 1 {
+		kind = confirmRemoveMultiple
+	}
+
+	s.mu.Lock()
+	s.confirmKind = kind
+	s.pendingRemoveItems = items
+	s.pendingRefAssetCount = len(refIDs)
+	s.pendingRefTotal = totalRefs
+	s.confirmOpen = true
+	services := s.services
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
+// RequestClearUnused opens a confirmation modal listing all unreferenced assets to be cleared.
+func (s *MediaBinState) RequestClearUnused() {
+	if s.pool == nil {
+		return
+	}
+	all := s.pool.Snapshot()
+	var unusedIDs []string
+	for _, a := range all {
+		if a.RefCount == 0 {
+			unusedIDs = append(unusedIDs, a.ID)
+		}
+	}
+	items := s.buildConfirmItems(unusedIDs)
+	if len(items) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	s.confirmKind = confirmClearUnused
+	s.pendingRemoveItems = items
+	s.pendingRefAssetCount = 0
+	s.pendingRefTotal = 0
+	s.confirmOpen = true
+	services := s.services
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
+func (s *MediaBinState) buildConfirmItems(ids []string) []removeConfirmItem {
+	if s.pool == nil || len(ids) == 0 {
+		return nil
+	}
+	target := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		target[id] = struct{}{}
+	}
+	all := s.pool.Snapshot()
+	items := make([]removeConfirmItem, 0, len(ids))
+	for _, a := range all {
+		if _, ok := target[a.ID]; !ok {
+			continue
+		}
+		items = append(items, removeConfirmItem{
+			ID:          a.ID,
+			Name:        a.Name,
+			Duration:    a.Probe.Duration,
+			HasDuration: a.Status != media.HealthPending && a.Status != media.HealthError && a.Probe.Duration > 0,
+			RefCount:    a.RefCount,
+		})
+	}
+	return items
+}
+
+// ConfirmRemove executes the pending removal and closes the confirmation modal.
+func (s *MediaBinState) ConfirmRemove() {
+	s.mu.Lock()
+	ids := make([]string, len(s.pendingRemoveItems))
+	for i, item := range s.pendingRemoveItems {
+		ids[i] = item.ID
+	}
+	s.pendingRemoveItems = nil
+	s.pendingRefAssetCount = 0
+	s.pendingRefTotal = 0
+	s.confirmKind = confirmRemoveReferenced
+	s.confirmOpen = false
+	services := s.services
+	s.mu.Unlock()
+
+	if len(ids) > 0 {
+		s.removeIDs(ids)
+	}
+	services.Invalidate()
+}
+
+// CancelRemove dismisses the removal confirmation modal without modifying the pool.
+func (s *MediaBinState) CancelRemove() {
+	s.mu.Lock()
+	s.pendingRemoveItems = nil
+	s.pendingRefAssetCount = 0
+	s.pendingRefTotal = 0
+	s.confirmKind = confirmRemoveReferenced
+	s.confirmOpen = false
+	services := s.services
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
+func (s *MediaBinState) removeIDs(ids []string) {
+	if s.pool == nil || len(ids) == 0 {
+		return
+	}
+	s.pool.Remove(ids)
+	s.pruneUIState()
+}
+
+func (s *MediaBinState) pruneUIState() {
+	if s.pool == nil {
+		return
+	}
+	all := s.pool.Snapshot()
+	present := make(map[string]struct{}, len(all))
+	activeThumbs := make(map[string]struct{}, len(all))
+	for _, a := range all {
+		present[a.ID] = struct{}{}
+		if a.ThumbPath != "" {
+			activeThumbs[a.ThumbPath] = struct{}{}
+		}
+	}
+
+	s.mu.Lock()
+	for id := range s.selected {
+		if _, ok := present[id]; !ok {
+			delete(s.selected, id)
+		}
+	}
+	for id := range s.expandedLogs {
+		if _, ok := present[id]; !ok {
+			delete(s.expandedLogs, id)
+		}
+	}
+	for thumbPath := range s.thumbs {
+		if _, ok := activeThumbs[thumbPath]; !ok {
+			delete(s.thumbs, thumbPath)
+		}
+	}
+	for thumbPath := range s.thumbFailed {
+		if _, ok := activeThumbs[thumbPath]; !ok {
+			delete(s.thumbFailed, thumbPath)
+		}
+	}
+	if _, ok := present[s.anchorID]; !ok {
+		s.anchorID = ""
+	}
+	if _, ok := present[s.activeID]; !ok {
+		s.activeID = ""
+	}
+	s.mu.Unlock()
+}
+
+func (s *MediaBinState) selectCard(ordered []media.Asset, id string, mods mygoui.Modifiers) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case mods&mygoui.Shift != 0 && s.anchorID != "":
+		anchorIdx, targetIdx := -1, -1
+		for i, a := range ordered {
+			if a.ID == s.anchorID {
+				anchorIdx = i
+			}
+			if a.ID == id {
+				targetIdx = i
+			}
+		}
+		if anchorIdx >= 0 && targetIdx >= 0 {
+			if mods&mygoui.Ctrl == 0 {
+				clear(s.selected)
+			}
+			lo, hi := min(anchorIdx, targetIdx), max(anchorIdx, targetIdx)
+			for i := lo; i <= hi; i++ {
+				s.selected[ordered[i].ID] = true
+			}
+			s.activeID = id
+			return
+		}
+		fallthrough
+	case mods&mygoui.Ctrl != 0:
+		if s.selected[id] {
+			delete(s.selected, id)
+			if s.activeID == id {
+				s.activeID = ""
+			}
+		} else {
+			s.selected[id] = true
+			s.activeID = id
+		}
+		s.anchorID = id
+	default:
+		clear(s.selected)
+		s.selected[id] = true
+		s.anchorID = id
+		s.activeID = id
+	}
+}
+
+func (s *MediaBinState) toggleLog(id string) {
+	s.mu.Lock()
+	s.expandedLogs[id] = !s.expandedLogs[id]
+	s.mu.Unlock()
+}
+
+func (s *MediaBinState) getOrLoadThumb(thumbPath string, services mygoui.Services) *mygoui.Bitmap {
+	if thumbPath == "" {
+		return nil
+	}
+
+	s.mu.Lock()
+	if bmp, ok := s.thumbs[thumbPath]; ok {
+		s.mu.Unlock()
+		return bmp
+	}
+	if s.thumbFailed[thumbPath] || s.thumbLoading[thumbPath] {
+		s.mu.Unlock()
+		return nil
+	}
+	s.thumbLoading[thumbPath] = true
+	s.mu.Unlock()
+
+	go func() {
+		data, err := os.ReadFile(thumbPath)
+		var bmp *mygoui.Bitmap
+		if err == nil && len(data) > 0 {
+			bmp, _ = mygoui.DecodeBitmapScaled(data, 160)
+		}
+
+		s.mu.Lock()
+		delete(s.thumbLoading, thumbPath)
+		if bmp != nil {
+			s.thumbs[thumbPath] = bmp
+		} else {
+			s.thumbFailed[thumbPath] = true
+		}
+		s.mu.Unlock()
+
+		if bmp != nil {
+			services.Invalidate()
+		}
+	}()
+
+	return nil
+}
+
+// RenderMediaBin renders the left media pool sidebar with drop zone, natural-ordered cards,
+// health badges, reference counts, and inline diagnostic logs.
+func RenderMediaBin(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+	workspaceDragOver bool,
+	allowShortcuts bool,
+) {
+	if s == nil {
+		return
+	}
+
+	services := c.Services()
+	s.mu.Lock()
+	s.services = services
+	confirmOpen := s.confirmOpen
+	hasSelected := len(s.selected) > 0
+	busy := len(s.busyStack) > 0
+	var busyLabelKey i18n.Key
+	if busy {
+		busyLabelKey = s.busyStack[len(s.busyStack)-1].labelKey
+	}
+	s.mu.Unlock()
+
+	if allowShortcuts && !confirmOpen && !busy && hasSelected {
+		if c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace) {
+			s.RequestRemoveSelected()
+		}
+	}
+
+	var items []media.Asset
+	hasMismatch := false
+	if s.pool != nil {
+		items = s.pool.Snapshot()
+		hasMismatch = s.pool.HasSpecMismatch()
+	}
+
+	s.mu.Lock()
+	selectedCopy := make(map[string]bool, len(s.selected))
+	maps.Copy(selectedCopy, s.selected)
+	expandedCopy := make(map[string]bool, len(s.expandedLogs))
+	maps.Copy(expandedCopy, s.expandedLogs)
+	notice := s.importNotice
+	s.mu.Unlock()
+
+	selectedCount := 0
+	unusedCount := 0
+	pendingCount := 0
+	needsPreprocess := false
+	for _, a := range items {
+		if selectedCopy[a.ID] {
+			selectedCount++
+		}
+		if a.RefCount == 0 {
+			unusedCount++
+		}
+		if a.Status == media.HealthPending {
+			pendingCount++
+		}
+		if a.Status == media.HealthRemux || a.Status == media.HealthTranscode {
+			needsPreprocess = true
+		}
+	}
+
+	borderColor := pal.Border
+	if workspaceDragOver {
+		borderColor = pal.Focus
+	}
+
+	root := mygoui.Column(c).
+		Fill().
+		MinWidth(theme.Spacing.SidebarMinWidth).
+		Clip().
+		Background(pal.Surface).
+		BorderWidth(0, 1, 0, 0).
+		BorderColor(borderColor)
+
+	root.Children(func() {
+		renderMediaBinHeader(c, s, pal, lang, len(items), selectedCount, unusedCount, pendingCount, busy, services)
+		renderMediaBinBanners(c, pal, lang, workspaceDragOver, hasMismatch, needsPreprocess, notice)
+
+		mygoui.Box(c).FillWidth().Grow(1).Clip().Children(func() {
+			mygoui.Scroll(c).
+				Fill().
+				Padding(theme.Spacing.SM).
+				Gap(theme.Spacing.SM).
+				Children(func() {
+					for _, asset := range items {
+						renderMediaCard(
+							c,
+							s,
+							pal,
+							lang,
+							items,
+							asset,
+							selectedCopy[asset.ID],
+							expandedCopy[asset.ID],
+							services,
+						)
+					}
+				})
+
+			if len(items) == 0 {
+				renderMediaBinEmpty(c, s, pal, lang, workspaceDragOver, services)
+			}
+		})
+
+		busyLabel := ""
+		if busyLabelKey != "" {
+			busyLabel = i18n.T(lang, busyLabelKey)
+		}
+		components.LoadingOverlay(c, pal, busy, busyLabel)
+	})
+}
+
+func renderMediaBinHeader(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+	totalCount int,
+	selectedCount int,
+	unusedCount int,
+	pendingCount int,
+	busy bool,
+	services mygoui.Services,
+) {
+	mygoui.Row(c).
+		FillWidth().
+		Height(theme.Spacing.TitleBarHeight).
+		Padding(0, theme.Spacing.MD).
+		Gap(theme.Spacing.XS).
+		AlignItems(mygoui.Center).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(pal.Border).
+		Children(func() {
+			mygoui.Row(c).Grow(1).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+				mygoui.Text(c, i18n.T(lang, i18n.KeyMediaBinTitle)).
+					SingleLine().
+					FontSize(theme.Typography.SizeSM).
+					FontWeight(theme.Typography.WeightSemibold).
+					TextColor(pal.Text)
+
+				if totalCount > 0 {
+					mygoui.Row(c).
+						Padding(theme.Spacing.CountBadgePadY, theme.Spacing.CountBadgePadX).
+						Background(pal.BadgeBg).
+						Radius(theme.Radius.Pill).
+						Children(func() {
+							mygoui.Text(c, fmt.Sprintf("%d", totalCount)).
+								Font(theme.Typography.MonoFamily).
+								FontFeatures(theme.Typography.TabularNums).
+								FontSize(theme.Typography.SizeXS).
+								TextColor(pal.BadgeText)
+						})
+				}
+
+				if pendingCount > 0 && !busy {
+					components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, i18n.T(lang, i18n.KeyMediaProbing), true)
+				}
+			})
+
+			if selectedCount > 0 {
+				removeLabel := i18n.T(lang, i18n.KeyMediaBinRemove)
+				if selectedCount > 1 {
+					removeLabel = i18n.Tf(lang, i18n.KeyMediaBinRemoveCount, selectedCount)
+				}
+				if components.Button(c, pal, removeLabel, components.ButtonOptions{
+					Variant: components.ButtonGhost,
+					Size:    components.ButtonSizeXS,
+				}).Clicked() {
+					s.RequestRemoveSelected()
+				}
+			}
+
+			if unusedCount > 0 {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinClearUnused), components.ButtonOptions{
+					Variant: components.ButtonGhost,
+					Size:    components.ButtonSizeXS,
+				}).Clicked() {
+					s.RequestClearUnused()
+				}
+			}
+
+			addVariant := components.ButtonDefault
+			if totalCount == 0 {
+				addVariant = components.ButtonPrimary
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinAdd), components.ButtonOptions{
+				Variant: addVariant,
+				Size:    components.ButtonSizeXS,
+			}).Clicked() {
+				s.TriggerFilePicker(services)
+			}
+		})
+}
+
+func renderMediaBinBanners(
+	c *mygoui.Context,
+	pal theme.Palette,
+	lang i18n.Language,
+	dragOver bool,
+	hasMismatch bool,
+	needsPreprocess bool,
+	notice localizedMsg,
+) {
+	if dragOver {
+		mygoui.Row(c).
+			FillWidth().
+			Padding(theme.Spacing.XS, theme.Spacing.MD).
+			Background(pal.SurfaceElevated).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Focus).
+			Children(func() {
+				mygoui.Text(c, i18n.T(lang, i18n.KeyMediaBinDropHint)).
+					FontSize(theme.Typography.SizeXS).
+					FontWeight(theme.Typography.WeightMedium).
+					TextColor(pal.Text)
+			})
+	}
+
+	if hasMismatch || needsPreprocess {
+		bannerKey := i18n.KeyMediaPreprocessBanner
+		if hasMismatch {
+			bannerKey = i18n.KeyMediaMismatchBanner
+		}
+		mygoui.Row(c).
+			FillWidth().
+			Padding(theme.Spacing.XS, theme.Spacing.MD).
+			Gap(theme.Spacing.XS).
+			AlignItems(mygoui.Center).
+			Background(pal.SurfaceElevated).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Border).
+			Children(func() {
+				mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Warning)
+				mygoui.Text(c, i18n.T(lang, bannerKey)).
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.TextMuted).
+					Grow(1)
+			})
+	}
+
+	if !notice.empty() {
+		mygoui.Row(c).
+			FillWidth().
+			Padding(theme.Spacing.XS, theme.Spacing.MD).
+			Background(pal.Background).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Border).
+			Children(func() {
+				mygoui.Text(c, notice.render(lang)).
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.TextMuted).
+					Grow(1)
+			})
+	}
+}
+
+func renderMediaBinEmpty(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+	dragOver bool,
+	services mygoui.Services,
+) {
+	zoneBorder := pal.Border
+	if dragOver {
+		zoneBorder = pal.Focus
+	}
+
+	mygoui.Column(c).
+		Key("media-bin-empty").
+		Absolute().
+		Left(0).
+		Top(0).
+		Right(0).
+		Bottom(0).
+		Center().
+		Padding(theme.Spacing.LG).
+		Transition(mediaEmptyTransition()).
+		Children(func() {
+			mygoui.Column(c).
+				FillWidth().
+				Center().
+				Padding(theme.Spacing.XL, theme.Spacing.LG).
+				Gap(theme.Spacing.SM).
+				Background(pal.SurfaceElevated).
+				Border(1, zoneBorder).
+				Radius(theme.Radius.LG).
+				Children(func() {
+					mygoui.Icon(c, assets.MarkSVG()).
+						Size(theme.Spacing.EmptyIconSize, theme.Spacing.EmptyIconSize).
+						TextColor(pal.TextMuted)
+					mygoui.Text(c, i18n.T(lang, i18n.KeyMediaBinEmptyTitle)).
+						FontSize(theme.Typography.SizeBase).
+						FontWeight(theme.Typography.WeightMedium).
+						TextColor(pal.Text)
+					mygoui.Text(c, i18n.T(lang, i18n.KeyMediaBinEmptyHint)).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.TextMuted)
+					if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinAdd), components.ButtonOptions{
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSizeSM,
+					}).Clicked() {
+						s.TriggerFilePicker(services)
+					}
+				})
+		})
+}
+
+func renderMediaCard(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+	ordered []media.Asset,
+	asset media.Asset,
+	selected bool,
+	logExpanded bool,
+	services mygoui.Services,
+) {
+	bg := pal.SurfaceElevated
+	border := pal.Border
+	if selected {
+		bg = pal.Selection
+		border = pal.Focus
+	}
+
+	card := mygoui.Column(c).
+		Key(asset.ID).
+		FillWidth().
+		Padding(theme.Spacing.SM).
+		Gap(theme.Spacing.XS).
+		Background(bg).
+		Border(1, border).
+		Radius(theme.Radius.MD).
+		Focusable().
+		Cursor(mygoui.CursorPointer).
+		Transition(mediaCardTransition())
+
+	if card.Hovered() && !selected {
+		card = card.Background(pal.SurfaceHover)
+	}
+
+	logToggled := false
+	card.Children(func() {
+		mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+			// Thumbnail slot
+			bmp := s.getOrLoadThumb(asset.ThumbPath, services)
+			mygoui.Box(c).
+				Size(theme.Spacing.ThumbWidth, theme.Spacing.ThumbHeight).
+				Radius(theme.Radius.SM).
+				Background(pal.Background).
+				Border(1, pal.Border).
+				Clip().
+				Center().
+				Children(func() {
+					if bmp != nil {
+						mygoui.Image(c, bmp).Fill().Fit(mygoui.Cover)
+					} else {
+						mygoui.Icon(c, assets.MarkSVG()).
+							Size(theme.Spacing.ThumbIconSize, theme.Spacing.ThumbIconSize).
+							TextColor(pal.TextMuted)
+					}
+				})
+
+			// Metadata & status column
+			mygoui.Column(c).Grow(1).Clip().Gap(theme.Spacing.CardInfoGap).Children(func() {
+				// Row 1: filename + duration + reference count badge
+				mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, asset.Name).
+						SingleLine().
+						TruncateMiddle().
+						FontSize(theme.Typography.SizeSM).
+						FontWeight(theme.Typography.WeightMedium).
+						TextColor(pal.Text).
+						Grow(1)
+
+					if asset.Status != media.HealthPending && asset.Status != media.HealthError {
+						mygoui.Text(c, media.FormatDuration(asset.Probe.Duration)).
+							SingleLine().
+							Font(theme.Typography.MonoFamily).
+							FontFeatures(theme.Typography.TabularNums).
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted)
+					}
+
+					if asset.RefCount > 0 {
+						mygoui.Row(c).
+							Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
+							Background(pal.Accent).
+							Radius(theme.Radius.Pill).
+							Children(func() {
+								mygoui.Text(c, i18n.Tf(lang, i18n.KeyMediaRefCount, asset.RefCount)).
+									SingleLine().
+									Font(theme.Typography.MonoFamily).
+									FontFeatures(theme.Typography.TabularNums).
+									FontSize(theme.Typography.SizeXS).
+									FontWeight(theme.Typography.WeightMedium).
+									TextColor(pal.AccentText)
+							})
+					}
+				})
+
+				// Row 2: spec summary or probing status
+				switch asset.Status {
+				case media.HealthPending:
+					mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+						probingLabel := i18n.T(lang, i18n.KeyMediaProbing)
+						components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, probingLabel, true)
+						mygoui.Text(c, probingLabel).
+							SingleLine().
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted)
+					})
+				case media.HealthError:
+					mygoui.Text(c, i18n.T(lang, probeErrorKey(asset.ErrKind))).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.Danger)
+				default:
+					if summary := media.FormatSpecSummary(asset.Probe); summary != "" {
+						mygoui.Text(c, summary).
+							SingleLine().
+							Font(theme.Typography.MonoFamily).
+							FontFeatures(theme.Typography.TabularNums).
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted)
+					}
+				}
+
+				// Row 3: health badge + optional spec-mismatch pill or error log toggle
+				if asset.Status != media.HealthPending {
+					mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+						dotColor, labelKey := healthBadgeSpec(pal, asset.Status)
+						mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(dotColor)
+						mygoui.Text(c, i18n.T(lang, labelKey)).
+							SingleLine().
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted).
+							Grow(1)
+
+						if asset.SpecMismatch && asset.Status != media.HealthError {
+							mygoui.Row(c).
+								Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
+								Background(pal.BadgeBg).
+								Radius(theme.Radius.SM).
+								Children(func() {
+									mygoui.Text(c, i18n.T(lang, i18n.KeyMediaSpecMismatch)).
+										SingleLine().
+										FontSize(theme.Typography.SizeXS).
+										TextColor(pal.BadgeText)
+								})
+						}
+
+						if asset.Status == media.HealthError && strings.TrimSpace(asset.RawLog) != "" {
+							toggleKey := i18n.KeyMediaShowLog
+							if logExpanded {
+								toggleKey = i18n.KeyMediaHideLog
+							}
+							if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
+								Variant: components.ButtonGhost,
+								Size:    components.ButtonSizeXS,
+							}).Clicked() {
+								logToggled = true
+								s.toggleLog(asset.ID)
+							}
+						}
+					})
+				}
+			})
+		})
+
+		if asset.Status == media.HealthError && logExpanded && strings.TrimSpace(asset.RawLog) != "" {
+			mygoui.Column(c).
+				Key(asset.ID+":log").
+				FillWidth().
+				Padding(theme.Spacing.SM).
+				Background(pal.Background).
+				Border(1, pal.Border).
+				Radius(theme.Radius.SM).
+				Transition(mediaLogTransition()).
+				Children(func() {
+					mygoui.Text(c, asset.RawLog).
+						Font(theme.Typography.MonoFamily).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.TextMuted)
+				})
+		}
+	})
+
+	if !logToggled && card.Clicked() {
+		s.selectCard(ordered, asset.ID, card.ClickModifiers())
+	}
+}
+
+func mediaCardTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration:     theme.Motion.Smooth,
+		Ease:         mygoui.EaseOut,
+		Position:     true,
+		Colors:       true,
+		Enter:        &mygoui.Motion{Y: -6, Scale: 0.98, Opacity: 0},
+		ExitDuration: theme.Motion.Standard,
+		ExitEase:     mygoui.EaseOut,
+		Exit:         &mygoui.Motion{X: -18, Scale: 0.96, Opacity: 0, Collapse: true},
+	}
+}
+
+func mediaEmptyTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration:     theme.Motion.Standard,
+		Ease:         mygoui.EaseOut,
+		Enter:        &mygoui.Motion{Scale: 0.98, Opacity: 0},
+		ExitDuration: theme.Motion.Fast,
+		ExitEase:     mygoui.EaseOut,
+		Exit:         &mygoui.Motion{Scale: 0.98, Opacity: 0},
+	}
+}
+
+func mediaLogTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration: theme.Motion.Fast,
+		Ease:     mygoui.EaseOut,
+		Enter:    &mygoui.Motion{Collapse: true, Opacity: 0},
+		Exit:     &mygoui.Motion{Collapse: true, Opacity: 0},
+	}
+}
+
+func renderMediaConfirmModal(
+	c *mygoui.Context,
+	s *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	if s == nil {
+		return
+	}
+
+	s.mu.Lock()
+	open := s.confirmOpen
+	kind := s.confirmKind
+	items := append([]removeConfirmItem(nil), s.pendingRemoveItems...)
+	refAssets := s.pendingRefAssetCount
+	refTotal := s.pendingRefTotal
+	s.mu.Unlock()
+
+	titleKey, bodyText, actionKey := confirmModalCopy(lang, kind, len(items), refAssets, refTotal)
+
+	if !open {
+		// Keep modal animation anchor mounted so close transition completes smoothly.
+		components.Modal(c, pal, &open, components.ModalOptions{
+			Title:      i18n.T(lang, titleKey),
+			CloseLabel: i18n.T(lang, i18n.KeySettingsClose),
+		}, nil)
+		return
+	}
+
+	wasOpen := open
+	components.Modal(c, pal, &open, components.ModalOptions{
+		Title:      i18n.T(lang, titleKey),
+		CloseLabel: i18n.T(lang, i18n.KeySettingsClose),
+		MaxWidth:   theme.Spacing.CardMaxWidth,
+	}, func() {
+		mygoui.Text(c, bodyText).
+			FontSize(theme.Typography.SizeBase).
+			TextColor(pal.TextMuted)
+
+		if len(items) > 0 {
+			mygoui.Scroll(c).
+				FillWidth().
+				MaxHeight(theme.Spacing.ConfirmListMaxHeight).
+				Padding(theme.Spacing.SM).
+				Gap(theme.Spacing.XS).
+				Background(pal.Background).
+				Border(1, pal.Border).
+				Radius(theme.Radius.MD).
+				Children(func() {
+					for _, item := range items {
+						mygoui.Row(c).
+							FillWidth().
+							Gap(theme.Spacing.XS).
+							AlignItems(mygoui.Center).
+							Children(func() {
+								mygoui.Text(c, item.Name).
+									SingleLine().
+									TruncateMiddle().
+									FontSize(theme.Typography.SizeSM).
+									TextColor(pal.Text).
+									Grow(1)
+
+								if item.HasDuration {
+									mygoui.Text(c, media.FormatDuration(item.Duration)).
+										SingleLine().
+										Font(theme.Typography.MonoFamily).
+										FontFeatures(theme.Typography.TabularNums).
+										FontSize(theme.Typography.SizeXS).
+										TextColor(pal.TextMuted)
+								}
+
+								if item.RefCount > 0 {
+									mygoui.Row(c).
+										Padding(theme.Spacing.BadgePadY, theme.Spacing.BadgePadX).
+										Background(pal.Accent).
+										Radius(theme.Radius.Pill).
+										Children(func() {
+											mygoui.Text(c, i18n.Tf(lang, i18n.KeyMediaRefCount, item.RefCount)).
+												SingleLine().
+												Font(theme.Typography.MonoFamily).
+												FontFeatures(theme.Typography.TabularNums).
+												FontSize(theme.Typography.SizeXS).
+												FontWeight(theme.Typography.WeightMedium).
+												TextColor(pal.AccentText)
+										})
+								}
+							})
+					}
+				})
+		}
+
+		mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+			mygoui.Box(c).Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaConfirmCancel), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.CancelRemove()
+			}
+			if components.Button(c, pal, i18n.T(lang, actionKey), components.ButtonOptions{
+				Variant: components.ButtonPrimary,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.ConfirmRemove()
+			}
+		})
+	})
+
+	if wasOpen && !open {
+		s.CancelRemove()
+	}
+}
+
+func confirmModalCopy(
+	lang i18n.Language,
+	kind removeConfirmKind,
+	itemCount int,
+	refAssets int,
+	refTotal int,
+) (titleKey i18n.Key, body string, actionKey i18n.Key) {
+	switch kind {
+	case confirmClearUnused:
+		return i18n.KeyMediaConfirmClearUnusedTitle,
+			i18n.Tf(lang, i18n.KeyMediaConfirmClearUnusedBody, itemCount),
+			i18n.KeyMediaConfirmClearUnusedAction
+	case confirmRemoveMultiple:
+		if refAssets > 0 {
+			return i18n.KeyMediaConfirmRemoveMultiTitle,
+				i18n.Tf(lang, i18n.KeyMediaConfirmRemoveMultiRef, itemCount, refAssets, refTotal),
+				i18n.KeyMediaConfirmRemoveAction
+		}
+		return i18n.KeyMediaConfirmRemoveMultiTitle,
+			i18n.Tf(lang, i18n.KeyMediaConfirmRemoveMultiBody, itemCount),
+			i18n.KeyMediaConfirmRemoveAction
+	default:
+		return i18n.KeyMediaConfirmRemoveTitle,
+			i18n.Tf(lang, i18n.KeyMediaConfirmRemoveBody, refAssets, refTotal),
+			i18n.KeyMediaConfirmRemoveAction
+	}
+}
+
+func healthBadgeSpec(pal theme.Palette, status media.HealthStatus) (mygoui.Color, i18n.Key) {
+	switch status {
+	case media.HealthNative:
+		return pal.Success, i18n.KeyMediaHealthNative
+	case media.HealthRemux:
+		return pal.Warning, i18n.KeyMediaHealthRemux
+	case media.HealthTranscode:
+		return pal.Warning, i18n.KeyMediaHealthTranscode
+	case media.HealthError:
+		return pal.Danger, i18n.KeyMediaHealthError
+	default:
+		return pal.TextMuted, i18n.KeyMediaProbing
+	}
+}
+
+func probeErrorKey(kind media.ProbeErrorKind) i18n.Key {
+	switch kind {
+	case media.ProbeErrFileNotFound:
+		return i18n.KeyMediaErrFileNotFound
+	case media.ProbeErrNotVideo:
+		return i18n.KeyMediaErrNotVideo
+	case media.ProbeErrCorruptOrUnsupported:
+		return i18n.KeyMediaErrCorrupt
+	case media.ProbeErrTimeout:
+		return i18n.KeyMediaErrTimeout
+	default:
+		return i18n.KeyMediaErrExec
+	}
+}

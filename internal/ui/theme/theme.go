@@ -65,14 +65,31 @@ type TypographyTokens struct {
 
 // SpacingTokens defines centralized layout spacing and chrome dimensions in DIPs.
 type SpacingTokens struct {
-	XS             float32
-	SM             float32
-	MD             float32
-	LG             float32
-	XL             float32
-	TitleBarHeight float32
-	ModalMaxWidth  float32
-	CardMaxWidth   float32
+	XS                   float32
+	SM                   float32
+	MD                   float32
+	LG                   float32
+	XL                   float32
+	TitleBarHeight       float32
+	ModalMaxWidth        float32
+	CardMaxWidth         float32
+	SidebarDefaultWidth  float32
+	SidebarMinWidth      float32
+	SidebarMaxWidth      float32
+	ConfirmListMaxHeight float32
+	PreviewSplitPercent  float32
+	ThumbWidth           float32
+	ThumbHeight          float32
+	StatusDotSize        float32
+	EmptyIconSize        float32
+	ThumbIconSize        float32
+	CardInfoGap          float32
+	BadgePadY            float32
+	BadgePadX            float32
+	CountBadgePadY       float32
+	CountBadgePadX       float32
+	SpinnerSizeSM        float32
+	SpinnerSizeMD        float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -109,14 +126,31 @@ var Typography = TypographyTokens{
 
 // Spacing is the single source of truth for spacing and chrome dimensions.
 var Spacing = SpacingTokens{
-	XS:             4,
-	SM:             8,
-	MD:             12,
-	LG:             16,
-	XL:             24,
-	TitleBarHeight: 36,
-	ModalMaxWidth:  540,
-	CardMaxWidth:   480,
+	XS:                   4,
+	SM:                   8,
+	MD:                   12,
+	LG:                   16,
+	XL:                   24,
+	TitleBarHeight:       36,
+	ModalMaxWidth:        540,
+	CardMaxWidth:         480,
+	SidebarDefaultWidth:  320,
+	SidebarMinWidth:      280,
+	SidebarMaxWidth:      520,
+	ConfirmListMaxHeight: 200,
+	PreviewSplitPercent:  68,
+	ThumbWidth:           80,
+	ThumbHeight:          48,
+	StatusDotSize:        6,
+	EmptyIconSize:        22,
+	ThumbIconSize:        14,
+	CardInfoGap:          2,
+	BadgePadY:            1,
+	BadgePadX:            5,
+	CountBadgePadY:       2,
+	CountBadgePadX:       6,
+	SpinnerSizeSM:        12,
+	SpinnerSizeMD:        16,
 }
 
 // Radius is the single source of truth for corner radii.

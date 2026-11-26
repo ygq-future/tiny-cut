@@ -147,6 +147,20 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
 		applyProcessWindowIcons()
+		shell.SetPickFiles(func() ([]string, error) {
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			return mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:   win,
+				Title:    i18n.T(lang, i18n.KeyMediaBinPickerTitle),
+				Multiple: true,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeyMediaBinPickerFilter),
+						Extensions: media.VideoExtensions(),
+					},
+				},
+			})
+		})
 		shell.BindWindowControls(
 			win.Minimize,
 			func() {
@@ -181,6 +195,7 @@ func Run() error {
 	})
 
 	runErr := mygo.App.Run()
+	shell.Close()
 	if shell.Settings().ClearCacheOnExit {
 		_ = settings.ClearDir(paths.CacheDir)
 	}

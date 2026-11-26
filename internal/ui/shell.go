@@ -28,6 +28,8 @@ type ShellConfig struct {
 	Setup            *FFmpegSetupState
 	Discover         func() media.Binaries
 	DetectEncoder    func(ctx context.Context, ffmpegPath string) string
+	Pool             *media.Pool
+	PickFiles        func() ([]string, error)
 	OpenDir          func(dir string) error
 	SaveSettings     func(path string, s settings.Settings) error
 	CalcCacheSize    func(dir string) (int64, error)
@@ -50,6 +52,11 @@ type ShellState struct {
 	cacheSizeBytes int64
 	cacheNotice    localizedMsg
 	saveErr        string
+	services       mygoui.Services
+	pool           *media.Pool
+	mediaBin       *MediaBinState
+	sidebarWidth   float32
+	previewPercent float32
 	onMinimize     func()
 	onToggleMax    func()
 	isMaximized    func() bool
@@ -72,13 +79,15 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	}
 
 	s := &ShellState{
-		cfg:         cfg,
-		current:     settings.Normalize(cfg.Initial),
-		bins:        cfg.InitialBins,
-		onMinimize:  cfg.OnMinimize,
-		onToggleMax: cfg.OnToggleMaximize,
-		isMaximized: cfg.IsMaximized,
-		onClose:     cfg.OnClose,
+		cfg:            cfg,
+		current:        settings.Normalize(cfg.Initial),
+		bins:           cfg.InitialBins,
+		sidebarWidth:   theme.Spacing.SidebarDefaultWidth,
+		previewPercent: theme.Spacing.PreviewSplitPercent,
+		onMinimize:     cfg.OnMinimize,
+		onToggleMax:    cfg.OnToggleMaximize,
+		isMaximized:    cfg.IsMaximized,
+		onClose:        cfg.OnClose,
 	}
 	if size, err := cfg.CalcCacheSize(cfg.CacheDir); err == nil {
 		s.cacheSizeBytes = size
@@ -86,7 +95,61 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if cfg.InitialBins.FFmpeg != "" {
 		s.encoder = cfg.DetectEncoder(context.Background(), cfg.InitialBins.FFmpeg)
 	}
+	pool := cfg.Pool
+	if pool == nil {
+		pool = media.NewPool(media.PoolOptions{
+			CacheDir:    cfg.CacheDir,
+			GetBinaries: s.Binaries,
+			OnChange:    s.Invalidate,
+		})
+	}
+	s.pool = pool
+	s.mediaBin = NewMediaBinState(MediaBinConfig{
+		Pool:      pool,
+		PickFiles: cfg.PickFiles,
+	})
 	return s
+}
+
+// Binaries returns a snapshot of the currently resolved FFmpeg/ffprobe binaries.
+func (s *ShellState) Binaries() media.Binaries {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bins
+}
+
+// MediaBin returns the left media pool UI controller.
+func (s *ShellState) MediaBin() *MediaBinState {
+	return s.mediaBin
+}
+
+// SidebarWidth returns the current left media bin width in DIPs.
+func (s *ShellState) SidebarWidth() float32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sidebarWidth
+}
+
+// SetPickFiles registers the native file dialog callback for adding media assets.
+func (s *ShellState) SetPickFiles(fn func() ([]string, error)) {
+	if s.mediaBin != nil {
+		s.mediaBin.SetPickFiles(fn)
+	}
+}
+
+// Close shuts down background media pool workers cleanly.
+func (s *ShellState) Close() {
+	if s.pool != nil {
+		s.pool.Close()
+	}
+}
+
+// Invalidate schedules a UI re-render if a MyGo UI context has been attached.
+func (s *ShellState) Invalidate() {
+	s.mu.Lock()
+	services := s.services
+	s.mu.Unlock()
+	services.Invalidate()
 }
 
 // BindWindowControls attaches native window control actions once the window is created.
@@ -197,6 +260,9 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 		services.Invalidate()
 		return
 	}
+	if s.mediaBin != nil {
+		s.mediaBin.ResetThumbCache()
+	}
 	size, _ := s.cfg.CalcCacheSize(s.cfg.CacheDir)
 	s.mu.Lock()
 	s.cacheSizeBytes = size
@@ -207,6 +273,10 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 
 // RenderShell renders the complete tiny-cut window: immersive title bar, main content, and settings modal.
 func RenderShell(c *mygoui.Context, s *ShellState) {
+	s.mu.Lock()
+	s.services = c.Services()
+	s.mu.Unlock()
+
 	systemDark := c.Theme().Dark
 	cur := s.Settings()
 	pal := theme.Resolve(cur.Theme, systemDark)
@@ -226,24 +296,127 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 		renderTitleBar(c, s, pal, lang, systemDark)
 
 		// Main body
-		mygoui.Column(c).Fill().Grow(1).Children(func() {
-			if s.cfg.Setup != nil && !s.cfg.Setup.Ready() {
+		body := mygoui.Column(c).Fill().Grow(1)
+		if s.cfg.Setup != nil && !s.cfg.Setup.Ready() {
+			body.Children(func() {
 				RenderFFmpegSetup(c, s.cfg.Setup, pal, lang)
-				return
-			}
-			mygoui.Column(c).Fill().Center().Gap(theme.Spacing.SM).Children(func() {
-				mygoui.Text(c, i18n.T(lang, i18n.KeyAppName)).
-					FontSize(theme.Typography.SizeXL).
-					FontWeight(theme.Typography.WeightSemibold).
-					TextColor(pal.Text)
-				mygoui.Text(c, i18n.T(lang, i18n.KeyWorkspacePlaceholder)).
-					FontSize(theme.Typography.SizeBase).
-					TextColor(pal.TextMuted)
 			})
+			return
+		}
+
+		dropped := body.DroppedFiles()
+		dragOver := body.FileDragOver()
+		if len(dropped) > 0 && !s.SettingsOpen() && !s.mediaBin.ConfirmOpen() && !s.mediaBin.Busy() {
+			s.mediaBin.ImportPathsAsync(dropped, c.Services())
+		}
+
+		body.Children(func() {
+			renderWorkspace(c, s, pal, lang, dragOver)
 		})
 	})
 
 	renderSettingsModal(c, s, pal, lang)
+	renderMediaConfirmModal(c, s.mediaBin, pal, lang)
+}
+
+func clampSidebarWidth(width, windowWidth float32) float32 {
+	minW := theme.Spacing.SidebarMinWidth
+	maxW := theme.Spacing.SidebarMaxWidth
+	if windowWidth > 0 {
+		half := windowWidth * 0.48
+		if half < minW {
+			maxW = minW
+		} else if half < maxW {
+			maxW = half
+		}
+	}
+	if width < minW {
+		return minW
+	}
+	if width > maxW {
+		return maxW
+	}
+	return width
+}
+
+func renderWorkspace(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+	dragOver bool,
+) {
+	allowShortcuts := !s.SettingsOpen()
+	winW, _ := c.Size()
+
+	s.mu.Lock()
+	s.sidebarWidth = clampSidebarWidth(s.sidebarWidth, winW)
+	width := s.sidebarWidth
+	s.mu.Unlock()
+
+	splitEl := mygoui.Split(c, &width, func() {
+		RenderMediaBin(c, s.mediaBin, pal, lang, dragOver, allowShortcuts)
+	}, func() {
+		mygoui.SplitVerticalPercent(c, &s.previewPercent, func() {
+			renderPreviewPlaceholder(c, s.mediaBin, pal, lang)
+		}, func() {
+			renderTimelinePlaceholder(c, pal, lang)
+		}).Fill().SplitReset(theme.Spacing.PreviewSplitPercent)
+	}).Fill().SplitReset(theme.Spacing.SidebarDefaultWidth)
+
+	width = clampSidebarWidth(width, winW)
+	s.mu.Lock()
+	s.sidebarWidth = width
+	s.mu.Unlock()
+	if splitEl.Changed() {
+		c.Services().Invalidate()
+	}
+}
+
+func renderPreviewPlaceholder(
+	c *mygoui.Context,
+	bin *MediaBinState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	mygoui.Column(c).Fill().Center().Padding(theme.Spacing.LG).Gap(theme.Spacing.SM).Children(func() {
+		if active, ok := bin.ActiveAsset(); ok {
+			mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewAssetSelected, active.Name)).
+				FontSize(theme.Typography.SizeMD).
+				FontWeight(theme.Typography.WeightMedium).
+				TextColor(pal.Text)
+			if summary := media.FormatSpecSummary(active.Probe); summary != "" {
+				mygoui.Text(c, fmt.Sprintf("%s · %s", media.FormatDuration(active.Probe.Duration), summary)).
+					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
+					FontSize(theme.Typography.SizeSM).
+					TextColor(pal.TextMuted)
+			}
+			return
+		}
+		mygoui.Text(c, i18n.T(lang, i18n.KeyPreviewEmptyTitle)).
+			FontSize(theme.Typography.SizeBase).
+			TextColor(pal.TextMuted)
+	})
+}
+
+func renderTimelinePlaceholder(
+	c *mygoui.Context,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	mygoui.Column(c).
+		Fill().
+		Center().
+		Padding(theme.Spacing.MD).
+		Background(pal.Surface).
+		BorderWidth(1, 0, 0, 0).
+		BorderColor(pal.Border).
+		Children(func() {
+			mygoui.Text(c, i18n.T(lang, i18n.KeyTimelinePlaceholder)).
+				FontSize(theme.Typography.SizeSM).
+				TextColor(pal.TextMuted)
+		})
 }
 
 func renderTitleBar(

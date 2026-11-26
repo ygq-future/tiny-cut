@@ -99,6 +99,52 @@ const (
 	KeyAfterExportNone          Key = "settings.after_export.none"
 	KeyAfterExportReveal        Key = "settings.after_export.reveal"
 	KeyAfterExportPlay          Key = "settings.after_export.play"
+
+	// Media Pool & Workspace (Slice 01)
+	KeyMediaBinTitle                 Key = "media_bin.title"
+	KeyMediaBinAdd                   Key = "media_bin.add"
+	KeyMediaBinRemove                Key = "media_bin.remove"
+	KeyMediaBinRemoveCount           Key = "media_bin.remove_count"
+	KeyMediaBinClearUnused           Key = "media_bin.clear_unused"
+	KeyMediaBinEmptyTitle            Key = "media_bin.empty_title"
+	KeyMediaBinEmptyHint             Key = "media_bin.empty_hint"
+	KeyMediaBinDropHint              Key = "media_bin.drop_hint"
+	KeyMediaBinPickerTitle           Key = "media_bin.picker_title"
+	KeyMediaBinPickerFilter          Key = "media_bin.picker_filter"
+	KeyMediaImportSummary            Key = "media_bin.import_summary"
+	KeyMediaImportSkippedDup         Key = "media_bin.import_skipped_dup"
+	KeyMediaImportIgnored            Key = "media_bin.import_ignored"
+	KeyMediaProbing                  Key = "media_bin.probing"
+	KeyMediaHealthNative             Key = "media_bin.health_native"
+	KeyMediaHealthRemux              Key = "media_bin.health_remux"
+	KeyMediaHealthTranscode          Key = "media_bin.health_transcode"
+	KeyMediaHealthError              Key = "media_bin.health_error"
+	KeyMediaSpecMismatch             Key = "media_bin.spec_mismatch"
+	KeyMediaMismatchBanner           Key = "media_bin.mismatch_banner"
+	KeyMediaPreprocessBanner         Key = "media_bin.preprocess_banner"
+	KeyMediaRefCount                 Key = "media_bin.ref_count"
+	KeyMediaErrFileNotFound          Key = "media_bin.err_file_not_found"
+	KeyMediaErrNotVideo              Key = "media_bin.err_not_video"
+	KeyMediaErrCorrupt               Key = "media_bin.err_corrupt"
+	KeyMediaErrTimeout               Key = "media_bin.err_timeout"
+	KeyMediaErrExec                  Key = "media_bin.err_exec"
+	KeyMediaShowLog                  Key = "media_bin.show_log"
+	KeyMediaHideLog                  Key = "media_bin.hide_log"
+	KeyMediaConfirmRemoveTitle       Key = "media_bin.confirm_remove_title"
+	KeyMediaConfirmRemoveBody        Key = "media_bin.confirm_remove_body"
+	KeyMediaConfirmRemoveMultiTitle  Key = "media_bin.confirm_remove_multi_title"
+	KeyMediaConfirmRemoveMultiBody   Key = "media_bin.confirm_remove_multi_body"
+	KeyMediaConfirmRemoveMultiRef    Key = "media_bin.confirm_remove_multi_ref"
+	KeyMediaConfirmClearUnusedTitle  Key = "media_bin.confirm_clear_unused_title"
+	KeyMediaConfirmClearUnusedBody   Key = "media_bin.confirm_clear_unused_body"
+	KeyMediaConfirmClearUnusedAction Key = "media_bin.confirm_clear_unused_action"
+	KeyMediaConfirmRemoveAction      Key = "media_bin.confirm_remove_action"
+	KeyMediaConfirmCancel            Key = "media_bin.confirm_cancel"
+	KeyMediaBinLoadingDefault        Key = "media_bin.loading_default"
+	KeyMediaBinLoadingImport         Key = "media_bin.loading_import"
+	KeyPreviewEmptyTitle             Key = "preview.empty_title"
+	KeyPreviewAssetSelected          Key = "preview.asset_selected"
+	KeyTimelinePlaceholder           Key = "timeline.placeholder"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -180,6 +226,51 @@ var catalogs = map[Language]map[Key]string{
 		KeyAfterExportNone:          "无操作",
 		KeyAfterExportReveal:        "打开所在位置",
 		KeyAfterExportPlay:          "立即播放",
+
+		KeyMediaBinTitle:                 "素材池",
+		KeyMediaBinAdd:                   "添加",
+		KeyMediaBinRemove:                "移除",
+		KeyMediaBinRemoveCount:           "移除 (%d)",
+		KeyMediaBinClearUnused:           "清空未使用",
+		KeyMediaBinEmptyTitle:            "拖入视频或文件夹",
+		KeyMediaBinEmptyHint:             "支持 MP4 / MOV / MKV / FLV / TS 等常见格式",
+		KeyMediaBinDropHint:              "松开以导入到素材池",
+		KeyMediaBinPickerTitle:           "选择视频文件",
+		KeyMediaBinPickerFilter:          "视频文件",
+		KeyMediaImportSummary:            "已导入 %d 个视频",
+		KeyMediaImportSkippedDup:         "跳过 %d 个重复文件",
+		KeyMediaImportIgnored:            "已过滤 %d 个非视频文件",
+		KeyMediaProbing:                  "正在体检分析...",
+		KeyMediaHealthNative:             "原生可用",
+		KeyMediaHealthRemux:              "可秒级转封装",
+		KeyMediaHealthTranscode:          "建议转 CFR 编辑格式",
+		KeyMediaHealthError:              "读取失败",
+		KeyMediaSpecMismatch:             "规格不一致",
+		KeyMediaMismatchBanner:           "素材池存在不同分辨率、帧率或编码规格的视频",
+		KeyMediaPreprocessBanner:         "检测到需兼容处理的素材，建议后续转为统一 CFR 格式",
+		KeyMediaRefCount:                 "×%d",
+		KeyMediaErrFileNotFound:          "文件不存在或已被移动",
+		KeyMediaErrNotVideo:              "未检测到有效的视频流",
+		KeyMediaErrCorrupt:               "视频文件已损坏或格式不受支持",
+		KeyMediaErrTimeout:               "媒体探测超时，请检查文件是否可读",
+		KeyMediaErrExec:                  "无法执行 ffprobe，请检查媒体引擎配置",
+		KeyMediaShowLog:                  "查看日志",
+		KeyMediaHideLog:                  "收起日志",
+		KeyMediaConfirmRemoveTitle:       "确认移除已引用素材",
+		KeyMediaConfirmRemoveBody:        "选中的素材中有 %d 个正在轨道中使用（共 %d 处引用），确定要从素材池移除吗？",
+		KeyMediaConfirmRemoveMultiTitle:  "确认移除所选素材",
+		KeyMediaConfirmRemoveMultiBody:   "即将从素材池移除以下 %d 个素材，确定继续吗？",
+		KeyMediaConfirmRemoveMultiRef:    "即将移除以下 %d 个素材，其中 %d 个正在轨道中使用（共 %d 处引用），确定继续吗？",
+		KeyMediaConfirmClearUnusedTitle:  "确认清空未使用素材",
+		KeyMediaConfirmClearUnusedBody:   "即将清空以下 %d 个未在轨道中使用的素材，确定继续吗？",
+		KeyMediaConfirmClearUnusedAction: "确认清空",
+		KeyMediaConfirmRemoveAction:      "确认移除",
+		KeyMediaConfirmCancel:            "取消",
+		KeyMediaBinLoadingDefault:        "处理中...",
+		KeyMediaBinLoadingImport:         "正在导入素材...",
+		KeyPreviewEmptyTitle:             "选择左侧素材或向轨道添加片段",
+		KeyPreviewAssetSelected:          "已选中素材: %s",
+		KeyTimelinePlaceholder:           "单轨磁性拼接轨道（拖拽或双击素材入轨将在后续切片上线）",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -259,6 +350,51 @@ var catalogs = map[Language]map[Key]string{
 		KeyAfterExportNone:          "Do nothing",
 		KeyAfterExportReveal:        "Reveal in Explorer",
 		KeyAfterExportPlay:          "Play immediately",
+
+		KeyMediaBinTitle:                 "Media Pool",
+		KeyMediaBinAdd:                   "Add",
+		KeyMediaBinRemove:                "Remove",
+		KeyMediaBinRemoveCount:           "Remove (%d)",
+		KeyMediaBinClearUnused:           "Clear Unused",
+		KeyMediaBinEmptyTitle:            "Drop videos or folders here",
+		KeyMediaBinEmptyHint:             "Supports MP4, MOV, MKV, FLV, TS, WebM, AVI, and more",
+		KeyMediaBinDropHint:              "Release to import into Media Pool",
+		KeyMediaBinPickerTitle:           "Select Video Files",
+		KeyMediaBinPickerFilter:          "Video Files",
+		KeyMediaImportSummary:            "Imported %d video(s)",
+		KeyMediaImportSkippedDup:         "%d duplicate(s) skipped",
+		KeyMediaImportIgnored:            "%d non-video file(s) ignored",
+		KeyMediaProbing:                  "Inspecting...",
+		KeyMediaHealthNative:             "Native Ready",
+		KeyMediaHealthRemux:              "Fast Remux",
+		KeyMediaHealthTranscode:          "CFR Recommended",
+		KeyMediaHealthError:              "Inspect Failed",
+		KeyMediaSpecMismatch:             "Mixed Specs",
+		KeyMediaMismatchBanner:           "Mixed resolutions, frame rates, or codecs detected",
+		KeyMediaPreprocessBanner:         "Some clips need remuxing or CFR conversion for smooth editing",
+		KeyMediaRefCount:                 "×%d",
+		KeyMediaErrFileNotFound:          "File does not exist or was moved",
+		KeyMediaErrNotVideo:              "No valid video stream found",
+		KeyMediaErrCorrupt:               "Corrupted or unsupported media file",
+		KeyMediaErrTimeout:               "Media inspection timed out",
+		KeyMediaErrExec:                  "Failed to run ffprobe; check media engine settings",
+		KeyMediaShowLog:                  "Show Log",
+		KeyMediaHideLog:                  "Hide Log",
+		KeyMediaConfirmRemoveTitle:       "Remove Referenced Media",
+		KeyMediaConfirmRemoveBody:        "%d selected asset(s) are currently used on the timeline (%d reference(s)). Remove them from the media pool?",
+		KeyMediaConfirmRemoveMultiTitle:  "Remove Selected Media",
+		KeyMediaConfirmRemoveMultiBody:   "Remove the following %d item(s) from the media pool?",
+		KeyMediaConfirmRemoveMultiRef:    "Remove the following %d item(s)? %d of them are used on the timeline (%d reference(s)).",
+		KeyMediaConfirmClearUnusedTitle:  "Clear Unused Media",
+		KeyMediaConfirmClearUnusedBody:   "Remove the following %d unused item(s) from the media pool?",
+		KeyMediaConfirmClearUnusedAction: "Clear Unused",
+		KeyMediaConfirmRemoveAction:      "Remove",
+		KeyMediaConfirmCancel:            "Cancel",
+		KeyMediaBinLoadingDefault:        "Working...",
+		KeyMediaBinLoadingImport:         "Importing media...",
+		KeyPreviewEmptyTitle:             "Select media on the left or add clips to the timeline",
+		KeyPreviewAssetSelected:          "Selected media: %s",
+		KeyTimelinePlaceholder:           "Single Magnetic Timeline (clip insertion & scrubbing coming in Slice 03)",
 	},
 }
 

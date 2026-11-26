@@ -111,3 +111,63 @@ func TestWindowControlsCallbacks(t *testing.T) {
 		t.Fatalf("unexpected counts: min=%d max=%d close=%d", minCount, maxCount, closeCount)
 	}
 }
+
+func TestLoadingOverlayScopedBlocking(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	active := true
+	insideClicks := 0
+	outsideClicks := 0
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Row(c).Fill().Children(func() {
+			// Left container covered by LoadingOverlay
+			mygoui.Column(c).Size(300, 300).Clip().Children(func() {
+				if Button(c, pal, "InsideBtn", ButtonOptions{}).Clicked() {
+					insideClicks++
+				}
+				LoadingOverlay(c, pal, active, "Loading...")
+			})
+			// Right sibling container outside LoadingOverlay
+			mygoui.Column(c).Size(300, 300).Children(func() {
+				if Button(c, pal, "OutsideBtn", ButtonOptions{}).Clicked() {
+					outsideClicks++
+				}
+			})
+		})
+	}, 600, 300)
+
+	tester.Advance(theme.Motion.Fast)
+	tester.Frame()
+	if !tester.HasText("Loading...") {
+		t.Fatal("expected loading label while overlay is active")
+	}
+
+	// Clicking inside covered container must be absorbed by the veil.
+	_ = tester.Click("InsideBtn")
+	if insideClicks != 0 {
+		t.Fatalf("expected scoped LoadingOverlay to block clicks on InsideBtn, got %d", insideClicks)
+	}
+
+	// Clicking outside covered container must succeed normally.
+	if err := tester.Click("OutsideBtn"); err != nil {
+		t.Fatalf("click OutsideBtn failed: %v", err)
+	}
+	if outsideClicks != 1 {
+		t.Fatalf("expected OutsideBtn to remain clickable while sibling overlay active, got %d", outsideClicks)
+	}
+
+	// Deactivate and allow exit animation to unmount overlay.
+	active = false
+	tester.Frame()
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if tester.HasText("Loading...") {
+		t.Fatal("expected LoadingOverlay to unmount after exit fade")
+	}
+	if err := tester.Click("InsideBtn"); err != nil {
+		t.Fatalf("click InsideBtn after overlay cleared failed: %v", err)
+	}
+	if insideClicks != 1 {
+		t.Fatalf("expected InsideBtn to be clickable again, got %d", insideClicks)
+	}
+}
