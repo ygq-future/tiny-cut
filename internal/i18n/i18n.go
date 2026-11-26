@@ -144,7 +144,6 @@ const (
 	KeyMediaBinLoadingImport         Key = "media_bin.loading_import"
 	KeyPreviewEmptyTitle             Key = "preview.empty_title"
 	KeyPreviewAssetSelected          Key = "preview.asset_selected"
-	KeyTimelinePlaceholder           Key = "timeline.placeholder"
 
 	// Media Preprocessing (Slice 02)
 	KeyMediaPreprocessActionRemux    Key = "media_bin.preprocess_action_remux"
@@ -165,6 +164,18 @@ const (
 	KeyMediaPreprocessFailed         Key = "media_bin.preprocess_failed"
 	KeyMediaPreprocessCanceledNotice Key = "media_bin.preprocess_canceled_notice"
 	KeySettingsUnusedCacheCleared    Key = "settings.unused_cache_cleared"
+
+	// Single Magnetic Timeline (Slice 03)
+	KeyMediaBinAddToTimeline  Key = "media_bin.add_to_timeline"
+	KeyTimelineEmptyTitle     Key = "timeline.empty_title"
+	KeyTimelineEmptyHint      Key = "timeline.empty_hint"
+	KeyTimelineDropInsertHint Key = "timeline.drop_insert_hint"
+	KeyTimelineClipCount      Key = "timeline.clip_count"
+	KeyTimelineClipCountOne   Key = "timeline.clip_count_one"
+	KeyTimelineZoomIn         Key = "timeline.zoom_in"
+	KeyTimelineZoomOut        Key = "timeline.zoom_out"
+	KeyTimelineFitWindow      Key = "timeline.fit_window"
+	KeyPreviewTrackClip       Key = "preview.track_clip"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -290,7 +301,6 @@ var catalogs = map[Language]map[Key]string{
 		KeyMediaBinLoadingImport:         "正在导入素材...",
 		KeyPreviewEmptyTitle:             "选择左侧素材或向轨道添加片段",
 		KeyPreviewAssetSelected:          "已选中素材: %s",
-		KeyTimelinePlaceholder:           "单轨磁性拼接轨道（拖拽或双击素材入轨将在后续切片上线）",
 
 		KeyMediaPreprocessActionRemux:    "转封装",
 		KeyMediaPreprocessActionCFR:      "转 CFR",
@@ -310,6 +320,17 @@ var catalogs = map[Language]map[Key]string{
 		KeyMediaPreprocessFailed:         "转换失败",
 		KeyMediaPreprocessCanceledNotice: "已取消预处理",
 		KeySettingsUnusedCacheCleared:    "已清理 %d 个无用缓存文件",
+
+		KeyMediaBinAddToTimeline:  "+",
+		KeyTimelineEmptyTitle:     "拖入或双击左侧素材开始拼接",
+		KeyTimelineEmptyHint:      "支持点击卡片 + 追加，或拖拽到轨道任意位置插入",
+		KeyTimelineDropInsertHint: "松开以插入到轨道",
+		KeyTimelineClipCount:      "%d 片段",
+		KeyTimelineClipCountOne:   "1 片段",
+		KeyTimelineZoomIn:         "+",
+		KeyTimelineZoomOut:        "−",
+		KeyTimelineFitWindow:      "适应窗口 (F)",
+		KeyPreviewTrackClip:       "轨道预览: %s",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -433,7 +454,6 @@ var catalogs = map[Language]map[Key]string{
 		KeyMediaBinLoadingImport:         "Importing media...",
 		KeyPreviewEmptyTitle:             "Select media on the left or add clips to the timeline",
 		KeyPreviewAssetSelected:          "Selected media: %s",
-		KeyTimelinePlaceholder:           "Single Magnetic Timeline (clip insertion & scrubbing coming in Slice 03)",
 
 		KeyMediaPreprocessActionRemux:    "Remux",
 		KeyMediaPreprocessActionCFR:      "To CFR",
@@ -453,6 +473,17 @@ var catalogs = map[Language]map[Key]string{
 		KeyMediaPreprocessFailed:         "Convert Failed",
 		KeyMediaPreprocessCanceledNotice: "Preprocessing canceled",
 		KeySettingsUnusedCacheCleared:    "Cleared %d unused cache file(s)",
+
+		KeyMediaBinAddToTimeline:  "+",
+		KeyTimelineEmptyTitle:     "Drop or double-click media to build your timeline",
+		KeyTimelineEmptyHint:      "Click + on any clip to append, or drag here to insert at any position",
+		KeyTimelineDropInsertHint: "Release to insert into timeline",
+		KeyTimelineClipCount:      "%d clips",
+		KeyTimelineClipCountOne:   "1 clip",
+		KeyTimelineZoomIn:         "+",
+		KeyTimelineZoomOut:        "−",
+		KeyTimelineFitWindow:      "Fit (F)",
+		KeyPreviewTrackClip:       "Timeline: %s",
 	},
 }
 

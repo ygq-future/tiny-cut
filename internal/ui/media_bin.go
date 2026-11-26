@@ -19,8 +19,11 @@ import (
 
 // MediaBinConfig configures callbacks for MediaBinState.
 type MediaBinConfig struct {
-	Pool      *media.Pool
-	PickFiles func() ([]string, error)
+	Pool             *media.Pool
+	PickFiles        func() ([]string, error)
+	OnAddToTimeline  func(assetID string)
+	OnAssetsRemoved  func(assetIDs []string)
+	OnAssetActivated func(assetID string)
 }
 
 type removeConfirmKind uint8
@@ -47,8 +50,11 @@ type busyEntry struct {
 // MediaBinState holds interactive selection, error log expansion, confirmation modal,
 // scoped loading stack, and off-thread thumbnail bitmap caches for the left media pool.
 type MediaBinState struct {
-	pool      *media.Pool
-	pickFiles func() ([]string, error)
+	pool             *media.Pool
+	pickFiles        func() ([]string, error)
+	onAddToTimeline  func(assetID string)
+	onAssetsRemoved  func(assetIDs []string)
+	onAssetActivated func(assetID string)
 
 	mu                   sync.Mutex
 	selected             map[string]bool
@@ -72,13 +78,16 @@ type MediaBinState struct {
 // NewMediaBinState creates a MediaBinState bound to cfg.Pool.
 func NewMediaBinState(cfg MediaBinConfig) *MediaBinState {
 	return &MediaBinState{
-		pool:         cfg.Pool,
-		pickFiles:    cfg.PickFiles,
-		selected:     make(map[string]bool),
-		expandedLogs: make(map[string]bool),
-		thumbs:       make(map[string]*mygoui.Bitmap),
-		thumbLoading: make(map[string]bool),
-		thumbFailed:  make(map[string]bool),
+		pool:             cfg.Pool,
+		pickFiles:        cfg.PickFiles,
+		onAddToTimeline:  cfg.OnAddToTimeline,
+		onAssetsRemoved:  cfg.OnAssetsRemoved,
+		onAssetActivated: cfg.OnAssetActivated,
+		selected:         make(map[string]bool),
+		expandedLogs:     make(map[string]bool),
+		thumbs:           make(map[string]*mygoui.Bitmap),
+		thumbLoading:     make(map[string]bool),
+		thumbFailed:      make(map[string]bool),
 	}
 }
 
@@ -444,6 +453,51 @@ func (s *MediaBinState) removeIDs(ids []string) {
 	}
 	s.pool.Remove(ids)
 	s.pruneUIState()
+	s.mu.Lock()
+	onRemoved := s.onAssetsRemoved
+	s.mu.Unlock()
+	if onRemoved != nil {
+		onRemoved(ids)
+	}
+}
+
+func (s *MediaBinState) triggerAddToTimeline(assetID string) {
+	s.mu.Lock()
+	fn := s.onAddToTimeline
+	s.mu.Unlock()
+	if fn != nil {
+		fn(assetID)
+	}
+}
+
+func (s *MediaBinState) triggerAssetActivated(assetID string) {
+	s.mu.Lock()
+	fn := s.onAssetActivated
+	s.mu.Unlock()
+	if fn != nil {
+		fn(assetID)
+	}
+}
+
+func (s *MediaBinState) dragPayloadFor(ordered []media.Asset, assetID string) mediaDragPayload {
+	s.mu.Lock()
+	isSelected := s.selected[assetID]
+	selectedCopy := make(map[string]bool, len(s.selected))
+	maps.Copy(selectedCopy, s.selected)
+	s.mu.Unlock()
+
+	if isSelected && len(selectedCopy) > 1 {
+		ids := make([]string, 0, len(selectedCopy))
+		for _, a := range ordered {
+			if selectedCopy[a.ID] && assetEligibleForTimeline(a) {
+				ids = append(ids, a.ID)
+			}
+		}
+		if len(ids) > 0 {
+			return mediaDragPayload{AssetIDs: ids}
+		}
+	}
+	return mediaDragPayload{AssetIDs: []string{assetID}}
 }
 
 func (s *MediaBinState) pruneUIState() {
@@ -970,6 +1024,8 @@ func renderMediaCard(
 		border = pal.Focus
 	}
 
+	canAddToTimeline := assetEligibleForTimeline(asset)
+
 	card := mygoui.Column(c).
 		Key(asset.ID).
 		FillWidth().
@@ -981,6 +1037,10 @@ func renderMediaCard(
 		Focusable().
 		Cursor(mygoui.CursorPointer).
 		Transition(mediaCardTransition())
+
+	if canAddToTimeline {
+		card = card.Drag(s.dragPayloadFor(ordered, asset.ID))
+	}
 
 	if card.Hovered() && !selected {
 		card = card.Background(pal.SurfaceHover)
@@ -1049,6 +1109,17 @@ func renderMediaCard(
 									TextColor(pal.AccentText)
 							})
 					}
+
+					if canAddToTimeline {
+						if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinAddToTimeline), components.ButtonOptions{
+							Variant: components.ButtonGhost,
+							Size:    components.ButtonSize2XS,
+						}).Clicked() {
+							childActionClicked = true
+							s.selectCard(ordered, asset.ID, 0)
+							s.triggerAddToTimeline(asset.ID)
+						}
+					}
 				})
 
 				// Row 2: spec summary or probing status
@@ -1108,8 +1179,16 @@ func renderMediaCard(
 		}
 	})
 
-	if !childActionClicked && card.Clicked() {
-		s.selectCard(ordered, asset.ID, card.ClickModifiers())
+	if !childActionClicked {
+		if card.DoubleClicked() {
+			s.selectCard(ordered, asset.ID, card.ClickModifiers())
+			if canAddToTimeline {
+				s.triggerAddToTimeline(asset.ID)
+			}
+		} else if card.Clicked() {
+			s.selectCard(ordered, asset.ID, card.ClickModifiers())
+			s.triggerAssetActivated(asset.ID)
+		}
 	}
 }
 

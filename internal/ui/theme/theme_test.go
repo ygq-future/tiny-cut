@@ -61,12 +61,26 @@ func TestToMyGoThemeAndTokens(t *testing.T) {
 func TestMonochromeAccentConstraint(t *testing.T) {
 	for _, pal := range []Palette{Resolve(ModeDark, true), Resolve(ModeLight, false)} {
 		for name, c := range map[string]struct{ r, g, b uint8 }{
-			"Accent":        {pal.Accent.R, pal.Accent.G, pal.Accent.B},
-			"AccentHover":   {pal.AccentHover.R, pal.AccentHover.G, pal.AccentHover.B},
-			"AccentPressed": {pal.AccentPressed.R, pal.AccentPressed.G, pal.AccentPressed.B},
-			"AccentText":    {pal.AccentText.R, pal.AccentText.G, pal.AccentText.B},
-			"Focus":         {pal.Focus.R, pal.Focus.G, pal.Focus.B},
-			"Selection":     {pal.Selection.R, pal.Selection.G, pal.Selection.B},
+			"Accent":                      {pal.Accent.R, pal.Accent.G, pal.Accent.B},
+			"AccentHover":                 {pal.AccentHover.R, pal.AccentHover.G, pal.AccentHover.B},
+			"AccentPressed":               {pal.AccentPressed.R, pal.AccentPressed.G, pal.AccentPressed.B},
+			"AccentText":                  {pal.AccentText.R, pal.AccentText.G, pal.AccentText.B},
+			"Focus":                       {pal.Focus.R, pal.Focus.G, pal.Focus.B},
+			"Selection":                   {pal.Selection.R, pal.Selection.G, pal.Selection.B},
+			"TimelineBg":                  {pal.TimelineBg.R, pal.TimelineBg.G, pal.TimelineBg.B},
+			"TimelineRulerBg":             {pal.TimelineRulerBg.R, pal.TimelineRulerBg.G, pal.TimelineRulerBg.B},
+			"TimelineTickMajor":           {pal.TimelineTickMajor.R, pal.TimelineTickMajor.G, pal.TimelineTickMajor.B},
+			"TimelineTickMinor":           {pal.TimelineTickMinor.R, pal.TimelineTickMinor.G, pal.TimelineTickMinor.B},
+			"TimelineClipA":               {pal.TimelineClipA.R, pal.TimelineClipA.G, pal.TimelineClipA.B},
+			"TimelineClipB":               {pal.TimelineClipB.R, pal.TimelineClipB.G, pal.TimelineClipB.B},
+			"TimelineClipBorder":          {pal.TimelineClipBorder.R, pal.TimelineClipBorder.G, pal.TimelineClipBorder.B},
+			"TimelineClipSelected":        {pal.TimelineClipSelected.R, pal.TimelineClipSelected.G, pal.TimelineClipSelected.B},
+			"TimelineClipScrim":           {pal.TimelineClipScrim.R, pal.TimelineClipScrim.G, pal.TimelineClipScrim.B},
+			"TimelinePlayhead":            {pal.TimelinePlayhead.R, pal.TimelinePlayhead.G, pal.TimelinePlayhead.B},
+			"TimelineInsertLine":          {pal.TimelineInsertLine.R, pal.TimelineInsertLine.G, pal.TimelineInsertLine.B},
+			"TimelineScrollbarTrack":      {pal.TimelineScrollbarTrack.R, pal.TimelineScrollbarTrack.G, pal.TimelineScrollbarTrack.B},
+			"TimelineScrollbarThumb":      {pal.TimelineScrollbarThumb.R, pal.TimelineScrollbarThumb.G, pal.TimelineScrollbarThumb.B},
+			"TimelineScrollbarThumbHover": {pal.TimelineScrollbarThumbHover.R, pal.TimelineScrollbarThumbHover.G, pal.TimelineScrollbarThumbHover.B},
 		} {
 			hi := max(c.r, max(c.g, c.b))
 			lo := min(c.r, min(c.g, c.b))
