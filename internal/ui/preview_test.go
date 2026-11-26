@@ -1017,3 +1017,180 @@ func TestPreview_CtrlFineJumpAndPlaybackRate(t *testing.T) {
 		t.Fatalf("expected KeyUp from muted to unmute at 0.05, muted=%v eff=%v", shell.Preview().Muted(), shell.Preview().EffectiveVolume())
 	}
 }
+
+func TestPreview_LeftMediaBinSyncsToTimelinePlayheadAndSegmentFirstFrame(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 20 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 20 * time.Second, Health: media.HealthNative},
+		"c.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 15 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 20 * time.Second,
+		"b.mp4": 20 * time.Second,
+		"c.mp4": 15 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	idC := assetIDByBaseName(pool, "c.mp4")
+
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append a.mp4 and b.mp4")
+	}
+	clips := shell.Timeline().Clips()
+	shell.Timeline().TrimClipLeft(clips[0].ID, 4*time.Second, time.Now(), false)
+	shell.Timeline().TrimClipRight(clips[0].ID, 14*time.Second, time.Now(), false)
+	shell.Timeline().TrimClipLeft(clips[1].ID, 6*time.Second, time.Now(), false)
+	shell.Timeline().TrimClipRight(clips[1].ID, 16*time.Second, time.Now(), false)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// Move timeline playhead to 3.5s (inside a.mp4 at SourceTime = 4s + 3.5s = 7.5s).
+	shell.Timeline().SetPlayhead(3500 * time.Millisecond)
+	tester.Frame()
+
+	// Case 1: Current timeline playhead's video -> syncs to 7.5s.
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 failed: %v", err)
+	}
+	if shell.Preview().Mode() != PreviewModeAsset {
+		t.Fatalf("expected PreviewModeAsset, got %v", shell.Preview().Mode())
+	}
+	pos, _ := shell.Preview().CurrentTime()
+	if pos != 7500*time.Millisecond {
+		t.Fatalf("expected a.mp4 Asset Mode synced to 7.5s, got %v", pos)
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 || aPlayers[len(aPlayers)-1].lastSeek() != 7500*time.Millisecond {
+		t.Fatalf("expected a.mp4 player sought to 7.5s, got %v", aPlayers[len(aPlayers)-1].lastSeek())
+	}
+
+	// Case 2: Non-current video already trimmed on timeline -> syncs to first frame SourceIn (6s).
+	if err := tester.Click("b.mp4"); err != nil {
+		t.Fatalf("click b.mp4 failed: %v", err)
+	}
+	if shell.Preview().Mode() != PreviewModeAsset {
+		t.Fatalf("expected PreviewModeAsset, got %v", shell.Preview().Mode())
+	}
+	pos, _ = shell.Preview().CurrentTime()
+	if pos != 6*time.Second {
+		t.Fatalf("expected b.mp4 Asset Mode synced to 6s, got %v", pos)
+	}
+	bPlayers := factory.openedByBase("b.mp4")
+	if len(bPlayers) == 0 || bPlayers[len(bPlayers)-1].lastSeek() != 6*time.Second {
+		t.Fatalf("expected b.mp4 player sought to 6s, got %v", bPlayers[len(bPlayers)-1].lastSeek())
+	}
+
+	// Case 3: Video NOT on timeline -> starts at 0s.
+	if err := tester.Click("c.mp4"); err != nil {
+		t.Fatalf("click c.mp4 failed: %v", err)
+	}
+	if shell.Preview().Mode() != PreviewModeAsset {
+		t.Fatalf("expected PreviewModeAsset, got %v", shell.Preview().Mode())
+	}
+	pos, _ = shell.Preview().CurrentTime()
+	if pos != 0 {
+		t.Fatalf("expected c.mp4 Asset Mode at 0s, got %v", pos)
+	}
+
+	// Case 4: Split b.mp4 at 14s, select segment 2 while playhead is at 2s -> syncs to 10s;
+	// clear selection -> syncs to first segment's 6s.
+	shell.Timeline().SetPlayhead(14 * time.Second)
+	if !shell.Timeline().SplitAtPlayhead(time.Now(), false) {
+		t.Fatal("failed to split b.mp4 at 14s")
+	}
+	shell.Timeline().SetPlayhead(2 * time.Second)
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+	seg2X := canvasLeftX + float32(vp.TimeToX(17*time.Second))
+	tester.ClickAt(seg2X, laneMidY)
+	shell.Timeline().SetPlayhead(2 * time.Second)
+	tester.Frame()
+	if err := tester.Click("b.mp4"); err != nil {
+		t.Fatalf("click b.mp4 with seg2 selected failed: %v", err)
+	}
+	pos, _ = shell.Preview().CurrentTime()
+	if pos != 10*time.Second {
+		t.Fatalf("expected b.mp4 Asset Mode synced to selected segment 2 SourceIn=10s, got %v", pos)
+	}
+
+	// Clear timeline selection by clicking empty track area past 20s, then restore playhead to 2s.
+	emptyX := canvasLeftX + float32(vp.TimeToX(23*time.Second))
+	tester.ClickAt(emptyX, laneMidY)
+	shell.Timeline().SetPlayhead(2 * time.Second)
+	tester.Frame()
+
+	if err := tester.Click("b.mp4"); err != nil {
+		t.Fatalf("click b.mp4 with no selection failed: %v", err)
+	}
+	pos, _ = shell.Preview().CurrentTime()
+	if pos != 6*time.Second {
+		t.Fatalf("expected b.mp4 Asset Mode synced to first segment SourceIn=6s, got %v", pos)
+	}
+	_ = idC
+}
+
+func TestPreview_TrimLivePreviewThrottleAndTrackRestore(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 10 * time.Second}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	if !shell.Timeline().AppendAsset(idA) {
+		t.Fatal("failed to append a.mp4")
+	}
+	shell.Timeline().SetPlayhead(1 * time.Second)
+
+	t0 := time.Unix(2000, 0)
+	shell.Preview().BeginTrimPreview(idA, 2*time.Second, t0)
+	if !shell.Preview().TrimPreviewActive() {
+		t.Fatal("expected TrimPreviewActive() == true after BeginTrimPreview")
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 {
+		t.Fatal("expected player opened for a.mp4")
+	}
+	pA := aPlayers[len(aPlayers)-1]
+	if pA.lastSeek() != 2*time.Second {
+		t.Fatalf("expected immediate seek to 2s, got %v", pA.lastSeek())
+	}
+	seeksAfterBegin := pA.seekCount()
+
+	// Throttled (<40ms).
+	shell.Preview().UpdateTrimPreview(idA, 3*time.Second, t0.Add(10*time.Millisecond))
+	shell.Preview().UpdateTrimPreview(idA, 4*time.Second, t0.Add(20*time.Millisecond))
+	if pA.seekCount() != seeksAfterBegin || pA.lastSeek() != 2*time.Second {
+		t.Fatalf("expected throttled seeks within 40ms, count=%d lastSeek=%v", pA.seekCount(), pA.lastSeek())
+	}
+
+	// Past 40ms -> seeks to 5s.
+	shell.Preview().UpdateTrimPreview(idA, 5*time.Second, t0.Add(45*time.Millisecond))
+	if pA.lastSeek() != 5*time.Second || pA.seekCount() != seeksAfterBegin+1 {
+		t.Fatalf("expected seek to 5s after 40ms throttle, count=%d lastSeek=%v", pA.seekCount(), pA.lastSeek())
+	}
+
+	// EndTrimPreview restores track playhead frame (1s).
+	shell.Preview().EndTrimPreview(t0.Add(55 * time.Millisecond))
+	if shell.Preview().TrimPreviewActive() {
+		t.Fatal("expected TrimPreviewActive() == false after EndTrimPreview")
+	}
+	if pA.lastSeek() != 1*time.Second {
+		t.Fatalf("expected player reconciled back to playhead 1s, got %v", pA.lastSeek())
+	}
+}

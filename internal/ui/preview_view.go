@@ -247,6 +247,8 @@ func renderPreviewModeBadge(
 	if mode == PreviewModeAsset && hasAssetItem {
 		hasTrack := s.timeline != nil && s.timeline.ClipCount() > 0
 		mygoui.Row(c).
+			Key("preview-badge-asset").
+			Transition(previewBadgeTransition()).
 			Absolute().
 			Left(theme.Spacing.MD).
 			Top(theme.Spacing.SM).
@@ -279,6 +281,8 @@ func renderPreviewModeBadge(
 
 	if mode == PreviewModeTrack && hasTrackClip {
 		mygoui.Row(c).
+			Key("preview-badge-track").
+			Transition(previewBadgeTransition()).
 			Absolute().
 			Left(theme.Spacing.MD).
 			Top(theme.Spacing.SM).
@@ -309,6 +313,8 @@ func renderAssetScrubBar(
 	totalSec := total.Seconds()
 	now := c.Now()
 	mygoui.Row(c).
+		Key("preview-asset-scrub").
+		Transition(assetScrubTransition()).
 		FillWidth().
 		Padding(theme.Spacing.XS, theme.Spacing.MD).
 		Background(pal.Surface).
@@ -326,6 +332,26 @@ func renderAssetScrubBar(
 				},
 			})
 		})
+}
+
+func previewBadgeTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration:     theme.Motion.Fast,
+		Ease:         mygoui.EaseOut,
+		Enter:        &mygoui.Motion{Y: -4, Opacity: 0},
+		ExitDuration: theme.Motion.Fast,
+		ExitEase:     mygoui.EaseOut,
+		Exit:         &mygoui.Motion{Y: -4, Opacity: 0},
+	}
+}
+
+func assetScrubTransition() mygoui.ElementTransition {
+	return mygoui.ElementTransition{
+		Duration: theme.Motion.Fast,
+		Ease:     mygoui.EaseOut,
+		Enter:    &mygoui.Motion{Collapse: true, Opacity: 0},
+		Exit:     &mygoui.Motion{Collapse: true, Opacity: 0},
+	}
 }
 
 func renderPreviewControlBar(

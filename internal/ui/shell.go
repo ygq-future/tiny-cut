@@ -43,6 +43,13 @@ type ShellConfig struct {
 	OnClose          func()
 }
 
+type workspacePane uint8
+
+const (
+	paneMediaBin workspacePane = iota
+	paneTimeline
+)
+
 // ShellState holds reactive UI state for the main window chrome and settings panel.
 type ShellState struct {
 	cfg ShellConfig
@@ -60,6 +67,7 @@ type ShellState struct {
 	mediaBin       *MediaBinState
 	timeline       *TimelineState
 	preview        *PreviewState
+	activePane     workspacePane
 	sidebarWidth   float32
 	previewPercent float32
 	onMinimize     func()
@@ -127,6 +135,9 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			}
 		},
 		OnTrackInteracted: func() {
+			s.mu.Lock()
+			s.activePane = paneTimeline
+			s.mu.Unlock()
 			if s.preview != nil {
 				s.preview.EnterTrackMode()
 			}
@@ -146,32 +157,106 @@ func NewShellState(cfg ShellConfig) *ShellState {
 				s.preview.EndTrackScrub(t, at)
 			}
 		},
+		OnTrimPreviewStart: func(assetID string, sourceTime time.Duration, now time.Time) {
+			if s.preview != nil {
+				s.preview.BeginTrimPreview(assetID, sourceTime, now)
+			}
+		},
+		OnTrimPreviewMove: func(assetID string, sourceTime time.Duration, now time.Time) {
+			if s.preview != nil {
+				s.preview.UpdateTrimPreview(assetID, sourceTime, now)
+			}
+		},
+		OnTrimPreviewEnd: func(now time.Time) {
+			if s.preview != nil {
+				s.preview.EndTrimPreview(now)
+			}
+		},
+		OnRestoreMedia: func(assets []media.Asset, selectedIDs []string, activeID string) {
+			if s.pool != nil {
+				s.pool.Restore(assets)
+			}
+			if s.mediaBin != nil {
+				s.mediaBin.RestoreSelection(selectedIDs, activeID)
+			}
+			s.syncTimelineRefCounts()
+			s.Invalidate()
+		},
+		OnRemoveMedia: func(assetIDs []string) {
+			if s.pool != nil {
+				s.pool.Remove(assetIDs)
+			}
+			if s.mediaBin != nil {
+				s.mediaBin.PruneUIState()
+			}
+			if s.preview != nil {
+				s.preview.OnAssetsRemoved(assetIDs)
+			}
+			s.syncTimelineRefCounts()
+			s.Invalidate()
+		},
 	})
 	s.preview = NewPreviewState(PreviewConfig{
 		Pool:         pool,
 		Timeline:     s.timeline,
 		OpenVideo:    cfg.OpenVideo,
 		OnInvalidate: s.Invalidate,
+		OnTrackPlaybackTick: func(playhead time.Duration, now time.Time) {
+			if s.timeline != nil {
+				s.timeline.EnsurePlayheadVisible(playhead, now, true)
+			}
+		},
+		OnResumeAutoFollow: func() {
+			if s.timeline != nil {
+				s.timeline.ResumeAutoFollow()
+			}
+		},
 	})
 	s.mediaBin = NewMediaBinState(MediaBinConfig{
 		Pool:      pool,
 		PickFiles: cfg.PickFiles,
 		OnAddToTimeline: func(assetID string) {
+			s.mu.Lock()
+			s.activePane = paneTimeline
+			s.mu.Unlock()
 			if s.timeline.AppendAsset(assetID) {
 				if s.preview != nil {
 					s.preview.EnterTrackMode()
 				}
 			}
 		},
-		OnAssetsRemoved: func(assetIDs []string) {
-			s.timeline.RemoveByAssetIDs(assetIDs)
-			if s.preview != nil {
-				s.preview.OnAssetsRemoved(assetIDs)
-			}
-		},
 		OnAssetActivated: func(assetID string) {
+			s.mu.Lock()
+			s.activePane = paneMediaBin
+			s.mu.Unlock()
 			if s.preview != nil {
 				s.preview.EnterAssetMode(assetID)
+			}
+		},
+		OnRemoveRequest: func(ids []string) {
+			if s.pool == nil || s.timeline == nil || s.mediaBin == nil || len(ids) == 0 {
+				return
+			}
+			selBefore, activeBefore := s.mediaBin.SelectionSnapshot()
+			beforeTL := s.timeline.Snapshot()
+			removedAssets := s.pool.RemoveReturning(ids)
+			if len(removedAssets) == 0 {
+				return
+			}
+			s.mediaBin.PruneUIState()
+			removedClips := s.timeline.RemoveByAssetIDsNoHistory(ids, time.Now(), true)
+			afterTL := s.timeline.Snapshot()
+			s.timeline.RecordMediaRemoval(beforeTL, afterTL, removedAssets, selBefore, activeBefore)
+			if removedClips > 0 {
+				s.syncTimelineRefCounts()
+			} else {
+				s.Invalidate()
+			}
+			if s.preview != nil {
+				s.preview.OnAssetsRemoved(ids)
+				if removedClips > 0 {
+					s.preview.OnTimelineChanged()
+				}
 			}
 		},
 	})
@@ -198,6 +283,32 @@ func (s *ShellState) Timeline() *TimelineState {
 // Preview returns the center video preview controller.
 func (s *ShellState) Preview() *PreviewState {
 	return s.preview
+}
+
+// Undo reverts the most recent timeline or combined media-removal action.
+func (s *ShellState) Undo() bool {
+	if s.timeline == nil {
+		return false
+	}
+	return s.timeline.Undo(time.Now(), true)
+}
+
+// Redo re-applies the most recently undone timeline or combined media-removal action.
+func (s *ShellState) Redo() bool {
+	if s.timeline == nil {
+		return false
+	}
+	return s.timeline.Redo(time.Now(), true)
+}
+
+// CanUndo reports whether an undo step is available.
+func (s *ShellState) CanUndo() bool {
+	return s.timeline != nil && s.timeline.CanUndo()
+}
+
+// CanRedo reports whether a redo step is available.
+func (s *ShellState) CanRedo() bool {
+	return s.timeline != nil && s.timeline.CanRedo()
 }
 
 func (s *ShellState) syncTimelineRefCounts() {
@@ -471,6 +582,21 @@ func renderWorkspace(
 	dragOver bool,
 ) {
 	allowShortcuts := !s.SettingsOpen()
+	if allowShortcuts && !s.mediaBin.ConfirmOpen() && !c.FocusTakesText() {
+		if c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ) || c.Shortcut(mygoui.Ctrl, mygoui.KeyY) {
+			s.timeline.Redo(c.Now(), !c.Instant())
+		} else if c.Shortcut(mygoui.Ctrl, mygoui.KeyZ) {
+			s.timeline.Undo(c.Now(), !c.Instant())
+		}
+	}
+
+	s.mu.Lock()
+	pane := s.activePane
+	s.mu.Unlock()
+	mediaDeleteEnabled := pane == paneMediaBin || len(s.timeline.SelectedClipIDs()) == 0
+	s.mediaBin.SetDeleteEnabled(mediaDeleteEnabled)
+	s.timeline.SetDeleteEnabled(!mediaDeleteEnabled)
+
 	winW, _ := c.Size()
 
 	s.mu.Lock()

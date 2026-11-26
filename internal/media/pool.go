@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -234,21 +236,7 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 	}
 
 	if summary.Added > 0 {
-		slices.SortFunc(p.assets, func(a, b *Asset) int {
-			if NaturalLess(a.Name, b.Name) {
-				return -1
-			}
-			if NaturalLess(b.Name, a.Name) {
-				return 1
-			}
-			if NaturalLess(a.Path, b.Path) {
-				return -1
-			}
-			if NaturalLess(b.Path, a.Path) {
-				return 1
-			}
-			return 0
-		})
+		p.sortAssetsLocked()
 		p.cond.Broadcast()
 	}
 	p.mu.Unlock()
@@ -257,6 +245,24 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 		p.notifyChange()
 	}
 	return summary
+}
+
+func (p *Pool) sortAssetsLocked() {
+	slices.SortFunc(p.assets, func(a, b *Asset) int {
+		if NaturalLess(a.Name, b.Name) {
+			return -1
+		}
+		if NaturalLess(b.Name, a.Name) {
+			return 1
+		}
+		if NaturalLess(a.Path, b.Path) {
+			return -1
+		}
+		if NaturalLess(b.Path, a.Path) {
+			return 1
+		}
+		return 0
+	})
 }
 
 // ImportAsync runs AddPaths in the background and optionally delivers the summary via onDone.
@@ -614,8 +620,14 @@ func (p *Pool) HasReferenced(ids []string) (referencedIDs []string, totalRefs in
 
 // Remove deletes the specified asset IDs from the pool, canceling any pending work for them.
 func (p *Pool) Remove(ids []string) int {
+	return len(p.RemoveReturning(ids))
+}
+
+// RemoveReturning deletes the specified asset IDs from the pool, canceling any pending work,
+// and returns value copies of the removed assets in their original display order.
+func (p *Pool) RemoveReturning(ids []string) []Asset {
 	if len(ids) == 0 {
-		return 0
+		return nil
 	}
 	target := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
@@ -625,10 +637,20 @@ func (p *Pool) Remove(ids []string) int {
 	p.mu.Lock()
 	var cancels []context.CancelFunc
 	kept := make([]*Asset, 0, len(p.assets))
-	removed := 0
+	var removed []Asset
 
 	for _, a := range p.assets {
 		if _, drop := target[a.ID]; drop {
+			cp := *a
+			if len(a.Probe.Reasons) > 0 {
+				cp.Probe.Reasons = append([]HealthReason(nil), a.Probe.Reasons...)
+			}
+			if cp.PreprocessState == PreprocessQueued || cp.PreprocessState == PreprocessRunning {
+				cp.PreprocessState = PreprocessIdle
+				cp.PreprocessPercent = 0
+			}
+			removed = append(removed, cp)
+
 			delete(p.byID, a.ID)
 			delete(p.byKey, a.NormKey)
 			if cancel, ok := p.jobCancels[a.ID]; ok {
@@ -642,13 +664,12 @@ func (p *Pool) Remove(ids []string) int {
 			if (a.PreprocessState == PreprocessQueued || a.PreprocessState == PreprocessRunning) && p.prepBatchTotal > p.prepBatchDone {
 				p.prepBatchTotal--
 			}
-			removed++
 			continue
 		}
 		kept = append(kept, a)
 	}
 
-	if removed > 0 {
+	if len(removed) > 0 {
 		p.assets = kept
 		filteredQ := p.queue[:0]
 		for _, job := range p.queue {
@@ -675,10 +696,91 @@ func (p *Pool) Remove(ids []string) int {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	if removed > 0 {
+	if len(removed) > 0 {
 		p.notifyChange()
 	}
 	return removed
+}
+
+// Restore re-inserts previously removed assets into the pool, preserving their IDs, metadata,
+// and natural filename sort order, and re-enqueuing any HealthPending assets for inspection.
+func (p *Pool) Restore(assets []Asset) int {
+	p.mu.Lock()
+	if p.closed || len(assets) == 0 {
+		p.mu.Unlock()
+		return 0
+	}
+
+	restored := 0
+	needBroadcast := false
+	for _, a := range assets {
+		if a.ID == "" {
+			continue
+		}
+		if _, exists := p.byID[a.ID]; exists {
+			continue
+		}
+		if a.NormKey == "" && a.Path != "" {
+			a.NormKey = NormalizePathKey(a.Path)
+		}
+		if a.NormKey != "" {
+			if _, exists := p.byKey[a.NormKey]; exists {
+				continue
+			}
+		}
+
+		if after, ok := strings.CutPrefix(a.ID, "asset-"); ok {
+			if n, err := strconv.ParseUint(after, 10, 64); err == nil {
+				for {
+					cur := p.nextSeq.Load()
+					if cur >= n || p.nextSeq.CompareAndSwap(cur, n) {
+						break
+					}
+				}
+			}
+		}
+
+		cp := a
+		if len(a.Probe.Reasons) > 0 {
+			cp.Probe.Reasons = append([]HealthReason(nil), a.Probe.Reasons...)
+		}
+		if cp.PreprocessState == PreprocessQueued || cp.PreprocessState == PreprocessRunning {
+			cp.PreprocessState = PreprocessIdle
+			cp.PreprocessPercent = 0
+		}
+
+		p.assets = append(p.assets, &cp)
+		p.byID[cp.ID] = &cp
+		if cp.NormKey != "" {
+			p.byKey[cp.NormKey] = &cp
+		}
+
+		if cp.Status == HealthPending {
+			jobCtx, jobCancel := context.WithCancel(p.rootCtx)
+			p.jobCancels[cp.ID] = jobCancel
+			p.queue = append(p.queue, poolJob{
+				assetID:  cp.ID,
+				filePath: cp.Path,
+				ctx:      jobCtx,
+			})
+			needBroadcast = true
+		}
+		restored++
+	}
+
+	if restored > 0 {
+		p.sortAssetsLocked()
+		p.recomputeSpecMismatchLocked()
+		if needBroadcast {
+			p.cond.Broadcast()
+		}
+	}
+	p.mu.Unlock()
+
+	if restored > 0 {
+		p.notifyChange()
+	}
+	return restored
 }
 
 // RemoveUnused removes all assets whose RefCount == 0.

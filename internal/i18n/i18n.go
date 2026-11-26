@@ -191,6 +191,16 @@ const (
 	KeyPreviewPlaybackError Key = "preview.playback_error"
 	KeyPreviewAssetScrub    Key = "preview.asset_scrub"
 	KeyPreviewSpeed         Key = "preview.speed"
+
+	// Timeline Editing & Undo/Redo (Slice 05)
+	KeyTimelineSplit       Key = "timeline.split"
+	KeyTimelineRippleLeft  Key = "timeline.ripple_left"
+	KeyTimelineRippleRight Key = "timeline.ripple_right"
+	KeyTimelineDelete      Key = "timeline.delete"
+	KeyTimelineUndo        Key = "timeline.undo"
+	KeyTimelineRedo        Key = "timeline.redo"
+	KeyTimelineTrimIn      Key = "timeline.trim_in"
+	KeyTimelineTrimOut     Key = "timeline.trim_out"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -360,6 +370,15 @@ var catalogs = map[Language]map[Key]string{
 		KeyPreviewPlaybackError: "无法播放预览画面：%s",
 		KeyPreviewAssetScrub:    "素材预览进度",
 		KeyPreviewSpeed:         "播放倍速",
+
+		KeyTimelineSplit:       "切分",
+		KeyTimelineRippleLeft:  "裁左",
+		KeyTimelineRippleRight: "裁右",
+		KeyTimelineDelete:      "删除",
+		KeyTimelineUndo:        "撤销",
+		KeyTimelineRedo:        "重做",
+		KeyTimelineTrimIn:      "入点",
+		KeyTimelineTrimOut:     "出点",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -527,6 +546,15 @@ var catalogs = map[Language]map[Key]string{
 		KeyPreviewPlaybackError: "Unable to play preview: %s",
 		KeyPreviewAssetScrub:    "Media preview position",
 		KeyPreviewSpeed:         "Playback speed",
+
+		KeyTimelineSplit:       "Split",
+		KeyTimelineRippleLeft:  "Trim Left",
+		KeyTimelineRippleRight: "Trim Right",
+		KeyTimelineDelete:      "Delete",
+		KeyTimelineUndo:        "Undo",
+		KeyTimelineRedo:        "Redo",
+		KeyTimelineTrimIn:      "In",
+		KeyTimelineTrimOut:     "Out",
 	},
 }
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"sync"
@@ -33,28 +34,39 @@ type timelineAssetMeta struct {
 
 // TimelineConfig configures a TimelineState controller.
 type TimelineConfig struct {
-	Pool              *media.Pool
-	CacheDir          string
-	GetBinaries       func() media.Binaries
-	FilmstripExtract  media.FilmstripExtractFunc
-	OnClipsChanged    func()
-	OnTrackInteracted func()
-	OnScrubStart      func(t time.Duration, at time.Time)
-	OnScrubMove       func(t time.Duration, at time.Time)
-	OnScrubEnd        func(t time.Duration, at time.Time)
+	Pool               *media.Pool
+	CacheDir           string
+	GetBinaries        func() media.Binaries
+	FilmstripExtract   media.FilmstripExtractFunc
+	OnClipsChanged     func()
+	OnTrackInteracted  func()
+	OnScrubStart       func(t time.Duration, at time.Time)
+	OnScrubMove        func(t time.Duration, at time.Time)
+	OnScrubEnd         func(t time.Duration, at time.Time)
+	OnTrimPreviewStart func(assetID string, sourceTime time.Duration, now time.Time)
+	OnTrimPreviewMove  func(assetID string, sourceTime time.Duration, now time.Time)
+	OnTrimPreviewEnd   func(now time.Time)
+	OnRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
+	OnRemoveMedia      func(assetIDs []string)
 }
 
 // TimelineState coordinates the single magnetic timeline domain model,
 // GPU viewport zoom/scroll animations, playhead scrubbing, and async filmstrips.
 type TimelineState struct {
-	track             *timeline.Timeline
-	pool              *media.Pool
-	filmstrips        *media.FilmstripManager
-	onClipsChanged    func()
-	onTrackInteracted func()
-	onScrubStart      func(t time.Duration, at time.Time)
-	onScrubMove       func(t time.Duration, at time.Time)
-	onScrubEnd        func(t time.Duration, at time.Time)
+	track              *timeline.Timeline
+	pool               *media.Pool
+	filmstrips         *media.FilmstripManager
+	history            *timeline.History[timelineHistoryEntry]
+	onClipsChanged     func()
+	onTrackInteracted  func()
+	onScrubStart       func(t time.Duration, at time.Time)
+	onScrubMove        func(t time.Duration, at time.Time)
+	onScrubEnd         func(t time.Duration, at time.Time)
+	onTrimPreviewStart func(assetID string, sourceTime time.Duration, now time.Time)
+	onTrimPreviewMove  func(assetID string, sourceTime time.Duration, now time.Time)
+	onTrimPreviewEnd   func(now time.Time)
+	onRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
+	onRemoveMedia      func(assetIDs []string)
 
 	mu                sync.Mutex
 	targetVP          timeline.Viewport
@@ -70,6 +82,8 @@ type TimelineState struct {
 	animAnchorX       float64
 	animAnchorTimeSec float64
 
+	deleteEnabled       bool
+	autoFollowPaused    bool
 	scrubbing           bool
 	scrollbarDragging   bool
 	scrollbarGrabOffset float32
@@ -79,6 +93,24 @@ type TimelineState struct {
 	lastHeldMods        mygoui.Modifiers
 	services            mygoui.Services
 	closed              bool
+
+	clipAnims       map[string]clipVisualAnim
+	exitingClips    []exitingClipAnim
+	splitPulse      splitPulseAnim
+	trim            trimDragState
+	reorder         reorderDragState
+	hoverClipID     string
+	hoverEdge       trimEdge
+	insertLineAnim  floatAnim
+	trimHUDAnim     floatAnim
+	trimHoverAnim   floatAnim
+	reorderLiftAnim floatAnim
+	makeWayAnim     floatAnim
+	lastInsertX     float32
+	hasLastInsertX  bool
+	lastTrimHUD     TrimHUDState
+	lastLaneTop     float32
+	lastClipH       float32
 
 	decodeWg     sync.WaitGroup
 	stripBitmaps map[string]*mygoui.Bitmap
@@ -90,18 +122,26 @@ type TimelineState struct {
 func NewTimelineState(cfg TimelineConfig) *TimelineState {
 	vp := timeline.NewViewport(800)
 	s := &TimelineState{
-		track:             timeline.New(),
-		pool:              cfg.Pool,
-		onClipsChanged:    cfg.OnClipsChanged,
-		onTrackInteracted: cfg.OnTrackInteracted,
-		onScrubStart:      cfg.OnScrubStart,
-		onScrubMove:       cfg.OnScrubMove,
-		onScrubEnd:        cfg.OnScrubEnd,
-		targetVP:          vp,
-		displayVP:         vp,
-		stripBitmaps:      make(map[string]*mygoui.Bitmap),
-		stripLoading:      make(map[string]bool),
-		stripFailed:       make(map[string]bool),
+		track:              timeline.New(),
+		pool:               cfg.Pool,
+		history:            timeline.NewHistory[timelineHistoryEntry](timeline.DefaultHistoryLimit),
+		onClipsChanged:     cfg.OnClipsChanged,
+		onTrackInteracted:  cfg.OnTrackInteracted,
+		onScrubStart:       cfg.OnScrubStart,
+		onScrubMove:        cfg.OnScrubMove,
+		onScrubEnd:         cfg.OnScrubEnd,
+		onTrimPreviewStart: cfg.OnTrimPreviewStart,
+		onTrimPreviewMove:  cfg.OnTrimPreviewMove,
+		onTrimPreviewEnd:   cfg.OnTrimPreviewEnd,
+		onRestoreMedia:     cfg.OnRestoreMedia,
+		onRemoveMedia:      cfg.OnRemoveMedia,
+		deleteEnabled:      true,
+		targetVP:           vp,
+		displayVP:          vp,
+		clipAnims:          make(map[string]clipVisualAnim),
+		stripBitmaps:       make(map[string]*mygoui.Bitmap),
+		stripLoading:       make(map[string]bool),
+		stripFailed:        make(map[string]bool),
 	}
 
 	getBins := cfg.GetBinaries
@@ -176,6 +216,127 @@ func (s *TimelineState) DragInsertPreview() (bool, timeline.InsertSlot) {
 	return s.dragInsertActive, s.dragInsertSlot
 }
 
+// Snapshot returns a point-in-time copy of timeline clips, selection, and playhead.
+func (s *TimelineState) Snapshot() timeline.Snapshot {
+	return s.track.Snapshot()
+}
+
+// PreferredClipForAsset returns the first selected clip matching assetID if any,
+// otherwise the first clip matching assetID.
+func (s *TimelineState) PreferredClipForAsset(assetID string) (timeline.Clip, bool) {
+	return s.track.PreferredClipForAsset(assetID)
+}
+
+// SetDeleteEnabled controls whether Delete/Backspace shortcuts act on timeline selection.
+func (s *TimelineState) SetDeleteEnabled(enabled bool) {
+	s.mu.Lock()
+	s.deleteEnabled = enabled
+	s.mu.Unlock()
+}
+
+// CanUndo reports whether at least one undo entry is available.
+func (s *TimelineState) CanUndo() bool {
+	return s.history.CanUndo()
+}
+
+// CanRedo reports whether at least one redo entry is available.
+func (s *TimelineState) CanRedo() bool {
+	return s.history.CanRedo()
+}
+
+// UndoLen returns the number of entries in the undo stack.
+func (s *TimelineState) UndoLen() int {
+	return s.history.UndoLen()
+}
+
+// RedoLen returns the number of entries in the redo stack.
+func (s *TimelineState) RedoLen() int {
+	return s.history.RedoLen()
+}
+
+// TrimHUD returns the current trim HUD state.
+func (s *TimelineState) TrimHUD() TrimHUDState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.trim.active {
+		return TrimHUDState{
+			Active:     true,
+			ClipID:     s.trim.clipID,
+			IsRight:    s.trim.edge == trimEdgeRight,
+			SourceTime: s.trim.lastSource,
+			Delta:      s.trim.lastDelta,
+			AnchorX:    s.trim.hudAnchorX,
+		}
+	}
+	hud := s.lastTrimHUD
+	hud.Active = false
+	return hud
+}
+
+// AutoFollowPaused reports whether manual scrolling has temporarily paused playhead auto-follow.
+func (s *TimelineState) AutoFollowPaused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.autoFollowPaused
+}
+
+// ResumeAutoFollow re-enables playhead auto-follow (e.g. when playback starts/resumes).
+func (s *TimelineState) ResumeAutoFollow() {
+	s.mu.Lock()
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+}
+
+// EnsurePlayheadVisible smoothly scrolls the timeline viewport when playhead nears the edges.
+func (s *TimelineState) EnsurePlayheadVisible(playhead time.Duration, now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.autoFollowPaused || s.scrubbing || s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return
+	}
+	if s.targetVP.Width <= 0 || total <= 0 {
+		s.mu.Unlock()
+		return
+	}
+	px := s.targetVP.TimeToX(playhead)
+	rightTrigger := s.targetVP.Width * 0.92
+	if s.targetVP.Width < 250 {
+		rightTrigger = max(s.targetVP.Width-20, 0)
+	}
+	if px >= 0 && px <= rightTrigger {
+		s.mu.Unlock()
+		return
+	}
+	desiredScroll := playhead.Seconds()*timeline.ClampPPS(s.targetVP.PixelsPerSecond) - s.targetVP.Width*0.15
+	maxScroll := s.targetVP.MaxScrollX(total)
+	if desiredScroll < 0 {
+		desiredScroll = 0
+	} else if desiredScroll > maxScroll {
+		desiredScroll = maxScroll
+	}
+	if math.Abs(desiredScroll-s.targetVP.ScrollX) < 1 {
+		s.mu.Unlock()
+		return
+	}
+	s.targetVP.ScrollX = desiredScroll
+	if !animate || now.IsZero() {
+		s.displayVP = s.targetVP
+		s.animActive = false
+	} else {
+		s.animActive = true
+		s.animStart = now
+		s.animDur = theme.Motion.Smooth
+		s.animFromPPS = s.targetVP.PixelsPerSecond
+		s.animToPPS = s.targetVP.PixelsPerSecond
+		s.animFromScrollX = s.displayVP.ScrollX
+		s.animToScrollX = desiredScroll
+		s.animAnchored = false
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
 // AppendAsset appends a single ready asset from the media pool onto the end of the timeline.
 func (s *TimelineState) AppendAsset(assetID string) bool {
 	if s.pool == nil || assetID == "" {
@@ -185,6 +346,13 @@ func (s *TimelineState) AppendAsset(assetID string) bool {
 	if !ok || !assetEligibleForTimeline(a) {
 		return false
 	}
+	now := time.Now()
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
 	inserted := s.track.Append(timeline.ClipInput{
 		AssetID:        a.ID,
 		Name:           a.Name,
@@ -194,6 +362,15 @@ func (s *TimelineState) AppendAsset(assetID string) bool {
 		return false
 	}
 	s.track.SelectClip(inserted[0].ID, false)
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	s.mu.Lock()
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, true)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
 	s.notifyClipsChanged()
 	return true
 }
@@ -218,6 +395,13 @@ func (s *TimelineState) InsertAssetsAt(index int, assetIDs []string) int {
 	if len(inputs) == 0 {
 		return 0
 	}
+	now := time.Now()
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
 	inserted := s.track.InsertAt(index, inputs...)
 	if len(inserted) == 0 {
 		return 0
@@ -226,24 +410,344 @@ func (s *TimelineState) InsertAssetsAt(index int, assetIDs []string) int {
 	for _, c := range inserted[1:] {
 		s.track.SelectClip(c.ID, true)
 	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	s.mu.Lock()
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, true)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
 	s.notifyClipsChanged()
 	return len(inserted)
 }
 
 // RemoveByAssetIDs removes every timeline clip referencing any ID in assetIDs.
 func (s *TimelineState) RemoveByAssetIDs(assetIDs []string) int {
+	now := time.Now()
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
 	removed := s.track.RemoveByAssetIDs(assetIDs)
 	if removed == 0 {
 		return 0
 	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
 	total := s.track.TotalDuration()
 	s.mu.Lock()
 	s.targetVP.ClampScroll(total)
 	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, true)
 	s.mu.Unlock()
 
 	s.notifyClipsChanged()
 	return removed
+}
+
+// RemoveByAssetIDsNoHistory removes clips referencing assetIDs with smooth reflow without pushing undo history.
+func (s *TimelineState) RemoveByAssetIDsNoHistory(assetIDs []string, now time.Time, animate bool) int {
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	removed := s.track.RemoveByAssetIDs(assetIDs)
+	if removed == 0 {
+		return 0
+	}
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return removed
+}
+
+// RecordMediaRemoval pushes a single atomic undo entry combining media pool asset removal and timeline removal.
+func (s *TimelineState) RecordMediaRemoval(
+	beforeTL, afterTL timeline.Snapshot,
+	removedAssets []media.Asset,
+	mediaSelBefore []string,
+	mediaActiveBefore string,
+) {
+	s.history.Push(timelineHistoryEntry{
+		Before:              beforeTL,
+		After:               afterTL,
+		RemovedAssets:       append([]media.Asset(nil), removedAssets...),
+		MediaSelectedBefore: append([]string(nil), mediaSelBefore...),
+		MediaActiveBefore:   mediaActiveBefore,
+	})
+}
+
+// TrimClipLeft updates a clip's SourceIn and records an undo entry.
+func (s *TimelineState) TrimClipLeft(clipID string, newSourceIn time.Duration, now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if _, ok := s.track.TrimLeft(clipID, newSourceIn); !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// TrimClipRight updates a clip's SourceOut and records an undo entry.
+func (s *TimelineState) TrimClipRight(clipID string, newSourceOut time.Duration, now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if _, ok := s.track.TrimRight(clipID, newSourceOut); !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// SplitAtPlayhead splits the clip under the playhead and triggers a subtle split seam pulse.
+func (s *TimelineState) SplitAtPlayhead(now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	playhead := s.track.Playhead()
+	left, right, ok := s.track.SplitAtPlayhead()
+	if !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	s.mu.Lock()
+	if animate && !now.IsZero() {
+		s.splitPulse = splitPulseAnim{
+			active:  true,
+			cutTime: playhead,
+			leftID:  left.ID,
+			rightID: right.ID,
+			start:   now,
+			dur:     theme.Motion.Smooth,
+		}
+	}
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// RippleTrimLeftAtPlayhead trims the start of the clip at playhead up to playhead.
+func (s *TimelineState) RippleTrimLeftAtPlayhead(now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if _, ok := s.track.RippleTrimLeftAtPlayhead(); !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	newPlayhead := s.track.Playhead()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
+	s.EnsurePlayheadVisible(newPlayhead, now, animate)
+	s.notifyClipsChanged()
+	return true
+}
+
+// RippleTrimRightAtPlayhead trims the end of the clip at playhead down to playhead.
+func (s *TimelineState) RippleTrimRightAtPlayhead(now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if _, ok := s.track.RippleTrimRightAtPlayhead(); !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	newPlayhead := s.track.Playhead()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
+	s.EnsurePlayheadVisible(newPlayhead, now, animate)
+	s.notifyClipsChanged()
+	return true
+}
+
+// DeleteSelected removes all currently selected clips with smooth reflow and records an undo entry.
+func (s *TimelineState) DeleteSelected(now time.Time, animate bool) int {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	removed := s.track.DeleteSelected()
+	if removed == 0 {
+		return 0
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return removed
+}
+
+// MoveClip reorders clipID to destIndex with smooth reflow and records an undo entry.
+func (s *TimelineState) MoveClip(clipID string, destIndex int, now time.Time, animate bool) bool {
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if !s.track.MoveClip(clipID, destIndex) {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	s.mu.Lock()
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// Undo reverts the most recent timeline or combined media-removal action.
+func (s *TimelineState) Undo(now time.Time, animate bool) bool {
+	s.mu.Lock()
+	dragging := s.trim.active || s.reorder.active
+	s.mu.Unlock()
+	if dragging {
+		return false
+	}
+	entry, ok := s.history.Undo()
+	if !ok {
+		return false
+	}
+	if len(entry.RemovedAssets) > 0 && s.onRestoreMedia != nil {
+		s.onRestoreMedia(entry.RemovedAssets, entry.MediaSelectedBefore, entry.MediaActiveBefore)
+	}
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	s.track.Restore(entry.Before)
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// Redo re-applies the most recently undone timeline or combined media-removal action.
+func (s *TimelineState) Redo(now time.Time, animate bool) bool {
+	s.mu.Lock()
+	dragging := s.trim.active || s.reorder.active
+	s.mu.Unlock()
+	if dragging {
+		return false
+	}
+	entry, ok := s.history.Redo()
+	if !ok {
+		return false
+	}
+	if len(entry.RemovedAssets) > 0 && s.onRemoveMedia != nil {
+		ids := make([]string, len(entry.RemovedAssets))
+		for i, a := range entry.RemovedAssets {
+			ids[i] = a.ID
+		}
+		s.onRemoveMedia(ids)
+	}
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	s.track.Restore(entry.After)
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.autoFollowPaused = false
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
 }
 
 // ZoomAt zooms the timeline viewport around local canvas coordinate anchorX.
@@ -298,6 +802,7 @@ func (s *TimelineState) ZoomByCenter(factor float64, now time.Time, animate bool
 func (s *TimelineState) ScrollBy(deltaX float64) {
 	total := s.track.TotalDuration()
 	s.mu.Lock()
+	s.autoFollowPaused = true
 	s.targetVP.ScrollBy(deltaX, total)
 	s.displayVP = s.targetVP
 	s.animActive = false
@@ -309,6 +814,7 @@ func (s *TimelineState) ScrollBy(deltaX float64) {
 func (s *TimelineState) SetScrollX(scrollX float64) {
 	total := s.track.TotalDuration()
 	s.mu.Lock()
+	s.autoFollowPaused = true
 	s.targetVP.ScrollX = scrollX
 	s.targetVP.ClampScroll(total)
 	s.displayVP = s.targetVP
@@ -321,6 +827,7 @@ func (s *TimelineState) SetScrollX(scrollX float64) {
 func (s *TimelineState) FitToWindow(now time.Time, animate bool) {
 	total := s.track.TotalDuration()
 	s.mu.Lock()
+	s.autoFollowPaused = false
 	fromPPS := s.displayVP.PixelsPerSecond
 	fromScrollX := s.displayVP.ScrollX
 	s.targetVP.FitToWindow(total)
@@ -362,6 +869,7 @@ func (s *TimelineState) StepPlayhead(delta time.Duration) time.Duration {
 // ScrubToX updates the playhead to the timeline timestamp corresponding to localX.
 func (s *TimelineState) ScrubToX(localX float64) time.Duration {
 	s.mu.Lock()
+	s.autoFollowPaused = false
 	vp := s.displayVP
 	s.mu.Unlock()
 
@@ -561,12 +1069,58 @@ func RenderTimeline(
 	clips := s.track.Clips()
 	total := s.track.TotalDuration()
 	playhead := s.track.Playhead()
+	now := c.Now()
+	instant := c.Instant()
 
-	if allowShortcuts && !c.FocusTakesText() && len(clips) > 0 && c.Shortcut(0, mygoui.KeyF) {
-		s.FitToWindow(c.Now(), !c.Instant())
+	if allowShortcuts && !c.FocusTakesText() {
+		s.mu.Lock()
+		delEnabled := s.deleteEnabled
+		trimActive := s.trim.active
+		reorderActive := s.reorder.active || s.reorder.pending
+		s.mu.Unlock()
+
+		switch {
+		case (trimActive || reorderActive) && c.Shortcut(0, mygoui.KeyEscape):
+			if trimActive {
+				s.mu.Lock()
+				snap := s.trim.beforeSnap
+				s.trim = trimDragState{}
+				s.trimHUDAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				s.mu.Unlock()
+				s.track.Restore(snap)
+				if s.onTrimPreviewEnd != nil {
+					s.onTrimPreviewEnd(now)
+				}
+				s.notifyClipsChanged()
+			} else {
+				curClips := s.track.Clips()
+				s.mu.Lock()
+				s.reorder = reorderDragState{}
+				s.insertLineAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				s.reorderLiftAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				prevPos := s.captureClipVisualPositionsLocked(curClips, now)
+				s.scheduleClipReflowLocked(curClips, prevPos, curClips, now, !instant)
+				s.mu.Unlock()
+				s.invalidate()
+			}
+		case c.Shortcut(0, mygoui.KeyS) || c.Shortcut(mygoui.Ctrl, mygoui.KeyK):
+			s.SplitAtPlayhead(now, !instant)
+		case c.Shortcut(0, mygoui.KeyQ):
+			s.RippleTrimLeftAtPlayhead(now, !instant)
+		case c.Shortcut(0, mygoui.KeyW):
+			s.RippleTrimRightAtPlayhead(now, !instant)
+		case delEnabled && len(s.track.SelectedClipIDs()) > 0 && (c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace)):
+			s.DeleteSelected(now, !instant)
+		case len(clips) > 0 && c.Shortcut(0, mygoui.KeyF):
+			s.FitToWindow(now, !instant)
+		}
+
+		clips = s.track.Clips()
+		total = s.track.TotalDuration()
+		playhead = s.track.Playhead()
 	}
 
-	if s.stepAnimation(c.Now(), c.Instant()) {
+	if s.stepTimelineAnimations(now, instant) {
 		c.AnimationFrame()
 	}
 
@@ -650,6 +1204,60 @@ func renderTimelineToolbar(
 				}
 			})
 
+			// Center-left: core editing & undo/redo actions
+			mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
+			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineSplit), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: !s.track.CanSplitAt(playhead),
+				}).Clicked() {
+					s.SplitAtPlayhead(c.Now(), !c.Instant())
+				}
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRippleLeft), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: !s.track.CanRippleTrimLeftAt(playhead),
+				}).Clicked() {
+					s.RippleTrimLeftAtPlayhead(c.Now(), !c.Instant())
+				}
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRippleRight), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: !s.track.CanRippleTrimRightAt(playhead),
+				}).Clicked() {
+					s.RippleTrimRightAtPlayhead(c.Now(), !c.Instant())
+				}
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineDelete), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: len(s.track.SelectedClipIDs()) == 0,
+				}).Clicked() {
+					s.DeleteSelected(c.Now(), !c.Instant())
+				}
+
+				mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineUndo), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: !s.CanUndo(),
+				}).Clicked() {
+					s.Undo(c.Now(), !c.Instant())
+				}
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRedo), components.ButtonOptions{
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSize2XS,
+					Disabled: !s.CanRedo(),
+				}).Clicked() {
+					s.Redo(c.Now(), !c.Instant())
+				}
+			})
+
 			// Right: zoom controls + fit-to-window button
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineZoomOut), components.ButtonOptions{
@@ -707,11 +1315,39 @@ func renderTimelineCanvas(
 
 	if bounds := canvasEl.Bounds(); bounds.W > 0 {
 		s.setViewportWidth(float64(bounds.W))
+		_, localLaneTop, localClipH := computeTrackLaneGeometry(mygoui.Rect{W: bounds.W, H: bounds.H})
+		s.mu.Lock()
+		s.lastLaneTop = localLaneTop
+		s.lastClipH = localClipH
+		s.mu.Unlock()
 	}
 
 	vp := s.DisplayViewport()
 
+	s.mu.Lock()
+	cursorShape := mygoui.CursorDefault
+	switch {
+	case s.trim.active || (s.hoverClipID != "" && s.hoverEdge != trimEdgeNone):
+		cursorShape = mygoui.CursorResizeEW
+	case s.reorder.active:
+		cursorShape = mygoui.CursorGrabbing
+	case s.hoverClipID != "":
+		cursorShape = mygoui.CursorGrab
+	}
+	s.mu.Unlock()
+	canvasEl.Cursor(cursorShape)
+	frameNow := c.Now()
+	instant := c.Instant()
+
 	canvasEl.HandleInput(func(ev mygoui.InputEvent) bool {
+		s.mu.Lock()
+		laneTop := s.lastLaneTop
+		clipH := s.lastClipH
+		s.mu.Unlock()
+		if clipH <= 0 {
+			_, laneTop, clipH = computeTrackLaneGeometry(mygoui.Rect{W: float32(vp.Width), H: 140})
+		}
+
 		switch ev.Kind {
 		case mygoui.InputScroll:
 			s.mu.Lock()
@@ -735,7 +1371,7 @@ func renderTimelineCanvas(
 					} else if factor > 2.0 {
 						factor = 2.0
 					}
-					s.ZoomAt(float64(ev.X), factor, ev.Time, !c.Instant())
+					s.ZoomAt(float64(ev.X), factor, ev.Time, !instant)
 				}
 				return true
 			}
@@ -761,8 +1397,79 @@ func renderTimelineCanvas(
 			if s.onTrackInteracted != nil {
 				s.onTrackInteracted()
 			}
-			if ev.Y >= theme.Spacing.TimelineRulerHeight {
-				s.selectClipAtX(float64(ev.X), ev.Mods&mygoui.Ctrl != 0)
+			now := scrubEventTime(ev.Time, frameNow)
+			curClips := s.track.Clips()
+			curVP := s.DisplayViewport()
+			idx, hitClip, edge, hit := hitTestClip(curClips, curVP, float64(ev.X), float64(ev.Y), laneTop, clipH)
+
+			if hit && edge != trimEdgeNone {
+				s.track.SelectClip(hitClip.ID, false)
+				beforeSnap := s.track.Snapshot()
+				cutSource := hitClip.SourceIn
+				anchorX := curVP.TimeToX(hitClip.TimelineStart)
+				if edge == trimEdgeRight {
+					cutSource = hitClip.SourceOut
+					anchorX = curVP.TimeToX(hitClip.TimelineEnd)
+				}
+				origStarts := make(map[string]float64, len(curClips))
+				for _, c := range curClips {
+					origStarts[c.ID] = c.TimelineStart.Seconds()
+				}
+				s.mu.Lock()
+				clear(s.clipAnims)
+				s.lastHeldMods = ev.Mods
+				s.trim = trimDragState{
+					active:     true,
+					clipID:     hitClip.ID,
+					edge:       edge,
+					origIndex:  idx,
+					origStart:  hitClip.TimelineStart,
+					origEnd:    hitClip.TimelineEnd,
+					sourceDur:  hitClip.SourceDuration,
+					origStarts: origStarts,
+					anchorX:    float64(ev.X),
+					origIn:     hitClip.SourceIn,
+					origOut:    hitClip.SourceOut,
+					beforeSnap: beforeSnap,
+					lastSource: cutSource,
+					lastDelta:  0,
+					hudAnchorX: anchorX,
+				}
+				s.trimHUDAnim.setTarget(1, now, theme.Motion.Fast, !instant)
+				s.mu.Unlock()
+				if s.onTrimPreviewStart != nil {
+					s.onTrimPreviewStart(hitClip.AssetID, cutSource, now)
+				}
+				s.invalidate()
+				return true
+			}
+
+			if hit {
+				if ev.Mods&mygoui.Ctrl != 0 {
+					s.track.SelectClip(hitClip.ID, true)
+					s.invalidate()
+					return true
+				}
+				s.track.SelectClip(hitClip.ID, false)
+				clipX0 := curVP.TimeToX(hitClip.TimelineStart)
+				s.mu.Lock()
+				s.lastHeldMods = ev.Mods
+				s.reorder = reorderDragState{
+					pending:     true,
+					clipID:      hitClip.ID,
+					pressX:      float64(ev.X),
+					grabOffsetX: float64(ev.X) - clipX0,
+					origIndex:   idx,
+					targetSlot:  idx,
+					cursorX:     float64(ev.X),
+				}
+				s.mu.Unlock()
+				s.invalidate()
+				return true
+			}
+
+			if ev.Y >= laneTop && ev.Mods&mygoui.Ctrl == 0 {
+				s.track.ClearSelection()
 			}
 			s.mu.Lock()
 			s.lastHeldMods = ev.Mods
@@ -770,29 +1477,235 @@ func renderTimelineCanvas(
 			s.mu.Unlock()
 			t := s.ScrubToX(float64(ev.X))
 			if s.onScrubStart != nil {
-				s.onScrubStart(t, scrubEventTime(ev.Time, c.Now()))
+				s.onScrubStart(t, now)
 			}
 			return true
 
 		case mygoui.InputPointerMove:
+			now := scrubEventTime(ev.Time, frameNow)
 			s.mu.Lock()
 			s.lastHeldMods = ev.Mods
+			trimState := s.trim
+			ro := s.reorder
 			scrub := s.scrubbing
 			s.mu.Unlock()
-			if !scrub {
-				return false
+
+			if trimState.active {
+				curVP := s.DisplayViewport()
+				pps := timeline.ClampPPS(curVP.PixelsPerSecond)
+				deltaSec := (float64(ev.X) - trimState.anchorX) / pps
+				deltaDur := time.Duration(deltaSec * float64(time.Second))
+				minDur := minInteractiveTrimDuration(pps, trimState.sourceDur, trimState.origEnd-trimState.origStart)
+				if trimState.edge == trimEdgeLeft {
+					maxIn := max(trimState.origOut-minDur, 0)
+					targetIn := min(max(trimState.origIn+deltaDur, 0), maxIn)
+					if updated, ok := s.track.TrimLeft(trimState.clipID, targetIn); ok {
+						visStart, _ := trimState.activeVisualSpan(updated)
+						hudX := visStart*pps - curVP.ScrollX
+						s.mu.Lock()
+						s.trim.lastSource = updated.SourceIn
+						s.trim.lastDelta = updated.SourceIn - trimState.origIn
+						s.trim.hudAnchorX = hudX
+						s.mu.Unlock()
+						if s.onTrimPreviewMove != nil {
+							s.onTrimPreviewMove(updated.AssetID, updated.SourceIn, now)
+						}
+						s.invalidate()
+					}
+				} else {
+					minOut := min(trimState.origIn+minDur, trimState.sourceDur)
+					targetOut := max(min(trimState.origOut+deltaDur, trimState.sourceDur), minOut)
+					if updated, ok := s.track.TrimRight(trimState.clipID, targetOut); ok {
+						visStart, visDur := trimState.activeVisualSpan(updated)
+						hudX := (visStart+visDur)*pps - curVP.ScrollX
+						s.mu.Lock()
+						s.trim.lastSource = updated.SourceOut
+						s.trim.lastDelta = updated.SourceOut - trimState.origOut
+						s.trim.hudAnchorX = hudX
+						s.mu.Unlock()
+						if s.onTrimPreviewMove != nil {
+							s.onTrimPreviewMove(updated.AssetID, updated.SourceOut, now)
+						}
+						s.invalidate()
+					}
+				}
+				return true
 			}
-			t := s.ScrubToX(float64(ev.X))
-			if s.onScrubMove != nil {
-				s.onScrubMove(t, scrubEventTime(ev.Time, c.Now()))
+
+			if ro.pending || ro.active {
+				if !ro.active && math.Abs(float64(ev.X)-ro.pressX) >= timelineReorderDragThreshold {
+					s.mu.Lock()
+					s.reorder.active = true
+					s.reorderLiftAnim.setTarget(1, now, theme.Motion.Fast, !instant)
+					s.insertLineAnim.setTarget(1, now, theme.Motion.Fast, !instant)
+					s.mu.Unlock()
+					ro.active = true
+				}
+				if ro.active {
+					curClips := s.track.Clips()
+					curVP := s.DisplayViewport()
+					draggedW := 0.0
+					if ro.origIndex >= 0 && ro.origIndex < len(curClips) {
+						draggedW = curClips[ro.origIndex].Duration().Seconds() * timeline.ClampPPS(curVP.PixelsPerSecond)
+					}
+					draggedCenterX := float64(ev.X) - ro.grabOffsetX + draggedW*0.5
+					newSlot := computeReorderSlot(curClips, ro.origIndex, curVP, draggedCenterX)
+					s.mu.Lock()
+					s.reorder.cursorX = float64(ev.X)
+					slotChanged := newSlot != s.reorder.targetSlot
+					s.reorder.targetSlot = newSlot
+					if slotChanged {
+						s.scheduleReorderMakeWayLocked(curClips, s.reorder.clipID, newSlot, now, !instant)
+					}
+					s.mu.Unlock()
+					s.invalidate()
+				}
+				return true
 			}
-			return true
+
+			if scrub {
+				t := s.ScrubToX(float64(ev.X))
+				if s.onScrubMove != nil {
+					s.onScrubMove(t, now)
+				}
+				return true
+			}
+
+			curClips := s.track.Clips()
+			curVP := s.DisplayViewport()
+			_, hitClip, edge, hit := hitTestClip(curClips, curVP, float64(ev.X), float64(ev.Y), laneTop, clipH)
+			newHoverID := ""
+			newHoverEdge := trimEdgeNone
+			if hit {
+				newHoverID = hitClip.ID
+				newHoverEdge = edge
+			}
+			s.mu.Lock()
+			changed := newHoverID != s.hoverClipID || newHoverEdge != s.hoverEdge
+			s.hoverClipID = newHoverID
+			s.hoverEdge = newHoverEdge
+			targetHover := float32(0)
+			if newHoverEdge != trimEdgeNone {
+				targetHover = 1
+			}
+			s.trimHoverAnim.setTarget(targetHover, now, theme.Motion.Fast, !instant)
+			s.mu.Unlock()
+			if changed {
+				s.invalidate()
+			}
+			return false
 
 		case mygoui.InputPointerUp:
+			now := scrubEventTime(ev.Time, frameNow)
 			s.mu.Lock()
+			trimState := s.trim
+			ro := s.reorder
 			scrub := s.scrubbing
 			s.scrubbing = false
 			s.mu.Unlock()
+
+			if trimState.active {
+				s.mu.Lock()
+				s.lastTrimHUD = TrimHUDState{
+					Active:     false,
+					ClipID:     trimState.clipID,
+					IsRight:    trimState.edge == trimEdgeRight,
+					SourceTime: trimState.lastSource,
+					Delta:      trimState.lastDelta,
+					AnchorX:    trimState.hudAnchorX,
+				}
+				s.trim = trimDragState{}
+				s.trimHUDAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				s.mu.Unlock()
+
+				if ev.Canceled {
+					s.track.Restore(trimState.beforeSnap)
+				} else if curClip, ok := s.track.ClipByID(trimState.clipID); ok && (curClip.SourceIn != trimState.origIn || curClip.SourceOut != trimState.origOut) {
+					after := s.track.Snapshot()
+					s.history.Push(timelineHistoryEntry{Before: trimState.beforeSnap, After: after})
+					curClips := s.track.Clips()
+					prevPos := make(map[string][2]float64, len(curClips))
+					for i, c := range curClips {
+						st, du := trimState.clipVisualSpan(i, c, curClip)
+						prevPos[c.ID] = [2]float64{st, du}
+					}
+					totalDur := s.track.TotalDuration()
+					s.mu.Lock()
+					s.targetVP.ClampScroll(totalDur)
+					s.displayVP.ClampScroll(totalDur)
+					s.scheduleClipReflowLocked(curClips, prevPos, curClips, now, !instant)
+					s.mu.Unlock()
+					s.notifyClipsChanged()
+				}
+				if s.onTrimPreviewEnd != nil {
+					s.onTrimPreviewEnd(now)
+				}
+				s.invalidate()
+				return true
+			}
+
+			if ro.active {
+				s.mu.Lock()
+				liftOff := timelineReorderLiftY * s.reorderLiftAnim.cur
+				s.reorder = reorderDragState{}
+				s.insertLineAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				s.reorderLiftAnim.setTarget(0, now, theme.Motion.Fast, !instant)
+				s.mu.Unlock()
+
+				if !ev.Canceled && ro.targetSlot != ro.origIndex && ro.targetSlot != ro.origIndex+1 {
+					curVP := s.DisplayViewport()
+					prevClips := s.track.Clips()
+					s.mu.Lock()
+					prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+					floatingX := ro.cursorX - ro.grabOffsetX
+					floatingStartSec := max((floatingX+curVP.ScrollX)/timeline.ClampPPS(curVP.PixelsPerSecond), 0)
+					if p, ok := prevPos[ro.clipID]; ok {
+						prevPos[ro.clipID] = [2]float64{floatingStartSec, p[1]}
+					}
+					s.mu.Unlock()
+
+					destIdx := ro.targetSlot
+					if ro.targetSlot > ro.origIndex {
+						destIdx--
+					}
+					before := s.track.Snapshot()
+					if s.track.MoveClip(ro.clipID, destIdx) {
+						after := s.track.Snapshot()
+						s.history.Push(timelineHistoryEntry{Before: before, After: after})
+						newClips := s.track.Clips()
+						s.mu.Lock()
+						s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, !instant)
+						if anim, ok := s.clipAnims[ro.clipID]; ok && !instant && !now.IsZero() {
+							anim.fromYOff = float32(liftOff)
+							s.clipAnims[ro.clipID] = anim
+						}
+						s.mu.Unlock()
+						s.notifyClipsChanged()
+					}
+				} else {
+					curClips := s.track.Clips()
+					s.mu.Lock()
+					prevPos := s.captureClipVisualPositionsLocked(curClips, now)
+					s.scheduleClipReflowLocked(curClips, prevPos, curClips, now, !instant)
+					s.mu.Unlock()
+					s.invalidate()
+				}
+				return true
+			}
+
+			if ro.pending {
+				s.mu.Lock()
+				s.reorder = reorderDragState{}
+				s.mu.Unlock()
+				if !ev.Canceled {
+					t := s.ScrubToX(float64(ev.X))
+					if s.onScrubEnd != nil {
+						s.onScrubEnd(t, now)
+					}
+				}
+				return true
+			}
+
 			if !scrub {
 				return false
 			}
@@ -803,7 +1716,7 @@ func renderTimelineCanvas(
 				t = s.track.Playhead()
 			}
 			if s.onScrubEnd != nil {
-				s.onScrubEnd(t, scrubEventTime(ev.Time, c.Now()))
+				s.onScrubEnd(t, now)
 			}
 			return true
 		}
@@ -813,6 +1726,7 @@ func renderTimelineCanvas(
 	_, over := mygoui.DragOver[mediaDragPayload](canvasEl)
 	dropped, didDrop := mygoui.Drop[mediaDragPayload](canvasEl)
 	px, _, pOver := canvasEl.PointerPosition()
+	now := c.Now()
 
 	switch {
 	case over:
@@ -825,6 +1739,8 @@ func renderTimelineCanvas(
 		s.dragInsertActive = true
 		s.dragInsertSlot = slot
 		s.lastDragLocalX = dragX
+		s.insertLineAnim.setTarget(1, now, theme.Motion.Fast, !c.Instant())
+		s.makeWayAnim.setTarget(1, now, theme.Motion.Fast, !c.Instant())
 		s.mu.Unlock()
 	case didDrop:
 		s.mu.Lock()
@@ -835,9 +1751,13 @@ func renderTimelineCanvas(
 		slot := timeline.ComputeInsertSlot(clips, vp, dropX)
 		s.dragInsertActive = false
 		s.dragInsertSlot = timeline.InsertSlot{}
+		s.insertLineAnim.setTarget(0, now, theme.Motion.Fast, !c.Instant())
+		s.makeWayAnim.setTarget(0, now, theme.Motion.Fast, !c.Instant())
 		s.mu.Unlock()
-		if len(dropped.AssetIDs) > 0 {
-			s.InsertAssetsAt(slot.Index, dropped.AssetIDs)
+		if len(dropped.AssetIDs) > 0 && s.InsertAssetsAt(slot.Index, dropped.AssetIDs) > 0 {
+			if s.onTrackInteracted != nil {
+				s.onTrackInteracted()
+			}
 		}
 		clips = s.track.Clips()
 		total = s.track.TotalDuration()
@@ -846,6 +1766,10 @@ func renderTimelineCanvas(
 		s.mu.Lock()
 		s.dragInsertActive = false
 		s.dragInsertSlot = timeline.InsertSlot{}
+		if !s.reorder.active {
+			s.insertLineAnim.setTarget(0, now, theme.Motion.Fast, !c.Instant())
+		}
+		s.makeWayAnim.setTarget(0, now, theme.Motion.Fast, !c.Instant())
 		s.mu.Unlock()
 	}
 
@@ -859,7 +1783,7 @@ func renderTimelineCanvas(
 
 	canvasEl.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 		drawTimelineSurface(
-			p, r, s, pal,
+			p, r, s, pal, lang, now,
 			clips, total, playhead, vp,
 			selectedMap, assetMeta,
 			dragActive, dragSlot,
@@ -908,11 +1832,68 @@ func renderTimelineEmptyOverlay(
 		})
 }
 
+func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, laneTop, clipH float32) {
+	rulerH = min(theme.Spacing.TimelineRulerHeight, r.H)
+	trackAvail := max(r.H-rulerH, 0)
+	clipH = clampFloat32(
+		trackAvail-2*theme.Spacing.TimelineTrackPadY,
+		theme.Spacing.TimelineClipMinHeight,
+		theme.Spacing.TimelineClipMaxHeight,
+	)
+	if trackAvail < clipH+8 {
+		clipH = max(trackAvail-8, 20)
+	}
+	laneTop = r.Y + rulerH + max((trackAvail-clipH)*0.5, 4)
+	return rulerH, laneTop, clipH
+}
+
+func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (int, timeline.Clip, trimEdge, bool) {
+	if y < float64(laneTop) || y > float64(laneTop+clipH) {
+		return 0, timeline.Clip{}, trimEdgeNone, false
+	}
+	for i, c := range clips {
+		x0 := vp.TimeToX(c.TimelineStart)
+		x1 := vp.TimeToX(c.TimelineEnd)
+		if x < x0-2 || x > x1+2 {
+			continue
+		}
+		w := x1 - x0
+		hz := min(float64(theme.Spacing.TimelineTrimHotzoneWidth), max(w*0.3, 2))
+		if x <= x0+hz {
+			return i, c, trimEdgeLeft, true
+		}
+		if x >= x1-hz {
+			return i, c, trimEdgeRight, true
+		}
+		return i, c, trimEdgeNone, true
+	}
+	return 0, timeline.Clip{}, trimEdgeNone, false
+}
+
+func computeReorderSlot(clips []timeline.Clip, origIndex int, vp timeline.Viewport, draggedCenterX float64) int {
+	destIdx := 0
+	for i, c := range clips {
+		if i == origIndex {
+			continue
+		}
+		mid := (vp.TimeToX(c.TimelineStart) + vp.TimeToX(c.TimelineEnd)) * 0.5
+		if draggedCenterX > mid {
+			destIdx++
+		}
+	}
+	if destIdx >= origIndex {
+		return destIdx + 1
+	}
+	return destIdx
+}
+
 func drawTimelineSurface(
 	p *mygoui.Painter,
 	r mygoui.Rect,
 	s *TimelineState,
 	pal theme.Palette,
+	lang i18n.Language,
+	now time.Time,
 	clips []timeline.Clip,
 	total time.Duration,
 	playhead time.Duration,
@@ -932,7 +1913,7 @@ func drawTimelineSurface(
 		drawVP.Width = float64(r.W)
 	}
 
-	rulerH := min(theme.Spacing.TimelineRulerHeight, r.H)
+	rulerH, laneTop, clipH := computeTrackLaneGeometry(r)
 	rulerRect := mygoui.Rect{X: r.X, Y: r.Y, W: r.W, H: rulerH}
 	p.Fill(rulerRect, pal.TimelineRulerBg, 0)
 	p.Line(r.X, r.Y+rulerH, r.X+r.W, r.Y+rulerH, 1, pal.Border)
@@ -960,64 +1941,272 @@ func drawTimelineSurface(
 		}
 	}
 
-	// Track lane geometry
-	trackAvail := max(r.H-rulerH, 0)
-	clipH := clampFloat32(
-		trackAvail-2*theme.Spacing.TimelineTrackPadY,
-		theme.Spacing.TimelineClipMinHeight,
-		theme.Spacing.TimelineClipMaxHeight,
-	)
-	if trackAvail < clipH+8 {
-		clipH = max(trackAvail-8, 20)
+	// Snapshot animation state under lock
+	s.mu.Lock()
+	var clipAnimCopy map[string]clipVisualAnim
+	if len(s.clipAnims) > 0 {
+		clipAnimCopy = make(map[string]clipVisualAnim, len(s.clipAnims))
+		maps.Copy(clipAnimCopy, s.clipAnims)
 	}
-	laneTop := r.Y + rulerH + max((trackAvail-clipH)*0.5, 4)
+	exitingCopy := append([]exitingClipAnim(nil), s.exitingClips...)
+	splitPulse := s.splitPulse
+	trimState := s.trim
+	ro := s.reorder
+	hoverID := s.hoverClipID
+	hoverEdge := s.hoverEdge
+	insertAlpha := s.insertLineAnim.cur
+	trimHUDAlpha := s.trimHUDAnim.cur
+	trimHoverAlpha := s.trimHoverAnim.cur
+	reorderLift := s.reorderLiftAnim.cur
+	makeWayAlpha := s.makeWayAnim.cur
+	lastHUD := s.lastTrimHUD
+	lastInsertX := s.lastInsertX
+	hasLastInsertX := s.hasLastInsertX
+	s.mu.Unlock()
 
-	// Visible clips
-	visStart := drawVP.XToTime(-4)
-	visEnd := drawVP.XToTime(float64(r.W) + 4)
+	pps := timeline.ClampPPS(drawVP.PixelsPerSecond)
 
-	for i, clip := range clips {
-		if clip.TimelineEnd < visStart {
+	// 1. Exiting clips (fading out behind active clips)
+	for _, ex := range exitingCopy {
+		alpha := float32(0)
+		if ex.dur > 0 && !now.IsZero() {
+			u := float64(now.Sub(ex.start)) / float64(ex.dur)
+			alpha = float32(1 - easeOutCubic(u))
+		}
+		if alpha <= 0.01 {
 			continue
 		}
-		if clip.TimelineStart > visEnd {
-			break
+		rawX0 := r.X + float32(ex.startSec*pps-drawVP.ScrollX)
+		rawX1 := r.X + float32((ex.startSec+ex.durSec)*pps-drawVP.ScrollX)
+		if rawX1 < r.X-4 || rawX0 > r.X+r.W+4 {
+			continue
 		}
-
-		rawX0 := r.X + float32(drawVP.TimeToX(clip.TimelineStart))
-		rawX1 := r.X + float32(drawVP.TimeToX(clip.TimelineEnd))
 		drawX0 := max(rawX0, r.X-2)
 		drawX1 := min(rawX1, r.X+r.W+2)
 		drawW := max(drawX1-drawX0, 1)
-
 		clipRect := mygoui.Rect{X: drawX0, Y: laneTop, W: drawW, H: clipH}
+		clipBg := pal.TimelineClipA
+		if ex.isAltColor {
+			clipBg = pal.TimelineClipB
+		}
+		p.Fill(clipRect, clipBg.Alpha(alpha), theme.Radius.SM)
+		p.Clip(clipRect, theme.Radius.SM, func() {
+			drawClipFilmstrip(p, s, ex.clip, assetMeta[ex.clip.AssetID], rawX0, drawX0, drawX1, laneTop, clipH, drawVP, services, alpha)
+			drawClipHeaderOverlay(p, pal, ex.clip, drawX0, laneTop, drawW, clipH, alpha)
+		})
+		p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, 1)
+	}
+
+	// Split micro-nudge progress
+	splitNudge := float32(0)
+	splitAlpha := float32(0)
+	if splitPulse.active && splitPulse.dur > 0 && !now.IsZero() {
+		u := float64(now.Sub(splitPulse.start)) / float64(splitPulse.dur)
+		if u >= 0 && u < 1 {
+			eased := easeOutCubic(u)
+			splitAlpha = float32(1 - eased)
+			splitNudge = float32(timelineSplitNudgePx * math.Sin(u*math.Pi))
+		}
+	}
+
+	// 2. Active clips (during trim, keep trimmed clip anchored visually; draw leftward-extended clip on top)
+	var (
+		draggedClip      *timeline.Clip
+		draggedAltColor  bool
+		trimmedClip      timeline.Clip
+		hasTrimmedClip   bool
+		overlayTrimClip  *timeline.Clip
+		overlayTrimIndex int
+	)
+	if trimState.active {
+		for _, c := range clips {
+			if c.ID == trimState.clipID {
+				trimmedClip = c
+				hasTrimmedClip = true
+				break
+			}
+		}
+	}
+
+	drawActiveClip := func(i int, clip timeline.Clip, startSec, durSec float64, yOff, alpha float32) {
+		makeWayShift := float32(0)
+		if dragActive && makeWayAlpha > 0.01 && i >= dragSlot.Index {
+			makeWayShift = float32(timelineMakeWayShiftPx) * makeWayAlpha
+		}
+
+		nudge := float32(0)
+		if splitNudge > 0 {
+			switch clip.ID {
+			case splitPulse.leftID:
+				nudge = -splitNudge
+			case splitPulse.rightID:
+				nudge = splitNudge
+			}
+		}
+
+		rawX0 := r.X + float32(startSec*pps-drawVP.ScrollX) + makeWayShift + nudge
+		rawX1 := r.X + float32((startSec+durSec)*pps-drawVP.ScrollX) + makeWayShift + nudge
+		if rawX1 < r.X-4 || rawX0 > r.X+r.W+4 {
+			return
+		}
+		drawX0 := max(rawX0, r.X-2)
+		drawX1 := min(rawX1, r.X+r.W+2)
+		drawW := max(drawX1-drawX0, 3)
+		y := laneTop + yOff
+
+		clipRect := mygoui.Rect{X: drawX0, Y: y, W: drawW, H: clipH}
 		clipBg := pal.TimelineClipA
 		if i%2 == 1 {
 			clipBg = pal.TimelineClipB
 		}
-		p.Fill(clipRect, clipBg, theme.Radius.SM)
+		p.Fill(clipRect, clipBg.Alpha(alpha), theme.Radius.SM)
 
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, r, s, clip, assetMeta[clip.AssetID], rawX0, drawX0, drawX1, laneTop, clipH, drawVP, services)
-			drawClipHeaderOverlay(p, pal, clip, drawX0, laneTop, drawW, clipH)
+			drawClipFilmstrip(p, s, clip, assetMeta[clip.AssetID], rawX0, drawX0, drawX1, y, clipH, drawVP, services, alpha)
+			drawClipHeaderOverlay(p, pal, clip, drawX0, y, drawW, clipH, alpha)
 		})
 
 		if selected[clip.ID] {
-			p.Stroke(clipRect, pal.TimelineClipSelected, theme.Radius.SM, 2)
+			p.Stroke(clipRect, pal.TimelineClipSelected.Alpha(alpha), theme.Radius.SM, 2)
 		} else {
-			p.Stroke(clipRect, pal.TimelineClipBorder, theme.Radius.SM, 1)
+			p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, 1)
+		}
+
+		// Trim handle indicator on active/hovered edge
+		var edgeAlpha float32
+		var activeEdge trimEdge
+		if trimState.active && trimState.clipID == clip.ID {
+			edgeAlpha = 1
+			activeEdge = trimState.edge
+		} else if !ro.active && hoverID == clip.ID && hoverEdge != trimEdgeNone && trimHoverAlpha > 0.01 {
+			edgeAlpha = trimHoverAlpha
+			activeEdge = hoverEdge
+		}
+		if edgeAlpha > 0.01 {
+			barW := float32(3)
+			barH := max(clipH-8, 8)
+			barY := y + (clipH-barH)*0.5
+			var barX float32
+			if activeEdge == trimEdgeLeft {
+				barX = drawX0 + 2
+			} else {
+				barX = drawX0 + drawW - barW - 2
+			}
+			p.Fill(mygoui.Rect{X: barX, Y: barY, W: barW, H: barH}, pal.TimelineTrimHandle.Alpha(edgeAlpha), 1.5)
 		}
 	}
 
-	// Drag-and-drop insertion indicator line
-	if dragActive {
-		ix := clampFloat32(r.X+float32(dragSlot.X), r.X+1, r.X+r.W-1)
-		p.Line(ix, laneTop-4, ix, laneTop+clipH+4, 2, pal.TimelineInsertLine)
-		p.Fill(mygoui.Rect{X: ix - 3, Y: laneTop - 6, W: 6, H: 3}, pal.TimelineInsertLine, 1)
-		p.Fill(mygoui.Rect{X: ix - 3, Y: laneTop + clipH + 3, W: 6, H: 3}, pal.TimelineInsertLine, 1)
+	for i, clip := range clips {
+		if ro.active && clip.ID == ro.clipID {
+			cCopy := clip
+			draggedClip = &cCopy
+			draggedAltColor = i%2 == 1
+			continue
+		}
+
+		startSec := clip.TimelineStart.Seconds()
+		durSec := clip.Duration().Seconds()
+		yOff := float32(0)
+		alpha := float32(1)
+		if hasTrimmedClip {
+			startSec, durSec = trimState.clipVisualSpan(i, clip, trimmedClip)
+			if clip.ID == trimState.clipID && trimState.edge == trimEdgeLeft && startSec < trimState.origStart.Seconds()-1e-4 {
+				cCopy := clip
+				overlayTrimClip = &cCopy
+				overlayTrimIndex = i
+				continue
+			}
+		} else if anim, ok := clipAnimCopy[clip.ID]; ok {
+			startSec, durSec, yOff, alpha, _ = anim.eval(now)
+		}
+
+		drawActiveClip(i, clip, startSec, durSec, yOff, alpha)
+	}
+	if overlayTrimClip != nil {
+		st, du := trimState.activeVisualSpan(*overlayTrimClip)
+		drawActiveClip(overlayTrimIndex, *overlayTrimClip, st, du, 0, 1)
 	}
 
-	// Playhead cursor
+	// 3. Split seam flash
+	if splitAlpha > 0.01 {
+		sx := r.X + float32(drawVP.TimeToX(splitPulse.cutTime))
+		if sx >= r.X-4 && sx <= r.X+r.W+4 {
+			p.Line(sx, laneTop-4, sx, laneTop+clipH+4, 2, pal.TimelinePlayhead.Alpha(splitAlpha))
+		}
+	}
+
+	// 4. Dragged clip floating ON TOP during reorder
+	if draggedClip != nil {
+		clip := *draggedClip
+		durPx := float32(clip.Duration().Seconds() * pps)
+		rawX0 := r.X + float32(ro.cursorX-ro.grabOffsetX)
+		rawX1 := rawX0 + durPx
+		drawX0 := max(rawX0, r.X-2)
+		drawX1 := min(rawX1, r.X+r.W+2)
+		drawW := max(drawX1-drawX0, 1)
+		y := laneTop + float32(timelineReorderLiftY)*reorderLift
+
+		p.Fill(mygoui.Rect{X: drawX0 + 1, Y: y + 4, W: drawW, H: clipH}, pal.Background.Alpha(0.35*reorderLift), theme.Radius.SM)
+
+		clipRect := mygoui.Rect{X: drawX0, Y: y, W: drawW, H: clipH}
+		clipBg := pal.TimelineClipA
+		if draggedAltColor {
+			clipBg = pal.TimelineClipB
+		}
+		p.Fill(clipRect, clipBg, theme.Radius.SM)
+		p.Clip(clipRect, theme.Radius.SM, func() {
+			drawClipFilmstrip(p, s, clip, assetMeta[clip.AssetID], rawX0, drawX0, drawX1, y, clipH, drawVP, services, 1)
+			drawClipHeaderOverlay(p, pal, clip, drawX0, y, drawW, clipH, 1)
+		})
+		p.Stroke(clipRect, pal.TimelineClipSelected, theme.Radius.SM, 2)
+	}
+
+	// 5. Insertion indicator line (MediaBin drag-over OR clip reorder)
+	if insertAlpha > 0.01 {
+		var ix float32
+		showLine := false
+		switch {
+		case dragActive:
+			ix = clampFloat32(r.X+float32(dragSlot.X), r.X+1, r.X+r.W-1)
+			showLine = true
+		case ro.active:
+			destIdx := ro.targetSlot
+			if ro.targetSlot > ro.origIndex {
+				destIdx--
+			}
+			boundarySec := 0.0
+			cnt := 0
+			for i, c := range clips {
+				if i == ro.origIndex {
+					continue
+				}
+				if cnt >= destIdx {
+					break
+				}
+				boundarySec += c.Duration().Seconds()
+				cnt++
+			}
+			ix = clampFloat32(r.X+float32(boundarySec*pps-drawVP.ScrollX), r.X+1, r.X+r.W-1)
+			showLine = true
+		case hasLastInsertX:
+			ix = clampFloat32(lastInsertX, r.X+1, r.X+r.W-1)
+			showLine = true
+		}
+		if showLine {
+			if dragActive || ro.active {
+				s.mu.Lock()
+				s.lastInsertX = ix
+				s.hasLastInsertX = true
+				s.mu.Unlock()
+			}
+			lineCol := pal.TimelineInsertLine.Alpha(insertAlpha)
+			p.Line(ix, laneTop-4, ix, laneTop+clipH+4, 2, lineCol)
+			p.Fill(mygoui.Rect{X: ix - 3, Y: laneTop - 6, W: 6, H: 3}, lineCol, 1)
+			p.Fill(mygoui.Rect{X: ix - 3, Y: laneTop + clipH + 3, W: 6, H: 3}, lineCol, 1)
+		}
+	}
+
+	// 6. Playhead cursor
 	if len(clips) > 0 && total >= 0 {
 		px := r.X + float32(drawVP.TimeToX(playhead))
 		if px >= r.X-8 && px <= r.X+r.W+8 {
@@ -1036,17 +2225,75 @@ func drawTimelineSurface(
 			p.Line(px, botY, px, r.Y+r.H, 1.5, pal.TimelinePlayhead)
 		}
 	}
+
+	// 7. Floating tabular Trim HUD pill
+	if trimHUDAlpha > 0.01 {
+		hud := lastHUD
+		if trimState.active {
+			hud = TrimHUDState{
+				Active:     true,
+				ClipID:     trimState.clipID,
+				IsRight:    trimState.edge == trimEdgeRight,
+				SourceTime: trimState.lastSource,
+				Delta:      trimState.lastDelta,
+				AnchorX:    trimState.hudAnchorX,
+			}
+		}
+		drawTrimHUD(p, r, pal, lang, hud, laneTop, trimHUDAlpha)
+	}
+}
+
+func drawTrimHUD(
+	p *mygoui.Painter,
+	r mygoui.Rect,
+	pal theme.Palette,
+	lang i18n.Language,
+	hud TrimHUDState,
+	laneTop float32,
+	alpha float32,
+) {
+	labelKey := i18n.KeyTimelineTrimIn
+	if hud.IsRight {
+		labelKey = i18n.KeyTimelineTrimOut
+	}
+	text := fmt.Sprintf("%s: %s (%s)",
+		i18n.T(lang, labelKey),
+		timeline.FormatTimecode(hud.SourceTime),
+		timeline.FormatTrimDelta(hud.Delta),
+	)
+	span := mygoui.Span{
+		Text:     text,
+		Font:     theme.Typography.MonoFamily,
+		Features: theme.Typography.TabularNums,
+		Size:     theme.Typography.SizeXS,
+		Weight:   theme.Typography.WeightMedium,
+		Color:    pal.PreviewOverlayText.Alpha(alpha),
+	}
+	tw, th := p.MeasureText(0, span)
+	padX := float32(7)
+	padY := float32(3)
+	pillW := tw + padX*2
+	pillH := th + padY*2
+	slideY := (1 - alpha) * 4
+
+	pillX := clampFloat32(r.X+float32(hud.AnchorX)-pillW*0.5, r.X+4, max(r.X+r.W-pillW-4, r.X+4))
+	pillY := max(laneTop-pillH-6+slideY, r.Y+2)
+
+	pillRect := mygoui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}
+	p.Fill(pillRect, pal.PreviewOverlayBg.Alpha(alpha), theme.Radius.SM)
+	p.Stroke(pillRect, pal.Border.Alpha(alpha), theme.Radius.SM, 1)
+	p.RichText(pillX+padX, pillY+padY, 0, span)
 }
 
 func drawClipFilmstrip(
 	p *mygoui.Painter,
-	canvasRect mygoui.Rect,
 	s *TimelineState,
 	clip timeline.Clip,
 	meta timelineAssetMeta,
 	rawX0, drawX0, drawX1, laneTop, clipH float32,
 	vp timeline.Viewport,
 	services mygoui.Services,
+	alpha float32,
 ) {
 	if s.filmstrips == nil || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
 		return
@@ -1078,11 +2325,16 @@ func drawClipFilmstrip(
 		return
 	}
 
+	var imgOpts mygoui.ImageOptions
+	if alpha < 0.999 {
+		imgOpts.Tint = mygoui.RGBA(255, 255, 255, alpha)
+	}
+
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
 	for tileIdx := firstTile; tileIdx < lastTile; tileIdx++ {
 		tx := rawX0 + float32(tileIdx)*tileW
-		centerLocalX := float64(tx + tileW*0.5 - canvasRect.X)
-		tGlobal := vp.XToTime(centerLocalX)
-		srcTime := clip.SourceIn + (tGlobal - clip.TimelineStart)
+		localOffsetSec := float64(tx+tileW*0.5-rawX0) / pps
+		srcTime := clip.SourceIn + time.Duration(localOffsetSec*float64(time.Second))
 		ratio := srcTime.Seconds() / srcDurSec
 		if ratio < 0 {
 			ratio = 0
@@ -1102,7 +2354,7 @@ func drawClipFilmstrip(
 			W: tileW + 0.5,
 			H: clipH,
 		}
-		p.ImageRegion(bmp, srcR, dstR, mygoui.ImageOptions{})
+		p.ImageRegion(bmp, srcR, dstR, imgOpts)
 	}
 }
 
@@ -1111,13 +2363,14 @@ func drawClipHeaderOverlay(
 	pal theme.Palette,
 	clip timeline.Clip,
 	drawX0, laneTop, drawW, clipH float32,
+	alpha float32,
 ) {
 	if drawW < 36 {
 		return
 	}
 
 	scrimH := min(float32(20), clipH)
-	p.Fill(mygoui.Rect{X: drawX0, Y: laneTop, W: drawW, H: scrimH}, pal.TimelineClipScrim, 0)
+	p.Fill(mygoui.Rect{X: drawX0, Y: laneTop, W: drawW, H: scrimH}, pal.TimelineClipScrim.Alpha(alpha), 0)
 
 	padX := float32(6)
 	textY := laneTop + 3
@@ -1126,7 +2379,7 @@ func drawClipHeaderOverlay(
 		Font:     theme.Typography.MonoFamily,
 		Features: theme.Typography.TabularNums,
 		Size:     theme.Typography.SizeXS,
-		Color:    pal.TextMuted,
+		Color:    pal.TextMuted.Alpha(alpha),
 	}
 	durW, _ := p.MeasureText(0, durSpan)
 	showDur := drawW >= durW+48
@@ -1143,7 +2396,7 @@ func drawClipHeaderOverlay(
 				Text:   fitted,
 				Size:   theme.Typography.SizeXS,
 				Weight: theme.Typography.WeightMedium,
-				Color:  pal.Text,
+				Color:  pal.Text.Alpha(alpha),
 			})
 		}
 	}
@@ -1171,24 +2424,25 @@ func renderTimelineScrollbar(
 		Background(pal.TimelineScrollbarTrack).
 		Cursor(mygoui.CursorPointer)
 
+	barBounds := bar.Bounds()
 	bar.HandleInput(func(ev mygoui.InputEvent) bool {
-		b := bar.Bounds()
-		trackW := float64(b.W)
+		curVP := s.DisplayViewport()
+		curContentW := curVP.ContentWidth(total)
+		trackW := float64(barBounds.W)
 		if trackW <= 0 {
-			trackW = vp.Width
+			trackW = curVP.Width
 		}
-		if trackW <= 0 || contentW <= trackW {
+		if trackW <= 0 || curContentW <= trackW {
 			return false
 		}
 
-		thumbW := max(trackW*(trackW/contentW), timelineScrollbarMinPx)
+		thumbW := max(trackW*(trackW/curContentW), timelineScrollbarMinPx)
 		if thumbW > trackW {
 			thumbW = trackW
 		}
 		maxThumbX := max(trackW-thumbW, 1)
-		maxScroll := max(contentW-trackW, 1)
-		curThumbX := (vp.ScrollX / maxScroll) * maxThumbX
-
+		maxScroll := max(curContentW-trackW, 1)
+		curThumbX := (curVP.ScrollX / maxScroll) * maxThumbX
 		switch ev.Kind {
 		case mygoui.InputPointerDown:
 			if ev.Button != 0 {
@@ -1260,30 +2514,6 @@ func renderTimelineScrollbar(
 			H: max(r.H-4, 2),
 		}, thumbColor, theme.Radius.Pill)
 	})
-}
-
-func (s *TimelineState) selectClipAtX(localX float64, toggle bool) {
-	s.mu.Lock()
-	vp := s.displayVP
-	s.mu.Unlock()
-
-	clips := s.track.Clips()
-	if len(clips) == 0 {
-		return
-	}
-	t := vp.XToTime(localX)
-	if localX+vp.ScrollX < 0 || t > s.track.TotalDuration() {
-		if !toggle {
-			s.track.ClearSelection()
-		}
-		return
-	}
-
-	loc, ok := s.track.MapTimelineToClip(t)
-	if !ok {
-		return
-	}
-	s.track.SelectClip(loc.Clip.ID, toggle)
 }
 
 func snapshotTimelineAssetMeta(pool *media.Pool, clips []timeline.Clip) map[string]timelineAssetMeta {

@@ -208,3 +208,75 @@ func TestPool_DedupSpecMismatchErrorAndRefs(t *testing.T) {
 		t.Fatalf("expected cross-batch natural order [2.mp4, 10.mp4], got %+v", merged)
 	}
 }
+
+func TestPool_RemoveReturningAndRestore(t *testing.T) {
+	srcDir := t.TempDir()
+	p1 := filepath.Join(srcDir, "1.mp4")
+	p2 := filepath.Join(srcDir, "2.mp4")
+	p10 := filepath.Join(srcDir, "10.mp4")
+	for _, p := range []string{p1, p2, p10} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pool := NewPool(PoolOptions{
+		Workers:     2,
+		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
+			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthNative}, nil
+		},
+	})
+	defer pool.Close()
+
+	pool.AddPaths([]string{p10, p1})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	before := pool.Snapshot()
+	if len(before) != 2 || before[0].Name != "1.mp4" || before[1].Name != "10.mp4" {
+		t.Fatalf("unexpected initial snapshot: %+v", before)
+	}
+	removed := pool.RemoveReturning([]string{before[0].ID})
+	if len(removed) != 1 || removed[0].ID != before[0].ID || removed[0].Probe.Width != 1920 {
+		t.Fatalf("unexpected RemoveReturning result: %+v", removed)
+	}
+	if pool.Snapshot()[0].ID != before[1].ID {
+		t.Fatal("expected only 10.mp4 to remain after RemoveReturning")
+	}
+
+	// Restore into a fresh pool to verify ID preservation, natural sort, and non-colliding nextSeq.
+	pool2 := NewPool(PoolOptions{
+		Workers:     1,
+		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
+			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthNative}, nil
+		},
+	})
+	defer pool2.Close()
+
+	removed[0].PreprocessedPath = filepath.Join(srcDir, "cached.mp4")
+	removed[0].PreprocessState = PreprocessRunning // should be sanitized to Idle
+	if n := pool2.Restore(before[1:]); n != 1 {
+		t.Fatalf("expected Restore count 1, got %d", n)
+	}
+	if n := pool2.Restore(removed); n != 1 {
+		t.Fatalf("expected Restore count 1, got %d", n)
+	}
+
+	restored := pool2.Snapshot()
+	if len(restored) != 2 || restored[0].ID != before[0].ID || restored[1].ID != before[1].ID {
+		t.Fatalf("expected restored natural order [1.mp4, 10.mp4] with preserved IDs, got %+v", restored)
+	}
+	if restored[0].PreprocessedPath != filepath.Join(srcDir, "cached.mp4") || restored[0].PreprocessState != PreprocessIdle {
+		t.Fatalf("expected preserved PreprocessedPath and sanitized PreprocessIdle, got %+v", restored[0])
+	}
+
+	added := pool2.AddPaths([]string{p2})
+	if added.Added != 1 || added.AddedIDs[0] == before[0].ID || added.AddedIDs[0] == before[1].ID {
+		t.Fatalf("expected non-colliding ID on subsequent AddPaths, got %+v", added)
+	}
+}

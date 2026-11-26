@@ -118,10 +118,12 @@ func (p *mfPreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return p.vp }
 
 // PreviewConfig configures a PreviewState controller.
 type PreviewConfig struct {
-	Pool         *media.Pool
-	Timeline     *TimelineState
-	OpenVideo    PreviewPlayerOpener
-	OnInvalidate func()
+	Pool                *media.Pool
+	Timeline            *TimelineState
+	OpenVideo           PreviewPlayerOpener
+	OnInvalidate        func()
+	OnTrackPlaybackTick func(playhead time.Duration, now time.Time)
+	OnResumeAutoFollow  func()
 }
 
 type playerSlot struct {
@@ -137,15 +139,16 @@ type playerSlot struct {
 // PreviewState coordinates low-latency dual-mode video preview, seamless cross-clip
 // playback with standby pre-warming, scrub throttling, and stepping/jump controls.
 type PreviewState struct {
-	pool         *media.Pool
-	timeline     *TimelineState
-	opener       PreviewPlayerOpener
-	onInvalidate func()
-
-	mu       sync.Mutex
-	mode     PreviewMode
-	assetID  string
-	assetPos time.Duration
+	pool                *media.Pool
+	timeline            *TimelineState
+	opener              PreviewPlayerOpener
+	onInvalidate        func()
+	onTrackPlaybackTick func(playhead time.Duration, now time.Time)
+	onResumeAutoFollow  func()
+	mu                  sync.Mutex
+	mode                PreviewMode
+	assetID             string
+	assetPos            time.Duration
 
 	playing bool
 	volume  float64
@@ -165,6 +168,12 @@ type PreviewState struct {
 	assetScrubDeferred bool
 	assetScrubTarget   time.Duration
 
+	trimPreviewActive bool
+	trimAssetID       string
+	trimSourceTime    time.Duration
+	lastTrimSeekAt    time.Time
+	trimDeferred      bool
+
 	closed bool
 }
 
@@ -175,13 +184,15 @@ func NewPreviewState(cfg PreviewConfig) *PreviewState {
 		opener = OpenMediaFoundationPlayer
 	}
 	return &PreviewState{
-		pool:         cfg.Pool,
-		timeline:     cfg.Timeline,
-		opener:       opener,
-		onInvalidate: cfg.OnInvalidate,
-		mode:         PreviewModeTrack,
-		volume:       1.0,
-		rate:         1.0,
+		pool:                cfg.Pool,
+		timeline:            cfg.Timeline,
+		opener:              opener,
+		onInvalidate:        cfg.OnInvalidate,
+		onTrackPlaybackTick: cfg.OnTrackPlaybackTick,
+		onResumeAutoFollow:  cfg.OnResumeAutoFollow,
+		mode:                PreviewModeTrack,
+		volume:              1.0,
+		rate:                1.0,
 	}
 }
 
@@ -318,7 +329,8 @@ func (s *PreviewState) CurrentTime() (pos, total time.Duration) {
 	return s.timeline.Playhead(), s.timeline.TotalDuration()
 }
 
-// EnterAssetMode switches the center preview to standalone preview of assetID at 0s.
+// EnterAssetMode switches the center preview to standalone preview of assetID,
+// syncing the initial frame to the timeline playhead or preferred clip when present.
 func (s *PreviewState) EnterAssetMode(assetID string) {
 	if assetID == "" {
 		return
@@ -332,15 +344,43 @@ func (s *PreviewState) EnterAssetMode(assetID string) {
 	s.closeStandbyLocked()
 	s.mode = PreviewModeAsset
 	s.assetID = assetID
-	s.assetPos = 0
 	s.playErr = ""
 	s.scrubbing = false
 	s.scrubDeferred = false
 	s.assetScrubbing = false
 	s.assetScrubDeferred = false
-	s.syncAssetToTimeLocked(0)
+	s.trimPreviewActive = false
+	s.trimDeferred = false
+	s.trimAssetID = ""
+	startPos := s.resolveAssetInitialPosLocked(assetID)
+	s.assetPos = startPos
+	s.syncAssetToTimeLocked(startPos)
 	s.mu.Unlock()
 	s.invalidate()
+}
+
+func (s *PreviewState) resolveAssetInitialPosLocked(assetID string) time.Duration {
+	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		return 0
+	}
+	dur := s.assetDurationLocked(assetID)
+	clampPos := func(t time.Duration) time.Duration {
+		if t < 0 {
+			return 0
+		}
+		if dur > 0 && t > dur {
+			return dur
+		}
+		return t
+	}
+	playhead := s.timeline.Playhead()
+	if loc, ok := s.timeline.MapTimelineToClip(playhead); ok && loc.Clip.AssetID == assetID {
+		return clampPos(loc.SourceTime)
+	}
+	if clip, ok := s.timeline.PreferredClipForAsset(assetID); ok {
+		return clampPos(clip.SourceIn)
+	}
+	return 0
 }
 
 // EnterTrackMode switches the center preview back to the stitched timeline at the current playhead.
@@ -359,6 +399,9 @@ func (s *PreviewState) EnterTrackMode() {
 	s.playErr = ""
 	s.assetScrubbing = false
 	s.assetScrubDeferred = false
+	s.trimPreviewActive = false
+	s.trimDeferred = false
+	s.trimAssetID = ""
 	if s.timeline != nil {
 		s.syncTrackToTimeLocked(s.timeline.Playhead())
 	}
@@ -450,7 +493,11 @@ func (s *PreviewState) Play() {
 	if !s.active.hasPendingSeek {
 		s.active.player.Play()
 	}
+	onResume := s.onResumeAutoFollow
 	s.mu.Unlock()
+	if onResume != nil {
+		onResume()
+	}
 	s.invalidate()
 }
 
@@ -512,7 +559,15 @@ func (s *PreviewState) StepFrame(dir int) {
 	step := timeline.FrameDuration(fps)
 	next := s.timeline.StepPlayhead(sign * step)
 	s.syncTrackToTimeLocked(next)
+	onResume := s.onResumeAutoFollow
+	onTick := s.onTrackPlaybackTick
 	s.mu.Unlock()
+	if onResume != nil {
+		onResume()
+	}
+	if onTick != nil {
+		onTick(next, time.Now())
+	}
 	s.invalidate()
 }
 
@@ -565,7 +620,15 @@ func (s *PreviewState) Jump(delta time.Duration) {
 	if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
 		s.active.player.Play()
 	}
+	onResume := s.onResumeAutoFollow
+	onTick := s.onTrackPlaybackTick
 	s.mu.Unlock()
+	if onResume != nil {
+		onResume()
+	}
+	if onTick != nil {
+		onTick(next, time.Now())
+	}
 	s.invalidate()
 }
 
@@ -647,6 +710,9 @@ func (s *PreviewState) BeginTrackScrub(t time.Duration, now time.Time) {
 	s.playErr = ""
 	s.scrubbing = true
 	s.scrubDeferred = false
+	s.trimPreviewActive = false
+	s.trimDeferred = false
+	s.trimAssetID = ""
 	s.lastScrubSeekAt = now
 	s.scrubTarget = t
 	s.syncTrackToTimeLocked(t)
@@ -699,6 +765,85 @@ func (s *PreviewState) EndTrackScrub(t time.Duration, now time.Time) {
 	s.invalidate()
 }
 
+// BeginTrimPreview starts a live cut-point preview in Track Mode for assetID at sourceTime.
+func (s *PreviewState) BeginTrimPreview(assetID string, sourceTime time.Duration, now time.Time) {
+	if assetID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.closeStandbyLocked()
+	s.mode = PreviewModeTrack
+	s.playErr = ""
+	s.scrubbing = false
+	s.scrubDeferred = false
+	s.trimPreviewActive = true
+	s.trimAssetID = assetID
+	s.trimSourceTime = max(sourceTime, 0)
+	s.trimDeferred = false
+	s.lastTrimSeekAt = now
+	s.syncTrimPreviewLocked(assetID, s.trimSourceTime)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// UpdateTrimPreview updates the live cut-point preview with 40ms seek throttling.
+func (s *PreviewState) UpdateTrimPreview(assetID string, sourceTime time.Duration, now time.Time) {
+	if assetID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if !s.trimPreviewActive {
+		s.mu.Unlock()
+		s.BeginTrimPreview(assetID, sourceTime, now)
+		return
+	}
+	s.trimAssetID = assetID
+	s.trimSourceTime = max(sourceTime, 0)
+	if s.lastTrimSeekAt.IsZero() || now.Sub(s.lastTrimSeekAt) >= previewScrubThrottle {
+		s.lastTrimSeekAt = now
+		s.trimDeferred = false
+		s.syncTrimPreviewLocked(assetID, s.trimSourceTime)
+	} else {
+		s.trimDeferred = true
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// EndTrimPreview ends a live trim cut-point preview and restores the track playhead frame.
+func (s *PreviewState) EndTrimPreview(now time.Time) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.trimPreviewActive = false
+	s.trimDeferred = false
+	s.trimAssetID = ""
+	s.lastTrimSeekAt = now
+	if s.mode == PreviewModeTrack && s.timeline != nil {
+		s.syncTrackToTimeLocked(s.timeline.Playhead())
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// TrimPreviewActive reports whether a live trim cut-point preview is currently active.
+func (s *PreviewState) TrimPreviewActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trimPreviewActive
+}
+
 // ScrubAsset scrubs standalone Asset Mode playback with 40ms throttling and exact release seek.
 func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
 	s.mu.Lock()
@@ -747,6 +892,11 @@ func (s *PreviewState) OnTimelineChanged() {
 		s.mu.Unlock()
 		return
 	}
+	if s.trimPreviewActive {
+		s.closeStandbyLocked()
+		s.mu.Unlock()
+		return
+	}
 	s.closeStandbyLocked()
 	if s.timeline == nil || s.timeline.ClipCount() == 0 {
 		s.pauseLocked()
@@ -774,7 +924,7 @@ func (s *PreviewState) OnTimelineChanged() {
 		s.invalidate()
 		return
 	}
-	if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath {
+	if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath || !wasPlaying || absDuration(s.active.player.Position()-loc.SourceTime) > previewSameFileContiguousEps {
 		s.syncTrackToTimeLocked(playhead)
 		if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
 			s.active.player.Play()
@@ -855,9 +1005,8 @@ func (s *PreviewState) OnSourceReplaced(assetID, effectivePath string) {
 // upcoming clips, and performs seamless cross-clip boundary transitions.
 func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.closed {
+		s.mu.Unlock()
 		return false, 0
 	}
 
@@ -868,6 +1017,19 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 			s.lastScrubSeekAt = now
 			s.syncTrackToTimeLocked(s.scrubTarget)
 		} else {
+			s.mu.Unlock()
+			return true, previewScrubThrottle - elapsed
+		}
+	}
+
+	if s.trimPreviewActive && s.trimDeferred {
+		elapsed := now.Sub(s.lastTrimSeekAt)
+		if elapsed >= previewScrubThrottle {
+			s.trimDeferred = false
+			s.lastTrimSeekAt = now
+			s.syncTrimPreviewLocked(s.trimAssetID, s.trimSourceTime)
+		} else {
+			s.mu.Unlock()
 			return true, previewScrubThrottle - elapsed
 		}
 	}
@@ -879,6 +1041,7 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 			s.lastAssetScrubAt = now
 			s.syncAssetToTimeLocked(s.assetScrubTarget)
 		} else {
+			s.mu.Unlock()
 			return true, previewScrubThrottle - elapsed
 		}
 	}
@@ -890,18 +1053,41 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 			}
 			if s.active.hasPendingSeek {
 				if s.flushPendingSeekLocked(s.active) {
+					s.mu.Unlock()
 					return false, 0
 				}
+				s.mu.Unlock()
 				return true, previewTickInterval
 			}
 		}
+		s.mu.Unlock()
 		return false, 0
 	}
 
 	if s.mode == PreviewModeAsset {
-		return s.tickAssetLocked()
+		needNext, nextIn := s.tickAssetLocked()
+		s.mu.Unlock()
+		return needNext, nextIn
 	}
-	return s.tickTrackLocked()
+
+	var prevPlayhead time.Duration
+	if s.timeline != nil {
+		prevPlayhead = s.timeline.Playhead()
+	}
+	needNext, nextIn := s.tickTrackLocked()
+	var onTick func(time.Duration, time.Time)
+	var newPlayhead time.Duration
+	if s.timeline != nil {
+		newPlayhead = s.timeline.Playhead()
+		if needNext || newPlayhead != prevPlayhead {
+			onTick = s.onTrackPlaybackTick
+		}
+	}
+	s.mu.Unlock()
+	if onTick != nil {
+		onTick(newPlayhead, now)
+	}
+	return needNext, nextIn
 }
 
 // Close pauses and releases all active and standby video players.
@@ -1204,7 +1390,9 @@ func (s *PreviewState) syncAssetToTimeLocked(t time.Duration) {
 		s.closeActiveLocked()
 		return
 	}
-	if s.active != nil && s.active.path == effPath && s.active.assetID == s.assetID {
+	if s.active != nil && s.active.path == effPath {
+		s.active.assetID = s.assetID
+		s.active.clipID = ""
 		s.seekSlotLocked(s.active, t)
 		return
 	}
@@ -1215,6 +1403,27 @@ func (s *PreviewState) syncAssetToTimeLocked(t time.Duration) {
 	}
 	s.active = slot
 	s.seekSlotLocked(s.active, t)
+}
+
+func (s *PreviewState) syncTrimPreviewLocked(assetID string, sourceTime time.Duration) {
+	effPath, ok := s.effectiveAssetPath(assetID)
+	if !ok {
+		s.closeActiveLocked()
+		return
+	}
+	if s.active != nil && s.active.path == effPath {
+		s.active.assetID = assetID
+		s.active.clipID = ""
+		s.seekSlotLocked(s.active, sourceTime)
+		return
+	}
+	s.closeActiveLocked()
+	slot, opened := s.openSlotLocked(effPath, "", assetID)
+	if !opened {
+		return
+	}
+	s.active = slot
+	s.seekSlotLocked(s.active, sourceTime)
 }
 
 func (s *PreviewState) openSlotLocked(path, clipID, assetID string) (*playerSlot, bool) {

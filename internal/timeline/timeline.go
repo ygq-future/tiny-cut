@@ -5,9 +5,21 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
+
+// MinClipDuration is the minimum allowed duration of a timeline clip when trimming or splitting.
+const MinClipDuration = 100 * time.Millisecond
+
+// Snapshot captures a point-in-time copy of timeline clips, selection, and playhead.
+type Snapshot struct {
+	Clips    []Clip
+	Selected []string
+	Playhead time.Duration
+}
 
 // ClipInput describes a source asset slice to append or insert into the magnetic timeline.
 type ClipInput struct {
@@ -441,4 +453,451 @@ func clampDuration(v, lo, hi time.Duration) time.Duration {
 		return hi
 	}
 	return v
+}
+
+func minClipDurFor(sourceDur time.Duration) time.Duration {
+	if sourceDur <= 0 {
+		return 0
+	}
+	d := min(MinClipDuration, sourceDur)
+	if d < time.Millisecond {
+		return time.Millisecond
+	}
+	return d
+}
+
+// Snapshot returns a thread-safe deep copy of clips, selected clip IDs in timeline order, and playhead.
+func (tl *Timeline) Snapshot() Snapshot {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	clips := make([]Clip, len(tl.clips))
+	copy(clips, tl.clips)
+	selected := make([]string, 0, len(tl.selected))
+	for _, c := range tl.clips {
+		if tl.selected[c.ID] {
+			selected = append(selected, c.ID)
+		}
+	}
+	return Snapshot{
+		Clips:    clips,
+		Selected: selected,
+		Playhead: tl.playhead,
+	}
+}
+
+// Restore replaces the timeline state from snap, recomputes timings, and ensures future clip IDs never collide.
+func (tl *Timeline) Restore(snap Snapshot) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	clips := make([]Clip, len(snap.Clips))
+	copy(clips, snap.Clips)
+	present := make(map[string]struct{}, len(clips))
+	for _, c := range clips {
+		present[c.ID] = struct{}{}
+		if after, ok := strings.CutPrefix(c.ID, "clip-"); ok {
+			if n, err := strconv.ParseUint(after, 10, 64); err == nil && n > tl.nextSeq {
+				tl.nextSeq = n
+			}
+		}
+	}
+
+	tl.clips = clips
+	clear(tl.selected)
+	for _, id := range snap.Selected {
+		if _, ok := present[id]; ok {
+			tl.selected[id] = true
+		}
+	}
+	tl.recomputeLocked()
+	tl.playhead = clampDuration(snap.Playhead, 0, tl.total)
+}
+
+// TrimLeft updates a clip's SourceIn, clamping to [0, SourceOut-minDur] and reflowing the track.
+func (tl *Timeline) TrimLeft(clipID string, newSourceIn time.Duration) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	for i := range tl.clips {
+		if tl.clips[i].ID != clipID {
+			continue
+		}
+		c := tl.clips[i]
+		minDur := minClipDurFor(c.SourceDuration)
+		maxIn := max(c.SourceOut-minDur, 0)
+		clamped := clampDuration(newSourceIn, 0, maxIn)
+		if clamped == c.SourceIn {
+			return c, false
+		}
+		tl.clips[i].SourceIn = clamped
+		tl.recomputeLocked()
+		return tl.clips[i], true
+	}
+	return Clip{}, false
+}
+
+// TrimRight updates a clip's SourceOut, clamping to [SourceIn+minDur, SourceDuration] and reflowing the track.
+func (tl *Timeline) TrimRight(clipID string, newSourceOut time.Duration) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	for i := range tl.clips {
+		if tl.clips[i].ID != clipID {
+			continue
+		}
+		c := tl.clips[i]
+		minDur := minClipDurFor(c.SourceDuration)
+		minOut := min(c.SourceIn+minDur, c.SourceDuration)
+		clamped := clampDuration(newSourceOut, minOut, c.SourceDuration)
+		if clamped == c.SourceOut {
+			return c, false
+		}
+		tl.clips[i].SourceOut = clamped
+		tl.recomputeLocked()
+		return tl.clips[i], true
+	}
+	return Clip{}, false
+}
+
+// CanSplitAt reports whether a clip can be split at timeline timestamp t.
+func (tl *Timeline) CanSplitAt(t time.Duration) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	_, _, ok := tl.findSplitTargetLocked(t)
+	return ok
+}
+
+func (tl *Timeline) findSplitTargetLocked(t time.Duration) (int, time.Duration, bool) {
+	for i, c := range tl.clips {
+		if c.TimelineStart < t && t < c.TimelineEnd {
+			localOffset := t - c.TimelineStart
+			minDur := minClipDurFor(c.SourceDuration)
+			if localOffset >= minDur && (c.Duration()-localOffset) >= minDur {
+				return i, localOffset, true
+			}
+			return -1, 0, false
+		}
+	}
+	return -1, 0, false
+}
+
+// SplitAt splits the clip spanning timeline timestamp t into two adjacent clips and selects the right clip.
+func (tl *Timeline) SplitAt(t time.Duration) (left, right Clip, ok bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	idx, localOffset, found := tl.findSplitTargetLocked(t)
+	if !found {
+		return Clip{}, Clip{}, false
+	}
+	orig := tl.clips[idx]
+	splitSource := orig.SourceIn + localOffset
+
+	leftClip := orig
+	leftClip.SourceOut = splitSource
+
+	tl.nextSeq++
+	rightClip := Clip{
+		ID:             fmt.Sprintf("clip-%d", tl.nextSeq),
+		AssetID:        orig.AssetID,
+		Name:           orig.Name,
+		SourceDuration: orig.SourceDuration,
+		SourceIn:       splitSource,
+		SourceOut:      orig.SourceOut,
+	}
+
+	tl.clips[idx] = leftClip
+	tl.clips = slices.Insert(tl.clips, idx+1, rightClip)
+	tl.recomputeLocked()
+
+	clear(tl.selected)
+	tl.selected[rightClip.ID] = true
+	tl.playhead = clampDuration(t, 0, tl.total)
+
+	return tl.clips[idx], tl.clips[idx+1], true
+}
+
+// SplitAtPlayhead splits the clip under the current playhead.
+func (tl *Timeline) SplitAtPlayhead() (left, right Clip, ok bool) {
+	tl.mu.Lock()
+	t := tl.playhead
+	tl.mu.Unlock()
+	return tl.SplitAt(t)
+}
+
+// CanRippleTrimLeftAt reports whether ripple-trimming left at t would shorten a clip.
+func (tl *Timeline) CanRippleTrimLeftAt(t time.Duration) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	_, _, ok := tl.findRippleLeftLocked(t)
+	return ok
+}
+
+func (tl *Timeline) findRippleLeftLocked(t time.Duration) (int, time.Duration, bool) {
+	for i, c := range tl.clips {
+		if c.TimelineStart < t && t < c.TimelineEnd {
+			minDur := minClipDurFor(c.SourceDuration)
+			cutSource := min(c.SourceIn+(t-c.TimelineStart), c.SourceOut-minDur)
+			if cutSource <= c.SourceIn {
+				return -1, 0, false
+			}
+			return i, cutSource, true
+		}
+	}
+	return -1, 0, false
+}
+
+// RippleTrimLeft trims the start of the clip at t up to t (respecting MinClipDuration),
+// reflows the track, and keeps the cut frame under the playhead.
+func (tl *Timeline) RippleTrimLeft(t time.Duration) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	idx, cutSource, ok := tl.findRippleLeftLocked(t)
+	if !ok {
+		return Clip{}, false
+	}
+	tl.clips[idx].SourceIn = cutSource
+	tl.recomputeLocked()
+	tl.playhead = tl.clips[idx].TimelineStart
+	clear(tl.selected)
+	tl.selected[tl.clips[idx].ID] = true
+	return tl.clips[idx], true
+}
+
+// RippleTrimLeftAtPlayhead performs RippleTrimLeft at the current playhead.
+func (tl *Timeline) RippleTrimLeftAtPlayhead() (Clip, bool) {
+	tl.mu.Lock()
+	t := tl.playhead
+	tl.mu.Unlock()
+	return tl.RippleTrimLeft(t)
+}
+
+// CanRippleTrimRightAt reports whether ripple-trimming right at t would shorten a clip.
+func (tl *Timeline) CanRippleTrimRightAt(t time.Duration) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	_, _, ok := tl.findRippleRightLocked(t)
+	return ok
+}
+
+func (tl *Timeline) findRippleRightLocked(t time.Duration) (int, time.Duration, bool) {
+	for i, c := range tl.clips {
+		if c.TimelineStart < t && t < c.TimelineEnd {
+			minDur := minClipDurFor(c.SourceDuration)
+			cutSource := max(c.SourceIn+(t-c.TimelineStart), c.SourceIn+minDur)
+			if cutSource >= c.SourceOut {
+				return -1, 0, false
+			}
+			return i, cutSource, true
+		}
+	}
+	return -1, 0, false
+}
+
+// RippleTrimRight trims the end of the clip at t down to t (respecting MinClipDuration),
+// reflows the track, and keeps the playhead at the new clip end.
+func (tl *Timeline) RippleTrimRight(t time.Duration) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	idx, cutSource, ok := tl.findRippleRightLocked(t)
+	if !ok {
+		return Clip{}, false
+	}
+	tl.clips[idx].SourceOut = cutSource
+	tl.recomputeLocked()
+	tl.playhead = clampDuration(tl.clips[idx].TimelineEnd, 0, tl.total)
+	clear(tl.selected)
+	tl.selected[tl.clips[idx].ID] = true
+	return tl.clips[idx], true
+}
+
+// RippleTrimRightAtPlayhead performs RippleTrimRight at the current playhead.
+func (tl *Timeline) RippleTrimRightAtPlayhead() (Clip, bool) {
+	tl.mu.Lock()
+	t := tl.playhead
+	tl.mu.Unlock()
+	return tl.RippleTrimRight(t)
+}
+
+// RemoveClips removes clips matching clipIDs, cleans up selection, and reflows the track gaplessly.
+func (tl *Timeline) RemoveClips(clipIDs []string) int {
+	if len(clipIDs) == 0 {
+		return 0
+	}
+	drop := make(map[string]struct{}, len(clipIDs))
+	for _, id := range clipIDs {
+		if id != "" {
+			drop[id] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return 0
+	}
+
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return tl.removeClipsLocked(drop)
+}
+
+// DeleteSelected removes all currently selected clips and reflows the track gaplessly.
+func (tl *Timeline) DeleteSelected() int {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.selected) == 0 {
+		return 0
+	}
+	drop := make(map[string]struct{}, len(tl.selected))
+	for id := range tl.selected {
+		drop[id] = struct{}{}
+	}
+	return tl.removeClipsLocked(drop)
+}
+
+func (tl *Timeline) removeClipsLocked(drop map[string]struct{}) int {
+	kept := make([]Clip, 0, len(tl.clips))
+	removed := 0
+	for _, c := range tl.clips {
+		if _, ok := drop[c.ID]; ok {
+			delete(tl.selected, c.ID)
+			removed++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if removed == 0 {
+		return 0
+	}
+	tl.clips = kept
+	tl.recomputeLocked()
+	return removed
+}
+
+// MoveClip moves clipID to final index destIndex (clamped to [0, len(clips)-1]).
+func (tl *Timeline) MoveClip(clipID string, destIndex int) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) <= 1 {
+		return false
+	}
+	fromIdx := -1
+	for i, c := range tl.clips {
+		if c.ID == clipID {
+			fromIdx = i
+			break
+		}
+	}
+	if fromIdx < 0 {
+		return false
+	}
+	if destIndex < 0 {
+		destIndex = 0
+	}
+	if destIndex >= len(tl.clips) {
+		destIndex = len(tl.clips) - 1
+	}
+	if destIndex == fromIdx {
+		return false
+	}
+	return tl.moveClipLocked(fromIdx, destIndex)
+}
+
+// MoveClipToSlot moves clipID to a magnetic gap slotIndex in [0, len(clips)].
+func (tl *Timeline) MoveClipToSlot(clipID string, slotIndex int) bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) <= 1 {
+		return false
+	}
+	fromIdx := -1
+	for i, c := range tl.clips {
+		if c.ID == clipID {
+			fromIdx = i
+			break
+		}
+	}
+	if fromIdx < 0 {
+		return false
+	}
+	if slotIndex < 0 {
+		slotIndex = 0
+	}
+	if slotIndex > len(tl.clips) {
+		slotIndex = len(tl.clips)
+	}
+	if slotIndex == fromIdx || slotIndex == fromIdx+1 {
+		return false
+	}
+	dest := slotIndex
+	if slotIndex > fromIdx {
+		dest = slotIndex - 1
+	}
+	return tl.moveClipLocked(fromIdx, dest)
+}
+
+func (tl *Timeline) moveClipLocked(fromIdx, destIdx int) bool {
+	if destIdx == fromIdx {
+		return false
+	}
+	c := tl.clips[fromIdx]
+	without := slices.Delete(tl.clips, fromIdx, fromIdx+1)
+	tl.clips = slices.Insert(without, destIdx, c)
+	tl.recomputeLocked()
+	return true
+}
+
+// FirstClipForAsset returns the first clip in timeline order whose AssetID matches assetID.
+func (tl *Timeline) FirstClipForAsset(assetID string) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for _, c := range tl.clips {
+		if c.AssetID == assetID {
+			return c, true
+		}
+	}
+	return Clip{}, false
+}
+
+// PreferredClipForAsset returns the first selected clip matching assetID if any,
+// otherwise the first clip matching assetID.
+func (tl *Timeline) PreferredClipForAsset(assetID string) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	var first Clip
+	foundFirst := false
+	for _, c := range tl.clips {
+		if c.AssetID != assetID {
+			continue
+		}
+		if tl.selected[c.ID] {
+			return c, true
+		}
+		if !foundFirst {
+			first = c
+			foundFirst = true
+		}
+	}
+	return first, foundFirst
+}
+
+// FormatTrimDelta formats a signed trim delta in seconds with 2 decimal places (e.g. "+2.10s", "-1.50s", "+0.00s").
+func FormatTrimDelta(delta time.Duration) string {
+	sign := "+"
+	abs := delta
+	if delta < 0 {
+		sign = "-"
+		abs = -delta
+	}
+	centis := int64((abs + 5*time.Millisecond) / (10 * time.Millisecond))
+	if centis == 0 {
+		sign = "+"
+	}
+	secs := centis / 100
+	frac := centis % 100
+	return fmt.Sprintf("%s%d.%02ds", sign, secs, frac)
 }

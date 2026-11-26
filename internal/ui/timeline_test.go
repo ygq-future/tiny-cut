@@ -486,3 +486,634 @@ func TestTimelineUI_AsyncFilmstripNonBlockingAndLongVideo60fps(t *testing.T) {
 		t.Fatalf("expected smooth 75m timeline zoom/scroll loop, took %v", elapsed)
 	}
 }
+
+func TestTimelineUI_EdgeTrimDragLivePreviewAndFloatingHUD(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append a.mp4 and b.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button in timeline toolbar")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+	dx2s := float32(2.0 * vp.PixelsPerSecond)
+
+	// 1. Drag LEFT edge of clip A inward by +2s (80px at 40pps).
+	leftEdgeX := canvasLeftX + float32(vp.TimeToX(0)) + 5
+	tester.Press(leftEdgeX, laneMidY)
+	tester.Advance(50 * time.Millisecond)
+	tester.Move(leftEdgeX+dx2s, laneMidY)
+	tester.Frame()
+
+	hud := shell.Timeline().TrimHUD()
+	if !hud.Active || hud.IsRight || hud.SourceTime != 2*time.Second || hud.Delta != 2*time.Second {
+		t.Fatalf("unexpected left-trim HUD state: %+v", hud)
+	}
+	if !shell.Preview().TrimPreviewActive() {
+		t.Fatal("expected PreviewState.TrimPreviewActive() == true during left edge trim")
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 || aPlayers[len(aPlayers)-1].lastSeek() != 2*time.Second {
+		t.Fatalf("expected live trim preview seek to 2s on a.mp4, players=%d", len(aPlayers))
+	}
+
+	tester.Release(leftEdgeX+dx2s, laneMidY)
+	tester.Frame()
+
+	if shell.Timeline().TrimHUD().Active {
+		t.Fatal("expected TrimHUD().Active == false after release")
+	}
+	if shell.Preview().TrimPreviewActive() {
+		t.Fatal("expected PreviewState.TrimPreviewActive() == false after release")
+	}
+	clips := shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "b.mp4")
+	if clips[0].SourceIn != 2*time.Second || clips[0].SourceOut != 10*time.Second || clips[0].Duration() != 8*time.Second {
+		t.Fatalf("unexpected clip A after left trim: %+v", clips[0])
+	}
+	if clips[1].TimelineStart != 8*time.Second || clips[1].TimelineEnd != 18*time.Second {
+		t.Fatalf("expected clip B magnetically shifted to [8s, 18s], got [%v, %v]", clips[1].TimelineStart, clips[1].TimelineEnd)
+	}
+	if !shell.CanUndo() {
+		t.Fatal("expected CanUndo() == true after trim")
+	}
+
+	// 2. Drag LEFT edge of clip A back outward to restore SourceIn == 0s (non-destructive trim).
+	tester.Press(leftEdgeX, laneMidY)
+	tester.Advance(50 * time.Millisecond)
+	tester.Move(leftEdgeX-dx2s, laneMidY)
+	tester.Frame()
+	tester.Release(leftEdgeX-dx2s, laneMidY)
+	tester.Frame()
+
+	clips = shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "b.mp4")
+	if clips[0].SourceIn != 0 || clips[0].Duration() != 10*time.Second {
+		t.Fatalf("expected SourceIn=0s restored cleanly, got SourceIn=%v dur=%v", clips[0].SourceIn, clips[0].Duration())
+	}
+
+	// 3. Drag RIGHT edge of clip A inward by -3s.
+	vp = shell.Timeline().DisplayViewport()
+	rightEdgeX := canvasLeftX + float32(vp.TimeToX(10*time.Second)) - 2
+	dxMinus3s := float32(3.0 * vp.PixelsPerSecond)
+	tester.Press(rightEdgeX, laneMidY)
+	tester.Advance(50 * time.Millisecond)
+	tester.Move(rightEdgeX-dxMinus3s, laneMidY)
+	tester.Frame()
+
+	hud = shell.Timeline().TrimHUD()
+	if !hud.Active || !hud.IsRight || hud.Delta != -3*time.Second || hud.SourceTime != 7*time.Second {
+		t.Fatalf("unexpected right-trim HUD state: %+v", hud)
+	}
+	if !shell.Preview().TrimPreviewActive() {
+		t.Fatal("expected PreviewState.TrimPreviewActive() == true during right edge trim")
+	}
+	aPlayers = factory.openedByBase("a.mp4")
+	if got := aPlayers[len(aPlayers)-1].lastSeek(); got != 7*time.Second {
+		t.Fatalf("expected live right-trim preview seek to 7s, got %v", got)
+	}
+
+	tester.Release(rightEdgeX-dxMinus3s, laneMidY)
+	tester.Frame()
+
+	clips = shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "b.mp4")
+	if clips[0].SourceOut != 7*time.Second || clips[0].Duration() != 7*time.Second {
+		t.Fatalf("unexpected clip A after right trim: %+v", clips[0])
+	}
+	if clips[1].TimelineStart != 7*time.Second || clips[1].TimelineEnd != 17*time.Second {
+		t.Fatalf("expected clip B magnetically shifted to [7s, 17s], got [%v, %v]", clips[1].TimelineStart, clips[1].TimelineEnd)
+	}
+}
+
+func TestTimelineUI_SplitRippleTrimDeleteAndDragReorder(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append clips")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// 1. Split at 4s with S shortcut.
+	shell.Timeline().SetPlayhead(4 * time.Second)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyS)
+
+	clips := shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "a.mp4", "b.mp4")
+	if clips[0].TimelineEnd != 4*time.Second || clips[1].TimelineStart != 4*time.Second || clips[1].TimelineEnd != 10*time.Second {
+		t.Fatalf("unexpected split ranges: %+v", clips)
+	}
+	if !shell.Timeline().HasActiveAnimations() {
+		t.Fatal("expected split animation to be active")
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+	if shell.Timeline().HasActiveAnimations() {
+		t.Fatal("expected split animations to finish after Smooth duration")
+	}
+
+	// 2. Move playhead to 6s (inside 2nd clip 4..10s) and press Q (ripple trim left).
+	shell.Timeline().SetPlayhead(6 * time.Second)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyQ)
+
+	clips = shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "a.mp4", "b.mp4")
+	if clips[1].SourceIn != 6*time.Second || clips[1].Duration() != 4*time.Second {
+		t.Fatalf("expected 2nd clip SourceIn=6s dur=4s after Q, got %+v", clips[1])
+	}
+	if shell.Timeline().Playhead() != 4*time.Second {
+		t.Fatalf("expected playhead to snap to 4s after Q, got %v", shell.Timeline().Playhead())
+	}
+	if clips[2].TimelineStart != 8*time.Second || clips[2].TimelineEnd != 18*time.Second {
+		t.Fatalf("expected 3rd clip shifted to [8s, 18s], got [%v, %v]", clips[2].TimelineStart, clips[2].TimelineEnd)
+	}
+	if !shell.Timeline().HasActiveAnimations() {
+		t.Fatal("expected reflow animation active after Q")
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// 3. Move playhead to 12s (inside 3rd clip 8..18s) and press W (ripple trim right).
+	shell.Timeline().SetPlayhead(12 * time.Second)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyW)
+
+	clips = shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "a.mp4", "b.mp4")
+	if clips[2].Duration() != 4*time.Second || clips[2].TimelineStart != 8*time.Second || clips[2].TimelineEnd != 12*time.Second {
+		t.Fatalf("expected 3rd clip [8s, 12s] dur=4s after W, got %+v", clips[2])
+	}
+	if shell.Timeline().TotalDuration() != 12*time.Second {
+		t.Fatalf("expected total 12s after W, got %v", shell.Timeline().TotalDuration())
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// 4. Select 2nd clip and press Delete.
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+	clip1MidX := canvasLeftX + float32(vp.TimeToX(6*time.Second))
+	tester.ClickAt(clip1MidX, laneMidY)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyDelete)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	clips = shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4", "b.mp4")
+	if clips[0].TimelineEnd != 4*time.Second || clips[1].TimelineStart != 4*time.Second || clips[1].TimelineEnd != 8*time.Second {
+		t.Fatalf("expected gapless [0..4s, 4..8s] after Delete, got %+v", clips)
+	}
+
+	// 5. Drag clip 0 body past clip 1 midpoint to reorder, then Undo.
+	vp = shell.Timeline().DisplayViewport()
+	dragStartX := canvasLeftX + float32(vp.TimeToX(2*time.Second))
+	dragDestX := canvasLeftX + float32(vp.TimeToX(7*time.Second))
+	tester.Press(dragStartX, laneMidY)
+	tester.Move(dragStartX+20, laneMidY)
+	tester.Move(dragDestX, laneMidY)
+	tester.Frame()
+	tester.Release(dragDestX, laneMidY)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	assertGaplessClips(t, shell.Timeline().Clips(), "b.mp4", "a.mp4")
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+	assertGaplessClips(t, shell.Timeline().Clips(), "a.mp4", "b.mp4")
+}
+
+func TestTimelineUI_AutoFollowAndManualScrollPause(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 10 * time.Second}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	for range 6 {
+		if !shell.Timeline().AppendAsset(idA) {
+			t.Fatal("failed to append 10s clip")
+		}
+	}
+
+	// Window width 1080 -> timeline canvas ~800px (SidebarDefaultWidth=280), PPS=40 -> 20s visible.
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1080, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	t0 := time.Unix(1000, 0)
+	shell.Timeline().EnsurePlayheadVisible(19500*time.Millisecond, t0, true)
+	if shell.Timeline().Viewport().ScrollX <= 0 {
+		t.Fatalf("expected targetVP.ScrollX > 0 when playhead passes 92%% margin, got %v", shell.Timeline().Viewport().ScrollX)
+	}
+	if !shell.Timeline().HasActiveAnimations() {
+		t.Fatal("expected smooth auto-follow animation to be active")
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	vp := shell.Timeline().DisplayViewport()
+	px := vp.TimeToX(19500 * time.Millisecond)
+	if px < 0 || px > vp.Width {
+		t.Fatalf("expected playhead inside visible viewport [0, %.2f], got %.2f", vp.Width, px)
+	}
+
+	// Manual scroll pauses auto-follow.
+	shell.Timeline().ScrollBy(120)
+	if !shell.Timeline().AutoFollowPaused() {
+		t.Fatal("expected AutoFollowPaused() == true after manual ScrollBy")
+	}
+	scrollPaused := shell.Timeline().Viewport().ScrollX
+	shell.Timeline().EnsurePlayheadVisible(50*time.Second, t0.Add(time.Second), true)
+	if got := shell.Timeline().Viewport().ScrollX; got != scrollPaused {
+		t.Fatalf("expected auto-follow paused not to change ScrollX (want %v, got %v)", scrollPaused, got)
+	}
+
+	// ResumeAutoFollow re-enables auto-follow.
+	shell.Timeline().ResumeAutoFollow()
+	if shell.Timeline().AutoFollowPaused() {
+		t.Fatal("expected AutoFollowPaused() == false after ResumeAutoFollow")
+	}
+	shell.Timeline().EnsurePlayheadVisible(50*time.Second, t0.Add(2*time.Second), true)
+	if got := shell.Timeline().Viewport().ScrollX; got <= scrollPaused {
+		t.Fatalf("expected auto-follow to scroll after ResumeAutoFollow, before=%v after=%v", scrollPaused, got)
+	}
+}
+
+func TestTimelineUI_UndoRedo100StepsAndMediaBinRemoval(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"c.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+		"c.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	idC := assetIDByBaseName(pool, "c.mp4")
+
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append a.mp4 and b.mp4")
+	}
+	clipA := shell.Timeline().Clips()[0]
+	if !shell.Timeline().TrimClipLeft(clipA.ID, 2*time.Second, time.Now(), false) {
+		t.Fatal("failed to trim clipA left to 2s")
+	}
+	if !shell.Timeline().TrimClipRight(clipA.ID, 8*time.Second, time.Now(), false) {
+		t.Fatal("failed to trim clipA right to 8s")
+	}
+	shell.Timeline().SetPlayhead(3 * time.Second) // SourceTime = 5s in a.mp4
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// Part A1: Remove unreferenced c.mp4 -> Undo (Ctrl+Z) -> Redo (Ctrl+Shift+Z) -> Undo.
+	if err := tester.Click("c.mp4"); err != nil {
+		t.Fatalf("click c.mp4 failed: %v", err)
+	}
+	shell.MediaBin().RequestRemoveSelected()
+	tester.Frame()
+	if got := assetIDByBaseName(pool, "c.mp4"); got != "" {
+		t.Fatalf("expected c.mp4 removed from pool, got id=%s", got)
+	}
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Frame()
+	if got := assetIDByBaseName(pool, "c.mp4"); got != idC {
+		t.Fatalf("expected c.mp4 restored with original ID %s, got %s", idC, got)
+	}
+	tester.Key(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ)
+	tester.Frame()
+	if got := assetIDByBaseName(pool, "c.mp4"); got != "" {
+		t.Fatalf("expected c.mp4 removed again on Ctrl+Shift+Z, got %s", got)
+	}
+	if !shell.Undo() {
+		t.Fatal("expected Undo() to restore c.mp4")
+	}
+	tester.Frame()
+
+	// Part A2: Remove referenced a.mp4 -> Confirm -> Undo (Ctrl+Z) -> Redo (Ctrl+Y).
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 failed: %v", err)
+	}
+	shell.MediaBin().RequestRemoveSelected()
+	shell.MediaBin().ConfirmRemove()
+	tester.Advance(theme.Motion.Standard * 2)
+	tester.Frame()
+
+	if got := assetIDByBaseName(pool, "a.mp4"); got != "" {
+		t.Fatalf("expected a.mp4 removed from pool, got %s", got)
+	}
+	if shell.Timeline().ClipCount() != 1 || shell.Timeline().Clips()[0].Name != "b.mp4" {
+		t.Fatalf("expected only b.mp4 on timeline after removing a.mp4, got %+v", shell.Timeline().Clips())
+	}
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if got := assetIDByBaseName(pool, "a.mp4"); got != idA {
+		t.Fatalf("expected a.mp4 restored to pool with ID %s, got %s", idA, got)
+	}
+	if refs := shell.Timeline().AssetRefCounts()[idA]; refs != 1 {
+		t.Fatalf("expected a.mp4 RefCount == 1, got %d", refs)
+	}
+	clips := shell.Timeline().Clips()
+	if len(clips) != 2 || clips[0].AssetID != idA || clips[0].SourceIn != 2*time.Second || clips[0].SourceOut != 8*time.Second {
+		t.Fatalf("expected trimmed a.mp4 clip restored at index 0, got %+v", clips)
+	}
+	if shell.Timeline().Playhead() != 3*time.Second {
+		t.Fatalf("expected playhead restored to 3s, got %v", shell.Timeline().Playhead())
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 || aPlayers[len(aPlayers)-1].lastSeek() != 5*time.Second {
+		t.Fatalf("expected PreviewState a.mp4 player sought back to 5s, got %v", aPlayers[len(aPlayers)-1].lastSeek())
+	}
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyY)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+	if got := assetIDByBaseName(pool, "a.mp4"); got != "" || shell.Timeline().ClipCount() != 1 {
+		t.Fatalf("expected a.mp4 and its clip removed again on Ctrl+Y, id=%s count=%d", got, shell.Timeline().ClipCount())
+	}
+
+	// Part B: 100-Step Undo/Redo Capacity.
+	for range 105 {
+		if !shell.Timeline().AppendAsset(idB) {
+			t.Fatal("failed to append b.mp4 in 105-step capacity test")
+		}
+	}
+	if got := shell.Timeline().UndoLen(); got != 100 {
+		t.Fatalf("expected UndoLen() == 100 after 105 edits, got %d", got)
+	}
+	finalCount := shell.Timeline().ClipCount()
+
+	for i := range 100 {
+		if !shell.Undo() {
+			t.Fatalf("Undo failed at step %d", i)
+		}
+	}
+	if shell.CanUndo() || shell.Timeline().RedoLen() != 100 {
+		t.Fatalf("expected CanUndo=false and RedoLen=100, got canUndo=%v redoLen=%d", shell.CanUndo(), shell.Timeline().RedoLen())
+	}
+	for i := range 100 {
+		if !shell.Redo() {
+			t.Fatalf("Redo failed at step %d", i)
+		}
+	}
+	if shell.CanRedo() || shell.Timeline().UndoLen() != 100 || shell.Timeline().ClipCount() != finalCount {
+		t.Fatalf("expected CanRedo=false, UndoLen=100, ClipCount=%d; got canRedo=%v undoLen=%d count=%d",
+			finalCount, shell.CanRedo(), shell.Timeline().UndoLen(), shell.Timeline().ClipCount())
+	}
+}
+
+func TestTimelineUI_HorizontalScrollbarHoverAndDrag(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"long.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 60 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"long.mp4": 60 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	id := assetIDByBaseName(pool, "long.mp4")
+	if !shell.Timeline().AppendAsset(id) {
+		t.Fatal("failed to append long.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	vp := shell.Timeline().DisplayViewport()
+	if vp.ContentWidth(shell.Timeline().TotalDuration()) <= vp.Width {
+		t.Fatalf("expected horizontal overflow so scrollbar renders, contentW=%v vpW=%v",
+			vp.ContentWidth(shell.Timeline().TotalDuration()), vp.Width)
+	}
+
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	scrollbarY := float32(760) - theme.Spacing.TimelineScrollbarHeight*0.5
+
+	// Hovering over the scrollbar between build passes must never panic with expired Element.Bounds().
+	tester.Move(canvasLeftX+40, scrollbarY)
+	tester.Frame()
+	tester.Move(canvasLeftX+80, scrollbarY)
+	tester.Frame()
+
+	// Dragging the scrollbar thumb updates ScrollX and pauses playhead auto-follow.
+	tester.Press(canvasLeftX+20, scrollbarY)
+	tester.Move(canvasLeftX+300, scrollbarY)
+	tester.Frame()
+	tester.Release(canvasLeftX+300, scrollbarY)
+	tester.Frame()
+
+	if got := shell.Timeline().Viewport().ScrollX; got <= 0 {
+		t.Fatalf("expected scrollbar drag to advance ScrollX > 0, got %v", got)
+	}
+	if !shell.Timeline().AutoFollowPaused() {
+		t.Fatal("expected manual scrollbar drag to pause playhead auto-follow")
+	}
+}
+
+func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
+	// Part 1: Low-zoom long timeline (2 x 10min fitted to window, ~1.3 px/s) must never collapse clips into invisibility.
+	specs := map[string]media.ProbeResult{
+		"longA.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+		"longB.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"longA.mp4": 10 * time.Minute,
+		"longB.mp4": 10 * time.Minute,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "longA.mp4")
+	idB := assetIDByBaseName(pool, "longB.mp4")
+	if !shell.Timeline().AppendAsset(idA) || !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append longA.mp4 and longB.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	shell.Timeline().FitToWindow(time.Now(), false)
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+
+	// Drag clip A right edge far past clip A start -> must stop at >= timelineTrimMinVisualPx width.
+	rightEdgeX := canvasLeftX + float32(vp.TimeToX(10*time.Minute)) - 3
+	tester.Press(rightEdgeX, laneMidY)
+	tester.Advance(50 * time.Millisecond)
+	tester.Move(canvasLeftX+2, laneMidY)
+	tester.Frame()
+	tester.Release(canvasLeftX+2, laneMidY)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	clips := shell.Timeline().Clips()
+	widthPx := clips[0].Duration().Seconds() * vp.PixelsPerSecond
+	if widthPx < timelineTrimMinVisualPx-0.5 {
+		t.Fatalf("expected trimmed clip to keep >= %.1fpx visual width at low zoom, got %.2fpx (dur=%v pps=%.2f)",
+			timelineTrimMinVisualPx, widthPx, clips[0].Duration(), vp.PixelsPerSecond)
+	}
+
+	// Part 2: Left-edge trim visual anchoring & no-op when dragging left past SourceIn == 0.
+	shortSpecs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	shortFactory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	shell2, pool2 := setupPreviewTestShell(t, shortSpecs, shortFactory)
+	shortA := assetIDByBaseName(pool2, "a.mp4")
+	shortB := assetIDByBaseName(pool2, "b.mp4")
+	shell2.Timeline().AppendAsset(shortA)
+	shell2.Timeline().AppendAsset(shortB)
+
+	tester2 := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell2)
+	}, 1280, 760)
+	tester2.SetLocale("zh-CN")
+	tester2.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester2.Frame()
+	tester2.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester2.Frame()
+
+	fitRect2, ok := tester2.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button in shell2")
+	}
+	vp2 := shell2.Timeline().DisplayViewport()
+	canvasLeft2 := float32(1280) - float32(vp2.Width)
+	laneMidY2 := fitRect2.Y + fitRect2.H + 5 + shell2.Timeline().lastLaneTop + shell2.Timeline().lastClipH*0.5
+
+	// Drag clip B left edge LEFT when SourceIn == 0 -> must be a complete no-op.
+	bLeftX := canvasLeft2 + float32(vp2.TimeToX(10*time.Second)) + 3
+	dx2s := float32(2.0 * vp2.PixelsPerSecond)
+	tester2.Press(bLeftX, laneMidY2)
+	tester2.Advance(50 * time.Millisecond)
+	tester2.Move(bLeftX-dx2s, laneMidY2)
+	tester2.Frame()
+	if hud := shell2.Timeline().TrimHUD(); hud.Delta != 0 || hud.SourceTime != 0 {
+		t.Fatalf("expected left-drag past SourceIn=0 to be no-op, got HUD=%+v", hud)
+	}
+	tester2.Release(bLeftX-dx2s, laneMidY2)
+	tester2.Frame()
+	if got := shell2.Timeline().Clips()[1]; got.SourceIn != 0 || got.SourceOut != 10*time.Second {
+		t.Fatalf("expected clip B unchanged after dragging left past SourceIn=0, got %+v", got)
+	}
+
+	// Drag clip B left edge RIGHT by +3s -> visual left edge & HUD must move right to 13s while right edge stays at 20s.
+	dx3s := float32(3.0 * vp2.PixelsPerSecond)
+	tester2.Press(bLeftX, laneMidY2)
+	tester2.Advance(50 * time.Millisecond)
+	tester2.Move(bLeftX+dx3s, laneMidY2)
+	tester2.Frame()
+	hud := shell2.Timeline().TrimHUD()
+	wantAnchorX := vp2.TimeToX(13 * time.Second)
+	if !hud.Active || hud.SourceTime != 3*time.Second || math.Abs(hud.AnchorX-wantAnchorX) > 2.0 {
+		t.Fatalf("expected left-trim HUD anchored at moving left edge (~%.1fpx), got %+v", wantAnchorX, hud)
+	}
+	tester2.Release(bLeftX+dx3s, laneMidY2)
+	tester2.Frame()
+	// Releasing an inward left-trim triggers smooth magnetic reflow animation.
+	if !shell2.Timeline().HasActiveAnimations() {
+		t.Fatal("expected smooth magnetic reflow animation after releasing inward left-trim")
+	}
+	tester2.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester2.Frame()
+
+	// Now clip B has SourceIn=3s at [10s..17s]. Drag its left edge LEFT by -2s -> visual left edge moves LEFT to 8s, restoring SourceIn=1s!
+	bLeftX = canvasLeft2 + float32(vp2.TimeToX(10*time.Second)) + 3
+	tester2.Press(bLeftX, laneMidY2)
+	tester2.Advance(50 * time.Millisecond)
+	tester2.Move(bLeftX-dx2s, laneMidY2)
+	tester2.Frame()
+	hud = shell2.Timeline().TrimHUD()
+	wantRestoredAnchorX := vp2.TimeToX(8 * time.Second)
+	if !hud.Active || hud.SourceTime != 1*time.Second || hud.Delta != -2*time.Second || math.Abs(hud.AnchorX-wantRestoredAnchorX) > 2.0 {
+		t.Fatalf("expected leftward head-restore HUD anchored left at ~%.1fpx (SourceIn=1s, Delta=-2s), got %+v", wantRestoredAnchorX, hud)
+	}
+	tester2.Release(bLeftX-dx2s, laneMidY2)
+	tester2.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester2.Frame()
+	if got := shell2.Timeline().Clips()[1]; got.SourceIn != 1*time.Second || got.SourceOut != 10*time.Second || got.Duration() != 9*time.Second {
+		t.Fatalf("expected clip B restored to SourceIn=1s SourceOut=10s dur=9s, got %+v", got)
+	}
+}

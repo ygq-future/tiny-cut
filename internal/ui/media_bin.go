@@ -23,6 +23,7 @@ type MediaBinConfig struct {
 	PickFiles        func() ([]string, error)
 	OnAddToTimeline  func(assetID string)
 	OnAssetsRemoved  func(assetIDs []string)
+	OnRemoveRequest  func(ids []string)
 	OnAssetActivated func(assetID string)
 }
 
@@ -50,12 +51,12 @@ type busyEntry struct {
 // MediaBinState holds interactive selection, error log expansion, confirmation modal,
 // scoped loading stack, and off-thread thumbnail bitmap caches for the left media pool.
 type MediaBinState struct {
-	pool             *media.Pool
-	pickFiles        func() ([]string, error)
-	onAddToTimeline  func(assetID string)
-	onAssetsRemoved  func(assetIDs []string)
-	onAssetActivated func(assetID string)
-
+	pool                 *media.Pool
+	pickFiles            func() ([]string, error)
+	onAddToTimeline      func(assetID string)
+	onAssetsRemoved      func(assetIDs []string)
+	onRemoveRequest      func(ids []string)
+	onAssetActivated     func(assetID string)
 	mu                   sync.Mutex
 	selected             map[string]bool
 	anchorID             string
@@ -66,6 +67,7 @@ type MediaBinState struct {
 	pendingRemoveItems   []removeConfirmItem
 	pendingRefAssetCount int
 	pendingRefTotal      int
+	deleteEnabled        bool
 	busyStack            []busyEntry
 	nextBusyID           uint64
 	importNotice         localizedMsg
@@ -82,7 +84,9 @@ func NewMediaBinState(cfg MediaBinConfig) *MediaBinState {
 		pickFiles:        cfg.PickFiles,
 		onAddToTimeline:  cfg.OnAddToTimeline,
 		onAssetsRemoved:  cfg.OnAssetsRemoved,
+		onRemoveRequest:  cfg.OnRemoveRequest,
 		onAssetActivated: cfg.OnAssetActivated,
+		deleteEnabled:    true,
 		selected:         make(map[string]bool),
 		expandedLogs:     make(map[string]bool),
 		thumbs:           make(map[string]*mygoui.Bitmap),
@@ -96,6 +100,13 @@ func (s *MediaBinState) ConfirmOpen() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.confirmOpen
+}
+
+// SetDeleteEnabled enables or disables the Delete/Backspace removal shortcut in the media bin.
+func (s *MediaBinState) SetDeleteEnabled(enabled bool) {
+	s.mu.Lock()
+	s.deleteEnabled = enabled
+	s.mu.Unlock()
 }
 
 // BeginBusy marks the left media bin as running a scoped blocking operation with labelKey
@@ -306,6 +317,49 @@ func (s *MediaBinState) ActiveAsset() (media.Asset, bool) {
 	return s.pool.AssetByID(id)
 }
 
+// SelectionSnapshot returns a thread-safe snapshot of selected asset IDs and the active asset ID.
+func (s *MediaBinState) SelectionSnapshot() (selectedIDs []string, activeID string) {
+	selectedIDs = s.SelectedIDs()
+	s.mu.Lock()
+	activeID = s.activeID
+	s.mu.Unlock()
+	return selectedIDs, activeID
+}
+
+// RestoreSelection restores selected and active asset IDs for assets still present in the pool.
+func (s *MediaBinState) RestoreSelection(selectedIDs []string, activeID string) {
+	present := make(map[string]struct{})
+	if s.pool != nil {
+		for _, a := range s.pool.Snapshot() {
+			present[a.ID] = struct{}{}
+		}
+	}
+
+	s.mu.Lock()
+	clear(s.selected)
+	var lastSelected string
+	for _, id := range selectedIDs {
+		if _, ok := present[id]; ok {
+			s.selected[id] = true
+			lastSelected = id
+		}
+	}
+	if _, ok := present[activeID]; ok {
+		s.activeID = activeID
+	} else {
+		s.activeID = ""
+	}
+	if s.activeID != "" {
+		s.anchorID = s.activeID
+	} else {
+		s.anchorID = lastSelected
+	}
+	services := s.services
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
 // PendingRemoveIDs returns the asset IDs currently awaiting confirmation in the removal modal.
 func (s *MediaBinState) PendingRemoveIDs() []string {
 	s.mu.Lock()
@@ -451,6 +505,13 @@ func (s *MediaBinState) removeIDs(ids []string) {
 	if s.pool == nil || len(ids) == 0 {
 		return
 	}
+	s.mu.Lock()
+	onReq := s.onRemoveRequest
+	s.mu.Unlock()
+	if onReq != nil {
+		onReq(ids)
+		return
+	}
 	s.pool.Remove(ids)
 	s.pruneUIState()
 	s.mu.Lock()
@@ -498,6 +559,12 @@ func (s *MediaBinState) dragPayloadFor(ordered []media.Asset, assetID string) me
 		}
 	}
 	return mediaDragPayload{AssetIDs: []string{assetID}}
+}
+
+// PruneUIState removes stale selection, log expansion, and thumbnail cache entries
+// for assets no longer in the pool.
+func (s *MediaBinState) PruneUIState() {
+	s.pruneUIState()
 }
 
 func (s *MediaBinState) pruneUIState() {
@@ -655,6 +722,7 @@ func RenderMediaBin(
 	s.mu.Lock()
 	s.services = services
 	confirmOpen := s.confirmOpen
+	deleteEnabled := s.deleteEnabled
 	hasSelected := len(s.selected) > 0
 	busy := len(s.busyStack) > 0
 	var busyLabelKey i18n.Key
@@ -663,7 +731,7 @@ func RenderMediaBin(
 	}
 	s.mu.Unlock()
 
-	if allowShortcuts && !confirmOpen && !busy && hasSelected {
+	if allowShortcuts && deleteEnabled && !confirmOpen && !busy && hasSelected {
 		if c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace) {
 			s.RequestRemoveSelected()
 		}
