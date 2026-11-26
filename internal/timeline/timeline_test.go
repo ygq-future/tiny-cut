@@ -138,3 +138,30 @@ func TestTimeline_BidirectionalTimeMappingAndFormatting(t *testing.T) {
 		t.Fatalf("unexpected sub-second FormatRulerLabel: %q", got)
 	}
 }
+
+func TestTimeline_StepPlayheadAndFrameDuration(t *testing.T) {
+	if got := FrameDuration(30); got != 33333333*time.Nanosecond {
+		t.Fatalf("FrameDuration(30) = %v, want 33.333333ms", got)
+	}
+	if got := FrameDuration(60); got != 16666667*time.Nanosecond {
+		t.Fatalf("FrameDuration(60) = %v, want 16.666667ms", got)
+	}
+	if got := FrameDuration(0); got != time.Second/30 {
+		t.Fatalf("FrameDuration(0) = %v, want 30fps fallback", got)
+	}
+	if got := FrameDuration(-24); got != time.Second/30 {
+		t.Fatalf("FrameDuration(-24) = %v, want 30fps fallback", got)
+	}
+
+	tl := New()
+	tl.Append(ClipInput{AssetID: "a1", Name: "one.mp4", SourceDuration: 10 * time.Second})
+	if got := tl.StepPlayhead(5 * time.Second); got != 5*time.Second {
+		t.Fatalf("StepPlayhead(+5s) = %v, want 5s", got)
+	}
+	if got := tl.StepPlayhead(20 * time.Second); got != 10*time.Second {
+		t.Fatalf("StepPlayhead(+20s) = %v, want clamped 10s", got)
+	}
+	if got := tl.StepPlayhead(-30 * time.Second); got != 0 {
+		t.Fatalf("StepPlayhead(-30s) = %v, want clamped 0", got)
+	}
+}

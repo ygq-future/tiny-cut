@@ -202,3 +202,107 @@ func TestButtonSize2XSCompactHeight(t *testing.T) {
 		t.Fatal("expected InlineBtn click to register")
 	}
 }
+
+func TestSliderDragClampAndDisabled(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	val := 0.5
+	disabledVal := 0.4
+	changes := 0
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Column(c).Padding(theme.Spacing.SM).Gap(theme.Spacing.SM).Children(func() {
+			if Slider(c, pal, &val, 0, 1, SliderOptions{
+				Width: 112,
+				Step:  0.05,
+				Label: "VolSlider",
+			}).Changed() {
+				changes++
+			}
+			Slider(c, pal, &disabledVal, 0, 1, SliderOptions{
+				Width:    112,
+				Label:    "DisabledSlider",
+				Disabled: true,
+			})
+		})
+	}, 300, 140)
+	tester.Frame()
+
+	rect, ok := tester.Find("VolSlider")
+	if !ok {
+		t.Fatal("expected VolSlider to render")
+	}
+	cy := rect.Y + rect.H*0.5
+	tester.Press(rect.X+6, cy)
+	tester.Move(rect.X+rect.W-6, cy)
+	tester.Release(rect.X+rect.W-6, cy)
+	tester.Frame()
+
+	if val != 1.0 {
+		t.Fatalf("expected slider dragged to right end to equal 1.0, got %v", val)
+	}
+	if changes == 0 {
+		t.Fatal("expected slider Changed() to fire during drag")
+	}
+
+	// Drag past left edge clamps cleanly to 0.
+	tester.Press(rect.X+rect.W*0.5, cy)
+	tester.Move(rect.X-20, cy)
+	tester.Release(rect.X-20, cy)
+	tester.Frame()
+	if val != 0 {
+		t.Fatalf("expected slider clamped to 0, got %v", val)
+	}
+
+	// Disabled slider ignores pointer interaction.
+	disRect, ok := tester.Find("DisabledSlider")
+	if !ok {
+		t.Fatal("expected DisabledSlider to render")
+	}
+	tester.Press(disRect.X+6, disRect.Y+disRect.H*0.5)
+	tester.Move(disRect.X+disRect.W-6, disRect.Y+disRect.H*0.5)
+	tester.Release(disRect.X+disRect.W-6, disRect.Y+disRect.H*0.5)
+	tester.Frame()
+	if disabledVal != 0.4 {
+		t.Fatalf("expected disabled slider value to stay 0.4, got %v", disabledVal)
+	}
+
+	// NonFocusable slider fires OnChange with final=false on drag and final=true on release without taking focus.
+	nfVal := 0.2
+	var events []struct {
+		v     float64
+		final bool
+	}
+	nfTester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Row(c).Padding(theme.Spacing.SM).Children(func() {
+			Slider(c, pal, &nfVal, 0, 1, SliderOptions{
+				Width:        112,
+				Step:         0.1,
+				Label:        "NFSlider",
+				NonFocusable: true,
+				OnChange: func(v float64, final bool) {
+					events = append(events, struct {
+						v     float64
+						final bool
+					}{v: v, final: final})
+				},
+			})
+		})
+	}, 200, 80)
+	nfTester.Frame()
+
+	nfRect, ok := nfTester.Find("NFSlider")
+	if !ok {
+		t.Fatal("expected NFSlider to render")
+	}
+	nfY := nfRect.Y + nfRect.H*0.5
+	nfTester.Press(nfRect.X+6, nfY)
+	nfTester.Move(nfRect.X+6+(nfRect.W-12)*0.8, nfY)
+	nfTester.Release(nfRect.X+6+(nfRect.W-12)*0.8, nfY)
+	nfTester.Frame()
+	if nfVal < 0.75 || nfVal > 0.85 {
+		t.Fatalf("expected NonFocusable slider value ~0.8, got %v", nfVal)
+	}
+	if len(events) == 0 || !events[len(events)-1].final {
+		t.Fatalf("expected final=true OnChange event on release, got %+v", events)
+	}
+}

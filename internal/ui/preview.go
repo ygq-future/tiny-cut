@@ -1,0 +1,1372 @@
+package ui
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	mygoui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
+
+	"tiny-cut/internal/media"
+	"tiny-cut/internal/timeline"
+)
+
+const (
+	previewScrubThrottle         = 40 * time.Millisecond
+	previewFineJumpStep          = 1 * time.Second
+	previewJumpStep              = 5 * time.Second
+	previewPrewarmLead           = 2 * time.Second
+	previewSameFileContiguousEps = 40 * time.Millisecond
+	previewMaxBoundaryOvershoot  = 50 * time.Millisecond
+	previewStandbySeekTolerance  = 20 * time.Millisecond
+	previewMonotonicJitterGuard  = 100 * time.Millisecond
+	previewTickInterval          = 16 * time.Millisecond
+	previewVolumeStep            = 0.05
+	previewMinRate               = 0.5
+	previewMaxRate               = 4.0
+)
+
+// PlaybackRatePresets defines the standard monochrome speed selector presets.
+var PlaybackRatePresets = []float64{0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0}
+
+// FormatPlaybackRate formats a playback speed multiplier concisely (e.g. "1.0x", "0.75x", "1.5x").
+func FormatPlaybackRate(r float64) string {
+	r = normalizePlaybackRate(r)
+	hundredths := math.Round(r * 100)
+	if int(hundredths)%10 != 0 {
+		return fmt.Sprintf("%.2fx", hundredths/100)
+	}
+	return fmt.Sprintf("%.1fx", hundredths/100)
+}
+
+func normalizePlaybackRate(r float64) float64 {
+	if r <= 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return 1.0
+	}
+	return min(max(r, previewMinRate), previewMaxRate)
+}
+
+// PreviewMode selects whether the center preview targets the stitched timeline
+// or a standalone asset from the left media pool.
+type PreviewMode uint8
+
+const (
+	PreviewModeTrack PreviewMode = iota
+	PreviewModeAsset
+)
+
+// PreviewPlayer abstracts video playback so Media Foundation can be used in production
+// while deterministic fake players drive headless unit tests.
+type PreviewPlayer interface {
+	Play()
+	Pause()
+	Playing() bool
+	Ended() bool
+	Ready() bool
+	Buffering() bool
+	Err() error
+	Duration() time.Duration
+	Position() time.Duration
+	Seek(d time.Duration)
+	SetVolume(v float64)
+	Volume() float64
+	SetRate(r float64)
+	Rate() float64
+	Size() (w, h int)
+	Close()
+	VideoPlayer() *mygoui.VideoPlayer
+}
+
+// PreviewPlayerOpener opens a video path as a paused PreviewPlayer.
+type PreviewPlayerOpener func(path string) (PreviewPlayer, error)
+
+type mfPreviewPlayer struct {
+	vp *mygoui.VideoPlayer
+}
+
+// OpenMediaFoundationPlayer opens path using MyGo's Windows Media Foundation backend
+// in a paused initial state so playback never starts before an initial seek lands.
+func OpenMediaFoundationPlayer(path string) (PreviewPlayer, error) {
+	vp, err := video.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	vp.Pause()
+	return &mfPreviewPlayer{vp: vp}, nil
+}
+
+func (p *mfPreviewPlayer) Play()                            { p.vp.Play() }
+func (p *mfPreviewPlayer) Pause()                           { p.vp.Pause() }
+func (p *mfPreviewPlayer) Playing() bool                    { return p.vp.Playing() }
+func (p *mfPreviewPlayer) Ended() bool                      { return p.vp.Ended() }
+func (p *mfPreviewPlayer) Ready() bool                      { return p.vp.Ready() }
+func (p *mfPreviewPlayer) Buffering() bool                  { return p.vp.Buffering() }
+func (p *mfPreviewPlayer) Err() error                       { return p.vp.Err() }
+func (p *mfPreviewPlayer) Duration() time.Duration          { return p.vp.Duration() }
+func (p *mfPreviewPlayer) Position() time.Duration          { return p.vp.Position() }
+func (p *mfPreviewPlayer) Seek(d time.Duration)             { p.vp.Seek(d) }
+func (p *mfPreviewPlayer) SetVolume(v float64)              { p.vp.SetVolume(v) }
+func (p *mfPreviewPlayer) Volume() float64                  { return p.vp.Volume() }
+func (p *mfPreviewPlayer) SetRate(r float64)                { p.vp.SetRate(r) }
+func (p *mfPreviewPlayer) Rate() float64                    { return p.vp.Rate() }
+func (p *mfPreviewPlayer) Size() (w, h int)                 { return p.vp.Size() }
+func (p *mfPreviewPlayer) Close()                           { p.vp.Close() }
+func (p *mfPreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return p.vp }
+
+// PreviewConfig configures a PreviewState controller.
+type PreviewConfig struct {
+	Pool         *media.Pool
+	Timeline     *TimelineState
+	OpenVideo    PreviewPlayerOpener
+	OnInvalidate func()
+}
+
+type playerSlot struct {
+	path           string
+	clipID         string
+	assetID        string
+	player         PreviewPlayer
+	hasPendingSeek bool
+	pendingSeek    time.Duration
+	seekApplied    bool
+}
+
+// PreviewState coordinates low-latency dual-mode video preview, seamless cross-clip
+// playback with standby pre-warming, scrub throttling, and stepping/jump controls.
+type PreviewState struct {
+	pool         *media.Pool
+	timeline     *TimelineState
+	opener       PreviewPlayerOpener
+	onInvalidate func()
+
+	mu       sync.Mutex
+	mode     PreviewMode
+	assetID  string
+	assetPos time.Duration
+
+	playing bool
+	volume  float64
+	muted   bool
+	rate    float64
+
+	active  *playerSlot
+	standby *playerSlot
+	playErr string
+
+	scrubbing          bool
+	lastScrubSeekAt    time.Time
+	scrubDeferred      bool
+	scrubTarget        time.Duration
+	assetScrubbing     bool
+	lastAssetScrubAt   time.Time
+	assetScrubDeferred bool
+	assetScrubTarget   time.Duration
+
+	closed bool
+}
+
+// NewPreviewState creates a PreviewState wired to cfg.Pool and cfg.Timeline.
+func NewPreviewState(cfg PreviewConfig) *PreviewState {
+	opener := cfg.OpenVideo
+	if opener == nil {
+		opener = OpenMediaFoundationPlayer
+	}
+	return &PreviewState{
+		pool:         cfg.Pool,
+		timeline:     cfg.Timeline,
+		opener:       opener,
+		onInvalidate: cfg.OnInvalidate,
+		mode:         PreviewModeTrack,
+		volume:       1.0,
+		rate:         1.0,
+	}
+}
+
+// Mode returns the current preview mode (track timeline vs standalone asset).
+func (s *PreviewState) Mode() PreviewMode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode
+}
+
+// Playing reports whether playback is currently active.
+func (s *PreviewState) Playing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.playing
+}
+
+// Volume returns the stored unmuted volume level in [0, 1].
+func (s *PreviewState) Volume() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.volume
+}
+
+// Muted reports whether preview audio is currently muted.
+func (s *PreviewState) Muted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.muted
+}
+
+// EffectiveVolume returns 0 when muted, otherwise Volume().
+func (s *PreviewState) EffectiveVolume() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveVolumeLocked()
+}
+
+// Rate returns the current playback speed multiplier.
+func (s *PreviewState) Rate() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rate
+}
+
+// SetRate updates the playback speed multiplier and propagates it to active/standby players.
+func (s *PreviewState) SetRate(r float64) {
+	norm := normalizePlaybackRate(r)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.rate = norm
+	if s.active != nil {
+		s.active.player.SetRate(norm)
+	}
+	if s.standby != nil {
+		s.standby.player.SetRate(norm)
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// StepRate advances (dir > 0) or reduces (dir < 0) the playback speed along PlaybackRatePresets.
+func (s *PreviewState) StepRate(dir int) float64 {
+	if dir == 0 {
+		return s.Rate()
+	}
+	s.mu.Lock()
+	if s.closed {
+		rate := s.rate
+		s.mu.Unlock()
+		return rate
+	}
+	const eps = 1e-6
+	var next float64
+	if dir > 0 {
+		next = PlaybackRatePresets[len(PlaybackRatePresets)-1]
+		for _, preset := range PlaybackRatePresets {
+			if preset > s.rate+eps {
+				next = preset
+				break
+			}
+		}
+	} else {
+		next = PlaybackRatePresets[0]
+		for _, preset := range slices.Backward(PlaybackRatePresets) {
+			if preset < s.rate-eps {
+				next = preset
+				break
+			}
+		}
+	}
+	s.rate = next
+	if s.active != nil {
+		s.active.player.SetRate(next)
+	}
+	if s.standby != nil {
+		s.standby.player.SetRate(next)
+	}
+	s.mu.Unlock()
+	s.invalidate()
+	return next
+}
+
+// PlaybackError returns the latest playback error message, if any.
+func (s *PreviewState) PlaybackError() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.playErr
+}
+
+// ActiveAssetID returns the asset ID currently selected for standalone Asset Mode preview.
+func (s *PreviewState) ActiveAssetID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode != PreviewModeAsset {
+		return ""
+	}
+	return s.assetID
+}
+
+// CurrentTime returns the current position and total duration for the active preview mode.
+func (s *PreviewState) CurrentTime() (pos, total time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode == PreviewModeAsset {
+		return s.assetPos, s.assetDurationLocked(s.assetID)
+	}
+	if s.timeline == nil {
+		return 0, 0
+	}
+	return s.timeline.Playhead(), s.timeline.TotalDuration()
+}
+
+// EnterAssetMode switches the center preview to standalone preview of assetID at 0s.
+func (s *PreviewState) EnterAssetMode(assetID string) {
+	if assetID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.closeStandbyLocked()
+	s.mode = PreviewModeAsset
+	s.assetID = assetID
+	s.assetPos = 0
+	s.playErr = ""
+	s.scrubbing = false
+	s.scrubDeferred = false
+	s.assetScrubbing = false
+	s.assetScrubDeferred = false
+	s.syncAssetToTimeLocked(0)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// EnterTrackMode switches the center preview back to the stitched timeline at the current playhead.
+func (s *PreviewState) EnterTrackMode() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	wasAsset := s.mode == PreviewModeAsset
+	if wasAsset {
+		s.pauseLocked()
+		s.closeStandbyLocked()
+	}
+	s.mode = PreviewModeTrack
+	s.playErr = ""
+	s.assetScrubbing = false
+	s.assetScrubDeferred = false
+	if s.timeline != nil {
+		s.syncTrackToTimeLocked(s.timeline.Playhead())
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// TogglePlay toggles play/pause for the active preview mode.
+func (s *PreviewState) TogglePlay() {
+	s.mu.Lock()
+	playing := s.playing
+	s.mu.Unlock()
+	if playing {
+		s.Pause()
+	} else {
+		s.Play()
+	}
+}
+
+// Play starts or resumes playback in the active preview mode, rewinding if at the end.
+func (s *PreviewState) Play() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.playErr = ""
+
+	if s.mode == PreviewModeAsset {
+		dur := s.assetDurationLocked(s.assetID)
+		if dur <= 0 {
+			s.mu.Unlock()
+			return
+		}
+		if s.assetPos >= dur {
+			s.assetPos = 0
+			s.syncAssetToTimeLocked(0)
+		} else if s.active == nil || s.active.assetID != s.assetID {
+			s.syncAssetToTimeLocked(s.assetPos)
+		}
+		if s.active == nil {
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		s.playing = true
+		if !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		s.mu.Unlock()
+		return
+	}
+	total := s.timeline.TotalDuration()
+	if total <= 0 {
+		s.mu.Unlock()
+		return
+	}
+	playhead := s.timeline.Playhead()
+	if playhead >= total {
+		s.timeline.SetPlayheadQuiet(0)
+		s.syncTrackToTimeLocked(0)
+	} else {
+		loc, ok := s.timeline.MapTimelineToClip(playhead)
+		if !ok {
+			s.mu.Unlock()
+			return
+		}
+		effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+		if !pathOK {
+			s.mu.Unlock()
+			return
+		}
+		if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath {
+			s.syncTrackToTimeLocked(playhead)
+		}
+	}
+	if s.active == nil {
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	s.playing = true
+	if !s.active.hasPendingSeek {
+		s.active.player.Play()
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// Pause pauses active playback while holding the current frame.
+func (s *PreviewState) Pause() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// StepFrame pauses playback and steps forward (dir > 0) or backward (dir < 0) by one frame.
+func (s *PreviewState) StepFrame(dir int) {
+	if dir == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.closeStandbyLocked()
+	s.playErr = ""
+
+	sign := time.Duration(1)
+	if dir < 0 {
+		sign = -1
+	}
+
+	if s.mode == PreviewModeAsset {
+		dur := s.assetDurationLocked(s.assetID)
+		if dur <= 0 {
+			s.mu.Unlock()
+			return
+		}
+		step := timeline.FrameDuration(s.assetFPSLocked(s.assetID))
+		next := min(max(s.assetPos+sign*step, 0), dur)
+		s.assetPos = next
+		s.syncAssetToTimeLocked(next)
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		s.mu.Unlock()
+		return
+	}
+	playhead := s.timeline.Playhead()
+	var fps float64
+	if loc, ok := s.timeline.MapTimelineToClip(playhead); ok {
+		fps = s.assetFPSLocked(loc.Clip.AssetID)
+	}
+	step := timeline.FrameDuration(fps)
+	next := s.timeline.StepPlayhead(sign * step)
+	s.syncTrackToTimeLocked(next)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// Jump moves the playhead by delta (e.g. ±5s), preserving playing state unless clamped at end.
+func (s *PreviewState) Jump(delta time.Duration) {
+	if delta == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	wasPlaying := s.playing
+	s.closeStandbyLocked()
+	s.playErr = ""
+
+	if s.mode == PreviewModeAsset {
+		dur := s.assetDurationLocked(s.assetID)
+		if dur <= 0 {
+			s.mu.Unlock()
+			return
+		}
+		next := min(max(s.assetPos+delta, 0), dur)
+		s.assetPos = next
+		if next >= dur && wasPlaying {
+			s.pauseLocked()
+			wasPlaying = false
+		}
+		s.syncAssetToTimeLocked(next)
+		if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		s.mu.Unlock()
+		return
+	}
+	total := s.timeline.TotalDuration()
+	next := s.timeline.StepPlayhead(delta)
+	if next >= total && wasPlaying {
+		s.pauseLocked()
+		wasPlaying = false
+	}
+	s.syncTrackToTimeLocked(next)
+	if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
+		s.active.player.Play()
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// SetVolume updates the stored volume in [0, 1], automatically unmuting when v > 0.
+func (s *PreviewState) SetVolume(v float64) {
+	v = min(max(v, 0), 1)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.volume = v
+	if v > 0 && s.muted {
+		s.muted = false
+	}
+	s.applyVolumeLocked()
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// StepVolume adjusts effective playback volume by delta, unmuting smoothly when raising above 0.
+func (s *PreviewState) StepVolume(delta float64) float64 {
+	if delta == 0 {
+		return s.EffectiveVolume()
+	}
+	s.mu.Lock()
+	if s.closed {
+		eff := s.effectiveVolumeLocked()
+		s.mu.Unlock()
+		return eff
+	}
+	next := math.Round(min(max(s.effectiveVolumeLocked()+delta, 0), 1)*100) / 100
+	if next > 0 {
+		s.muted = false
+		s.volume = next
+	} else if !s.muted {
+		s.volume = 0
+	}
+	s.applyVolumeLocked()
+	s.mu.Unlock()
+	s.invalidate()
+	return next
+}
+
+// ToggleMute toggles the muted state while retaining the stored volume level.
+func (s *PreviewState) ToggleMute() {
+	s.mu.Lock()
+	muted := s.muted
+	s.mu.Unlock()
+	s.SetMuted(!muted)
+}
+
+// SetMuted sets the muted state while retaining the stored volume level.
+func (s *PreviewState) SetMuted(m bool) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.muted = m
+	if !m && s.volume == 0 {
+		s.volume = 0.5
+	}
+	s.applyVolumeLocked()
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// BeginTrackScrub starts a timeline scrub gesture, switching to track mode and seeking immediately.
+func (s *PreviewState) BeginTrackScrub(t time.Duration, now time.Time) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.closeStandbyLocked()
+	s.mode = PreviewModeTrack
+	s.playErr = ""
+	s.scrubbing = true
+	s.scrubDeferred = false
+	s.lastScrubSeekAt = now
+	s.scrubTarget = t
+	s.syncTrackToTimeLocked(t)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// UpdateTrackScrub updates playhead scrubbing with a 40ms seek throttle to avoid decoder stalls.
+func (s *PreviewState) UpdateTrackScrub(t time.Duration, now time.Time) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if !s.scrubbing {
+		s.mu.Unlock()
+		s.BeginTrackScrub(t, now)
+		return
+	}
+	s.mode = PreviewModeTrack
+	s.scrubTarget = t
+	if s.lastScrubSeekAt.IsZero() || now.Sub(s.lastScrubSeekAt) >= previewScrubThrottle {
+		s.lastScrubSeekAt = now
+		s.scrubDeferred = false
+		s.syncTrackToTimeLocked(t)
+	} else {
+		s.scrubDeferred = true
+		if s.timeline != nil {
+			s.timeline.SetPlayheadQuiet(t)
+		}
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// EndTrackScrub completes a timeline scrub gesture with an unconditional exact seek to t.
+func (s *PreviewState) EndTrackScrub(t time.Duration, now time.Time) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.mode = PreviewModeTrack
+	s.scrubbing = false
+	s.scrubDeferred = false
+	s.lastScrubSeekAt = now
+	s.scrubTarget = t
+	s.syncTrackToTimeLocked(t)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// ScrubAsset scrubs standalone Asset Mode playback with 40ms throttling and exact release seek.
+func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
+	s.mu.Lock()
+	if s.closed || s.mode != PreviewModeAsset {
+		s.mu.Unlock()
+		return
+	}
+	dur := s.assetDurationLocked(s.assetID)
+	if dur <= 0 {
+		s.mu.Unlock()
+		return
+	}
+	t = min(max(t, 0), dur)
+	if s.playing {
+		s.pauseLocked()
+	}
+	s.assetPos = t
+	s.assetScrubTarget = t
+
+	if final {
+		s.assetScrubbing = false
+		s.assetScrubDeferred = false
+		s.lastAssetScrubAt = now
+		s.syncAssetToTimeLocked(t)
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+
+	if !s.assetScrubbing || s.lastAssetScrubAt.IsZero() || now.Sub(s.lastAssetScrubAt) >= previewScrubThrottle {
+		s.assetScrubbing = true
+		s.assetScrubDeferred = false
+		s.lastAssetScrubAt = now
+		s.syncAssetToTimeLocked(t)
+	} else {
+		s.assetScrubDeferred = true
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// OnTimelineChanged reconciles active/standby preview players after clips are added or removed.
+func (s *PreviewState) OnTimelineChanged() {
+	s.mu.Lock()
+	if s.closed || s.mode != PreviewModeTrack {
+		s.mu.Unlock()
+		return
+	}
+	s.closeStandbyLocked()
+	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		s.pauseLocked()
+		s.closeActiveLocked()
+		s.playErr = ""
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	wasPlaying := s.playing
+	playhead := s.timeline.Playhead()
+	loc, ok := s.timeline.MapTimelineToClip(playhead)
+	if !ok {
+		s.pauseLocked()
+		s.closeActiveLocked()
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.pauseLocked()
+		s.closeActiveLocked()
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath {
+		s.syncTrackToTimeLocked(playhead)
+		if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// OnAssetsRemoved closes preview playback if an asset currently shown in Asset Mode was deleted.
+func (s *PreviewState) OnAssetsRemoved(assetIDs []string) {
+	if len(assetIDs) == 0 {
+		return
+	}
+	drop := make(map[string]struct{}, len(assetIDs))
+	for _, id := range assetIDs {
+		drop[id] = struct{}{}
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.mode == PreviewModeAsset {
+		if _, removed := drop[s.assetID]; removed {
+			s.pauseLocked()
+			s.closeStandbyLocked()
+			s.closeActiveLocked()
+			s.assetID = ""
+			s.assetPos = 0
+			if s.timeline != nil && s.timeline.ClipCount() > 0 {
+				s.mode = PreviewModeTrack
+				s.syncTrackToTimeLocked(s.timeline.Playhead())
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// OnSourceReplaced swaps active or standby players to effectivePath when background preprocessing finishes,
+// preserving the current playhead/position and playing state.
+func (s *PreviewState) OnSourceReplaced(assetID, effectivePath string) {
+	if assetID == "" || effectivePath == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.standby != nil && s.standby.assetID == assetID {
+		s.closeStandbyLocked()
+	}
+	if s.active != nil && s.active.assetID == assetID && s.active.path != effectivePath {
+		wasPlaying := s.playing
+		if s.mode == PreviewModeAsset {
+			pos := s.assetPos
+			s.closeActiveLocked()
+			s.syncAssetToTimeLocked(pos)
+			if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
+				s.active.player.Play()
+			}
+		} else if s.timeline != nil {
+			pos := s.timeline.Playhead()
+			s.closeActiveLocked()
+			s.syncTrackToTimeLocked(pos)
+			if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
+				s.active.player.Play()
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// Tick advances continuous playback, flushes deferred scrub/pending seeks, pre-warms
+// upcoming clips, and performs seamless cross-clip boundary transitions.
+func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return false, 0
+	}
+
+	if s.scrubbing && s.scrubDeferred {
+		elapsed := now.Sub(s.lastScrubSeekAt)
+		if elapsed >= previewScrubThrottle {
+			s.scrubDeferred = false
+			s.lastScrubSeekAt = now
+			s.syncTrackToTimeLocked(s.scrubTarget)
+		} else {
+			return true, previewScrubThrottle - elapsed
+		}
+	}
+
+	if s.assetScrubbing && s.assetScrubDeferred {
+		elapsed := now.Sub(s.lastAssetScrubAt)
+		if elapsed >= previewScrubThrottle {
+			s.assetScrubDeferred = false
+			s.lastAssetScrubAt = now
+			s.syncAssetToTimeLocked(s.assetScrubTarget)
+		} else {
+			return true, previewScrubThrottle - elapsed
+		}
+	}
+
+	if !s.playing {
+		if s.active != nil {
+			if err := s.active.player.Err(); err != nil && s.playErr == "" {
+				s.playErr = err.Error()
+			}
+			if s.active.hasPendingSeek {
+				if s.flushPendingSeekLocked(s.active) {
+					return false, 0
+				}
+				return true, previewTickInterval
+			}
+		}
+		return false, 0
+	}
+
+	if s.mode == PreviewModeAsset {
+		return s.tickAssetLocked()
+	}
+	return s.tickTrackLocked()
+}
+
+// Close pauses and releases all active and standby video players.
+func (s *PreviewState) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.playing = false
+	s.closeStandbyLocked()
+	s.closeActiveLocked()
+	s.mu.Unlock()
+}
+
+func (s *PreviewState) tickAssetLocked() (bool, time.Duration) {
+	dur := s.assetDurationLocked(s.assetID)
+	if dur <= 0 {
+		s.pauseLocked()
+		return false, 0
+	}
+	if s.active == nil || s.active.assetID != s.assetID {
+		s.syncAssetToTimeLocked(s.assetPos)
+	}
+	if s.active == nil {
+		s.playing = false
+		return false, 0
+	}
+	if s.active.hasPendingSeek {
+		if s.flushPendingSeekLocked(s.active) {
+			s.active.player.Play()
+		}
+		return true, previewTickInterval
+	}
+	if err := s.active.player.Err(); err != nil {
+		s.playErr = err.Error()
+		s.pauseLocked()
+		return false, 0
+	}
+	if !s.active.player.Playing() && !s.active.player.Ended() {
+		s.active.player.Play()
+	}
+
+	pos := s.active.player.Position()
+	if s.active.player.Ended() || pos >= dur {
+		s.playing = false
+		s.active.player.Pause()
+		s.assetPos = dur
+		return false, 0
+	}
+	if pos >= s.assetPos || s.assetPos-pos >= previewMonotonicJitterGuard {
+		s.assetPos = min(max(pos, 0), dur)
+	}
+	return true, previewTickInterval
+}
+
+func (s *PreviewState) tickTrackLocked() (bool, time.Duration) {
+	if s.timeline == nil {
+		s.pauseLocked()
+		return false, 0
+	}
+	clips := s.timeline.Clips()
+	if len(clips) == 0 {
+		s.pauseLocked()
+		s.closeStandbyLocked()
+		s.closeActiveLocked()
+		return false, 0
+	}
+
+	total := s.timeline.TotalDuration()
+	playhead := s.timeline.Playhead()
+	loc, ok := s.timeline.MapTimelineToClip(playhead)
+	if !ok {
+		s.pauseLocked()
+		return false, 0
+	}
+
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.pauseLocked()
+		return false, 0
+	}
+	if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath {
+		s.syncTrackToLocationLocked(loc, effPath)
+	}
+	if s.active == nil {
+		s.playing = false
+		return false, 0
+	}
+
+	if s.active.hasPendingSeek {
+		if s.flushPendingSeekLocked(s.active) {
+			s.active.player.Play()
+		}
+		return true, previewTickInterval
+	}
+
+	if err := s.active.player.Err(); err != nil {
+		s.playErr = err.Error()
+		s.pauseLocked()
+		return false, 0
+	}
+
+	if !s.active.player.Playing() && !s.active.player.Ended() {
+		s.active.player.Play()
+	}
+
+	srcPos := s.active.player.Position()
+	ended := s.active.player.Ended()
+
+	if loc.ClipIndex+1 < len(clips) {
+		s.prewarmStandbyLocked(clips[loc.ClipIndex+1], s.active.path, loc.Clip.SourceOut-srcPos)
+	} else {
+		s.closeStandbyLocked()
+	}
+
+	if ended || srcPos >= loc.Clip.SourceOut {
+		if loc.ClipIndex+1 < len(clips) {
+			s.transitionToNextClipLocked(loc.Clip, clips[loc.ClipIndex+1], srcPos, ended)
+			return true, previewTickInterval
+		}
+		s.playing = false
+		s.active.player.Pause()
+		s.closeStandbyLocked()
+		s.timeline.SetPlayheadQuiet(total)
+		if !ended && srcPos > loc.Clip.SourceOut {
+			s.seekSlotLocked(s.active, loc.Clip.SourceOut)
+		}
+		return false, 0
+	}
+
+	clampedSrc := min(max(srcPos, loc.Clip.SourceIn), loc.Clip.SourceOut)
+	newPlayhead := loc.Clip.TimelineStart + (clampedSrc - loc.Clip.SourceIn)
+	if newPlayhead >= playhead || playhead-newPlayhead >= previewMonotonicJitterGuard {
+		s.timeline.SetPlayheadQuiet(newPlayhead)
+	}
+	return true, previewTickInterval
+}
+
+func (s *PreviewState) transitionToNextClipLocked(prevClip, nextClip timeline.Clip, prevSrcPos time.Duration, prevEnded bool) {
+	var overshoot time.Duration
+	if !prevEnded && prevSrcPos > prevClip.SourceOut {
+		maxOvershoot := time.Duration(float64(previewMaxBoundaryOvershoot) * max(s.rate, 1.0))
+		overshoot = min(prevSrcPos-prevClip.SourceOut, min(maxOvershoot, nextClip.Duration()))
+	}
+
+	nextTimelinePos := nextClip.TimelineStart + overshoot
+	nextSourcePos := nextClip.SourceIn + overshoot
+	s.timeline.SetPlayheadQuiet(nextTimelinePos)
+
+	nextPath, pathOK := s.effectiveAssetPath(nextClip.AssetID)
+	if !pathOK {
+		s.playing = false
+		if s.active != nil {
+			s.active.player.Pause()
+		}
+		return
+	}
+
+	// Same source file: reuse active player without closing/reopening.
+	if s.active != nil && s.active.path == nextPath {
+		s.active.clipID = nextClip.ID
+		s.active.assetID = nextClip.AssetID
+		if !prevEnded && absDuration(prevSrcPos-nextSourcePos) <= previewSameFileContiguousEps {
+			if !s.active.player.Playing() {
+				s.active.player.Play()
+			}
+			return
+		}
+		s.seekSlotLocked(s.active, nextSourcePos)
+		if !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		return
+	}
+
+	// Pre-warmed standby matches next clip: promote instantaneously.
+	if s.standby != nil && s.standby.path == nextPath {
+		s.closeActiveLocked()
+		s.active = s.standby
+		s.standby = nil
+		s.active.clipID = nextClip.ID
+		s.active.assetID = nextClip.AssetID
+		s.active.player.SetVolume(s.effectiveVolumeLocked())
+		s.active.player.SetRate(s.rate)
+		if s.active.seekApplied && absDuration(s.active.pendingSeek-nextSourcePos) <= previewStandbySeekTolerance {
+			s.active.hasPendingSeek = false
+			s.active.player.Play()
+			return
+		}
+		s.seekSlotLocked(s.active, nextSourcePos)
+		if !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		return
+	}
+
+	// Fallback: open next clip player fresh.
+	s.closeStandbyLocked()
+	s.closeActiveLocked()
+	slot, ok := s.openSlotLocked(nextPath, nextClip.ID, nextClip.AssetID)
+	if !ok {
+		s.playing = false
+		return
+	}
+	s.active = slot
+	s.seekSlotLocked(s.active, nextSourcePos)
+	if !s.active.hasPendingSeek {
+		s.active.player.Play()
+	}
+}
+
+func (s *PreviewState) prewarmStandbyLocked(nextClip timeline.Clip, activePath string, remaining time.Duration) {
+	lead := time.Duration(float64(previewPrewarmLead) * max(s.rate, 1.0))
+	if remaining > lead {
+		return
+	}
+	nextPath, ok := s.effectiveAssetPath(nextClip.AssetID)
+	if !ok || nextPath == activePath {
+		return
+	}
+	if s.standby != nil && (s.standby.path != nextPath || s.standby.clipID != nextClip.ID) {
+		s.closeStandbyLocked()
+	}
+	if s.standby == nil {
+		slot, opened := s.openSlotLocked(nextPath, nextClip.ID, nextClip.AssetID)
+		if !opened {
+			return
+		}
+		slot.pendingSeek = nextClip.SourceIn
+		slot.hasPendingSeek = true
+		slot.seekApplied = false
+		s.standby = slot
+	}
+	if !s.standby.seekApplied && (s.standby.player.Ready() || s.standby.player.Duration() > 0) {
+		s.standby.player.Seek(nextClip.SourceIn)
+		s.standby.pendingSeek = nextClip.SourceIn
+		s.standby.hasPendingSeek = false
+		s.standby.seekApplied = true
+	}
+}
+
+func (s *PreviewState) syncTrackToTimeLocked(t time.Duration) {
+	if s.timeline == nil {
+		return
+	}
+	clamped := s.timeline.SetPlayheadQuiet(t)
+	loc, ok := s.timeline.MapTimelineToClip(clamped)
+	if !ok {
+		s.closeStandbyLocked()
+		s.closeActiveLocked()
+		return
+	}
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.closeStandbyLocked()
+		s.closeActiveLocked()
+		return
+	}
+	s.syncTrackToLocationLocked(loc, effPath)
+}
+
+func (s *PreviewState) syncTrackToLocationLocked(loc timeline.ClipLocation, effPath string) {
+	if s.active != nil && s.active.path == effPath {
+		s.active.clipID = loc.Clip.ID
+		s.active.assetID = loc.Clip.AssetID
+		s.seekSlotLocked(s.active, loc.SourceTime)
+		return
+	}
+
+	if s.standby != nil && s.standby.path == effPath {
+		s.closeActiveLocked()
+		s.active = s.standby
+		s.standby = nil
+		s.active.clipID = loc.Clip.ID
+		s.active.assetID = loc.Clip.AssetID
+		s.active.player.SetVolume(s.effectiveVolumeLocked())
+		s.active.player.SetRate(s.rate)
+		s.seekSlotLocked(s.active, loc.SourceTime)
+		return
+	}
+
+	s.closeActiveLocked()
+	slot, ok := s.openSlotLocked(effPath, loc.Clip.ID, loc.Clip.AssetID)
+	if !ok {
+		return
+	}
+	s.active = slot
+	s.seekSlotLocked(s.active, loc.SourceTime)
+}
+
+func (s *PreviewState) syncAssetToTimeLocked(t time.Duration) {
+	if s.assetID == "" {
+		s.closeActiveLocked()
+		return
+	}
+	effPath, ok := s.effectiveAssetPath(s.assetID)
+	if !ok {
+		s.closeActiveLocked()
+		return
+	}
+	if s.active != nil && s.active.path == effPath && s.active.assetID == s.assetID {
+		s.seekSlotLocked(s.active, t)
+		return
+	}
+	s.closeActiveLocked()
+	slot, opened := s.openSlotLocked(effPath, "", s.assetID)
+	if !opened {
+		return
+	}
+	s.active = slot
+	s.seekSlotLocked(s.active, t)
+}
+
+func (s *PreviewState) openSlotLocked(path, clipID, assetID string) (*playerSlot, bool) {
+	p, err := s.opener(path)
+	if err != nil {
+		s.playErr = err.Error()
+		return nil, false
+	}
+	p.Pause()
+	p.SetVolume(s.effectiveVolumeLocked())
+	p.SetRate(s.rate)
+	return &playerSlot{
+		path:    path,
+		clipID:  clipID,
+		assetID: assetID,
+		player:  p,
+	}, true
+}
+
+func (s *PreviewState) seekSlotLocked(slot *playerSlot, target time.Duration) {
+	if slot == nil {
+		return
+	}
+	target = max(target, 0)
+	if slot.player.Ready() || slot.player.Duration() > 0 {
+		slot.player.Seek(target)
+		slot.hasPendingSeek = false
+		slot.pendingSeek = target
+		slot.seekApplied = true
+		return
+	}
+	slot.hasPendingSeek = true
+	slot.pendingSeek = target
+	slot.seekApplied = false
+}
+
+func (s *PreviewState) flushPendingSeekLocked(slot *playerSlot) bool {
+	if slot == nil || !slot.hasPendingSeek {
+		return true
+	}
+	if !slot.player.Ready() && slot.player.Duration() <= 0 {
+		return false
+	}
+	slot.player.Seek(slot.pendingSeek)
+	slot.player.SetRate(s.rate)
+	slot.hasPendingSeek = false
+	slot.seekApplied = true
+	return true
+}
+
+func (s *PreviewState) pauseLocked() {
+	s.playing = false
+	if s.active != nil {
+		s.active.player.Pause()
+	}
+}
+
+func (s *PreviewState) closeActiveLocked() {
+	if s.active != nil {
+		s.active.player.Pause()
+		s.active.player.Close()
+		s.active = nil
+	}
+}
+
+func (s *PreviewState) closeStandbyLocked() {
+	if s.standby != nil {
+		s.standby.player.Pause()
+		s.standby.player.Close()
+		s.standby = nil
+	}
+}
+
+func (s *PreviewState) applyVolumeLocked() {
+	vol := s.effectiveVolumeLocked()
+	if s.active != nil {
+		s.active.player.SetVolume(vol)
+	}
+	if s.standby != nil {
+		s.standby.player.SetVolume(vol)
+	}
+}
+
+func (s *PreviewState) effectiveVolumeLocked() float64 {
+	if s.muted {
+		return 0
+	}
+	return s.volume
+}
+
+func (s *PreviewState) effectiveAssetPath(assetID string) (string, bool) {
+	if s.pool == nil || assetID == "" {
+		return "", false
+	}
+	a, ok := s.pool.AssetByID(assetID)
+	if !ok || !assetEligibleForTimeline(a) {
+		return "", false
+	}
+	eff := a.EffectivePath()
+	if eff == "" {
+		return "", false
+	}
+	return eff, true
+}
+
+func (s *PreviewState) assetDurationLocked(assetID string) time.Duration {
+	if s.pool == nil || assetID == "" {
+		return 0
+	}
+	a, ok := s.pool.AssetByID(assetID)
+	if !ok || !assetEligibleForTimeline(a) {
+		return 0
+	}
+	return a.Probe.Duration
+}
+
+func (s *PreviewState) assetFPSLocked(assetID string) float64 {
+	if s.pool == nil || assetID == "" {
+		return 0
+	}
+	a, ok := s.pool.AssetByID(assetID)
+	if !ok {
+		return 0
+	}
+	return media.EffectiveFPS(a.Probe)
+}
+
+func (s *PreviewState) activeVideoSnapshot() (vp *mygoui.VideoPlayer, ready bool, playing bool, playErr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	playing = s.playing
+	playErr = s.playErr
+	if s.active == nil {
+		return nil, false, playing, playErr
+	}
+	ready = s.active.player.Ready()
+	if err := s.active.player.Err(); err != nil && playErr == "" {
+		playErr = err.Error()
+	}
+	vp = s.active.player.VideoPlayer()
+	return vp, ready, playing, playErr
+}
+
+func (s *PreviewState) invalidate() {
+	if s.onInvalidate != nil {
+		s.onInvalidate()
+	}
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}

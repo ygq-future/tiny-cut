@@ -1,0 +1,1019 @@
+package ui
+
+import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	mygoui "github.com/egoist/mygo/ui"
+
+	"tiny-cut/internal/i18n"
+	"tiny-cut/internal/media"
+	"tiny-cut/internal/settings"
+	"tiny-cut/internal/timeline"
+	"tiny-cut/internal/ui/theme"
+)
+
+type fakePreviewPlayer struct {
+	mu       sync.Mutex
+	path     string
+	ready    bool
+	playing  bool
+	ended    bool
+	err      error
+	duration time.Duration
+	position time.Duration
+	volume   float64
+	rate     float64
+	w, h     int
+	closed   bool
+
+	seeks       []time.Duration
+	playCalls   int
+	pauseCalls  int
+	volumeCalls []float64
+	closeCalls  int
+}
+
+func newFakePreviewPlayer(path string, dur time.Duration, ready bool) *fakePreviewPlayer {
+	return &fakePreviewPlayer{
+		path:     path,
+		duration: dur,
+		ready:    ready,
+		volume:   1.0,
+		rate:     1.0,
+		w:        1920,
+		h:        1080,
+	}
+}
+
+func (p *fakePreviewPlayer) Play() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.playCalls++
+	if !p.closed && p.err == nil {
+		p.playing = true
+		p.ended = false
+	}
+}
+
+func (p *fakePreviewPlayer) Pause() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pauseCalls++
+	p.playing = false
+}
+
+func (p *fakePreviewPlayer) Playing() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.playing
+}
+
+func (p *fakePreviewPlayer) Ended() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ended
+}
+
+func (p *fakePreviewPlayer) Ready() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ready
+}
+
+func (p *fakePreviewPlayer) Buffering() bool { return false }
+
+func (p *fakePreviewPlayer) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+func (p *fakePreviewPlayer) Duration() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.duration
+}
+
+func (p *fakePreviewPlayer) Position() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.position
+}
+
+func (p *fakePreviewPlayer) Seek(d time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	p.seeks = append(p.seeks, d)
+	p.position = d
+	if p.duration > 0 && d >= p.duration {
+		p.ended = true
+	} else {
+		p.ended = false
+	}
+}
+
+func (p *fakePreviewPlayer) SetVolume(v float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.volume = v
+	p.volumeCalls = append(p.volumeCalls, v)
+}
+
+func (p *fakePreviewPlayer) Volume() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.volume
+}
+
+func (p *fakePreviewPlayer) SetRate(r float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rate = r
+}
+
+func (p *fakePreviewPlayer) Rate() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rate
+}
+
+func (p *fakePreviewPlayer) Size() (w, h int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.w, p.h
+}
+
+func (p *fakePreviewPlayer) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closeCalls++
+	p.closed = true
+	p.playing = false
+}
+
+func (p *fakePreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return nil }
+
+func (p *fakePreviewPlayer) setPosition(pos time.Duration) {
+	p.mu.Lock()
+	p.position = pos
+	p.mu.Unlock()
+}
+
+func (p *fakePreviewPlayer) setReady(ready bool, dur time.Duration) {
+	p.mu.Lock()
+	p.ready = ready
+	if dur > 0 {
+		p.duration = dur
+	}
+	p.mu.Unlock()
+}
+
+func (p *fakePreviewPlayer) seekCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.seeks)
+}
+
+func (p *fakePreviewPlayer) lastSeek() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.seeks) == 0 {
+		return -1
+	}
+	return p.seeks[len(p.seeks)-1]
+}
+
+func (p *fakePreviewPlayer) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+type fakePlayerFactory struct {
+	mu           sync.Mutex
+	durations    map[string]time.Duration
+	initialReady bool
+	opened       []*fakePreviewPlayer
+	openCounts   map[string]int
+}
+
+func newFakePlayerFactory(durations map[string]time.Duration, initialReady bool) *fakePlayerFactory {
+	return &fakePlayerFactory{
+		durations:    durations,
+		initialReady: initialReady,
+		openCounts:   make(map[string]int),
+	}
+}
+
+func (f *fakePlayerFactory) open(path string) (PreviewPlayer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dur := 10 * time.Second
+	if d, ok := f.durations[path]; ok {
+		dur = d
+	} else if d, ok := f.durations[filepath.Base(path)]; ok {
+		dur = d
+	}
+	p := newFakePreviewPlayer(path, dur, f.initialReady)
+	f.opened = append(f.opened, p)
+	f.openCounts[path]++
+	return p, nil
+}
+
+func (f *fakePlayerFactory) openedByBase(base string) []*fakePreviewPlayer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*fakePreviewPlayer
+	for _, p := range f.opened {
+		if filepath.Base(p.path) == base {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func stubPreviewOpener(path string) (PreviewPlayer, error) {
+	return newFakePreviewPlayer(path, 10*time.Second, true), nil
+}
+
+func setupPreviewTestShell(t *testing.T, specs map[string]media.ProbeResult, factory *fakePlayerFactory) (*ShellState, *media.Pool) {
+	t.Helper()
+	srcDir := t.TempDir()
+	allPaths := make([]string, 0, len(specs))
+	for name := range specs {
+		p := filepath.Join(srcDir, name)
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		allPaths = append(allPaths, p)
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     2,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			if spec, ok := specs[filepath.Base(filePath)]; ok {
+				return spec, nil
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	t.Cleanup(pool.Close)
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    t.TempDir(),
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+		OpenVideo:   factory.open,
+	})
+	t.Cleanup(shell.Close)
+
+	shell.MediaBin().ImportPaths(allPaths, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle failed: %v", err)
+	}
+	return shell, pool
+}
+
+func assetIDByBaseName(pool *media.Pool, name string) string {
+	for _, a := range pool.Snapshot() {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+func TestPreview_CrossClipSeamlessPlaybackAndEndAutoPause(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 12 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 12 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+
+	// Clip A: [2s, 7s] (5s) -> Clip B: [1s, 5s] (4s) -> Clip C (same file b.mp4 contiguous): [5s, 8s] (3s). Total = 12s.
+	shell.Timeline().track.Append(
+		timeline.ClipInput{AssetID: idA, Name: "a.mp4", SourceDuration: 10 * time.Second, SourceIn: 2 * time.Second, SourceOut: 7 * time.Second},
+		timeline.ClipInput{AssetID: idB, Name: "b.mp4", SourceDuration: 12 * time.Second, SourceIn: 1 * time.Second, SourceOut: 5 * time.Second},
+		timeline.ClipInput{AssetID: idB, Name: "b.mp4", SourceDuration: 12 * time.Second, SourceIn: 5 * time.Second, SourceOut: 8 * time.Second},
+	)
+	shell.Preview().OnTimelineChanged()
+
+	now := time.Unix(1000, 0)
+	shell.Preview().Play()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected preview to be playing")
+	}
+
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) != 1 {
+		t.Fatalf("expected 1 player opened for a.mp4, got %d", len(aPlayers))
+	}
+	pA := aPlayers[0]
+	if pA.lastSeek() != 2*time.Second || !pA.Playing() {
+		t.Fatalf("expected Clip A player seeked to SourceIn 2s and playing, got seek=%v playing=%v", pA.lastSeek(), pA.Playing())
+	}
+
+	// Advance inside Clip A (3.5s -> timeline 1.5s, then 5.5s -> timeline 3.5s, which triggers standby prewarm).
+	pA.setPosition(3500 * time.Millisecond)
+	shell.Preview().Tick(now.Add(16 * time.Millisecond))
+	if got := shell.Timeline().Playhead(); got != 1500*time.Millisecond {
+		t.Fatalf("expected playhead 1.5s, got %v", got)
+	}
+	if len(factory.openedByBase("b.mp4")) != 0 {
+		t.Fatal("expected standby b.mp4 not to prewarm while >2s from SourceOut")
+	}
+
+	pA.setPosition(5500 * time.Millisecond)
+	shell.Preview().Tick(now.Add(32 * time.Millisecond))
+	if got := shell.Timeline().Playhead(); got != 3500*time.Millisecond {
+		t.Fatalf("expected playhead 3.5s, got %v", got)
+	}
+	bPlayers := factory.openedByBase("b.mp4")
+	if len(bPlayers) != 1 {
+		t.Fatalf("expected standby b.mp4 prewarmed once within 2s of SourceOut, got %d opens", len(bPlayers))
+	}
+	pB := bPlayers[0]
+	if pB.lastSeek() != 1*time.Second || pB.Playing() {
+		t.Fatalf("expected standby b.mp4 paused and pre-seeked to 1s, got seek=%v playing=%v", pB.lastSeek(), pB.Playing())
+	}
+
+	// Cross Clip A's SourceOut (7.01s) -> seamless promotion of standby b.mp4 without reopening.
+	pA.setPosition(7010 * time.Millisecond)
+	shell.Preview().Tick(now.Add(48 * time.Millisecond))
+
+	if !shell.Preview().Playing() {
+		t.Fatal("expected playback to continue seamlessly across Clip A -> Clip B")
+	}
+	if !pA.isClosed() {
+		t.Fatal("expected old Clip A player to be closed on handoff")
+	}
+	if len(factory.openedByBase("b.mp4")) != 1 {
+		t.Fatalf("expected standby b.mp4 reused without reopening, got %d opens", len(factory.openedByBase("b.mp4")))
+	}
+	if !pB.Playing() {
+		t.Fatal("expected promoted Clip B player to start playing immediately")
+	}
+	if got := shell.Timeline().Playhead(); got != 5010*time.Millisecond {
+		t.Fatalf("expected continuous monotonic playhead 5.01s across boundary, got %v", got)
+	}
+
+	// Advance within Clip B up to 4.98s -> timeline 8.98s.
+	pB.setPosition(4980 * time.Millisecond)
+	shell.Preview().Tick(now.Add(64 * time.Millisecond))
+	if got := shell.Timeline().Playhead(); got != 8980*time.Millisecond {
+		t.Fatalf("expected playhead 8.98s in Clip B, got %v", got)
+	}
+
+	// Cross Clip B -> contiguous Clip C (b.mp4 SourceIn=5s) -> same player keeps playing with no reopen or extra seek.
+	seeksBeforeC := pB.seekCount()
+	pB.setPosition(5005 * time.Millisecond)
+	shell.Preview().Tick(now.Add(80 * time.Millisecond))
+	if len(factory.openedByBase("b.mp4")) != 1 || pB.isClosed() || !pB.Playing() {
+		t.Fatal("expected same player to continue seamlessly across contiguous same-file Clip B -> Clip C")
+	}
+	if pB.seekCount() != seeksBeforeC {
+		t.Fatalf("expected zero seek glitches for contiguous same-file Clip B -> Clip C, seeks went %d -> %d", seeksBeforeC, pB.seekCount())
+	}
+	if got := shell.Timeline().Playhead(); got != 9005*time.Millisecond {
+		t.Fatalf("expected playhead 9.005s at Clip C transition, got %v", got)
+	}
+
+	// Reach end of Clip C (SourceOut=8s) -> auto-pause cleanly at TotalDuration() = 12s.
+	pB.setPosition(8020 * time.Millisecond)
+	needNext, _ := shell.Preview().Tick(now.Add(96 * time.Millisecond))
+	if needNext {
+		t.Fatal("expected Tick to return needNext=false after auto-pausing at timeline end")
+	}
+	if shell.Preview().Playing() || pB.Playing() {
+		t.Fatal("expected playback to auto-pause at timeline end")
+	}
+	if got := shell.Timeline().Playhead(); got != 12*time.Second {
+		t.Fatalf("expected playhead clamped at TotalDuration 12s, got %v", got)
+	}
+
+	// Pressing Play again while at TotalDuration rewinds to 0s and plays Clip A from SourceIn=2s.
+	shell.Preview().Play()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Play at end to rewind and start playing")
+	}
+	if got := shell.Timeline().Playhead(); got != 0 {
+		t.Fatalf("expected playhead rewound to 0s, got %v", got)
+	}
+	aPlayers = factory.openedByBase("a.mp4")
+	if len(aPlayers) != 2 || aPlayers[1].lastSeek() != 2*time.Second || !aPlayers[1].Playing() {
+		t.Fatalf("expected Clip A reopened at SourceIn 2s and playing on replay, opens=%d", len(aPlayers))
+	}
+}
+
+func TestPreview_ScrubThrottleAndExactReleaseSeek(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	shell.Timeline().track.Append(
+		timeline.ClipInput{AssetID: idA, Name: "a.mp4", SourceDuration: 10 * time.Second},
+		timeline.ClipInput{AssetID: idB, Name: "b.mp4", SourceDuration: 10 * time.Second},
+	)
+	shell.Preview().OnTimelineChanged()
+
+	t0 := time.Unix(2000, 0)
+	pA := factory.openedByBase("a.mp4")[0]
+	baseSeeks := pA.seekCount()
+
+	// Press at t=1s (0ms elapsed): seeks immediately.
+	shell.Preview().BeginTrackScrub(1*time.Second, t0)
+	if pA.seekCount() != baseSeeks+1 || pA.lastSeek() != 1*time.Second {
+		t.Fatalf("expected immediate seek to 1s on scrub start, seeks=%v", pA.seeks)
+	}
+
+	// Rapid moves at +10ms, +20ms, +30ms (< 40ms throttle): playhead updates immediately, decoder Seek throttled.
+	shell.Preview().UpdateTrackScrub(2*time.Second, t0.Add(10*time.Millisecond))
+	shell.Preview().UpdateTrackScrub(3*time.Second, t0.Add(20*time.Millisecond))
+	shell.Preview().UpdateTrackScrub(4*time.Second, t0.Add(30*time.Millisecond))
+	if shell.Timeline().Playhead() != 4*time.Second {
+		t.Fatalf("expected playhead UI to track 4s immediately during throttle, got %v", shell.Timeline().Playhead())
+	}
+	if pA.seekCount() != baseSeeks+1 {
+		t.Fatalf("expected decoder seeks throttled during <40ms drag moves, got %d seeks (%v)", pA.seekCount()-baseSeeks, pA.seeks)
+	}
+
+	// Move at +40ms: dispatches throttled seek to 5s.
+	shell.Preview().UpdateTrackScrub(5*time.Second, t0.Add(40*time.Millisecond))
+	if pA.seekCount() != baseSeeks+2 || pA.lastSeek() != 5*time.Second {
+		t.Fatalf("expected throttled seek at 40ms to 5s, got seeks=%v", pA.seeks)
+	}
+
+	// Release at +50ms (only 10ms after last throttled seek!) crossing into Clip B (13.25s -> Clip B 3.25s):
+	// EndTrackScrub must unconditionally dispatch an exact seek!
+	shell.Preview().EndTrackScrub(13250*time.Millisecond, t0.Add(50*time.Millisecond))
+	bPlayers := factory.openedByBase("b.mp4")
+	if len(bPlayers) != 1 || bPlayers[0].lastSeek() != 3250*time.Millisecond {
+		t.Fatalf("expected unconditional exact seek to Clip B 3.25s on release, bPlayers=%d", len(bPlayers))
+	}
+	if shell.Timeline().Playhead() != 13250*time.Millisecond {
+		t.Fatalf("expected final playhead 13.25s, got %v", shell.Timeline().Playhead())
+	}
+}
+
+func TestPreview_ShortcutsSteppingJumpVolumeAndMute(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a30.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b60.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 60, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a30.mp4": 10 * time.Second,
+		"b60.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idA := assetIDByBaseName(pool, "a30.mp4")
+	idB := assetIDByBaseName(pool, "b60.mp4")
+	shell.Timeline().AppendAsset(idA)
+	shell.Timeline().AppendAsset(idB)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Mute button silences effective volume to 0 while keeping stored volume=1, and does NOT steal Space focus.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewMute)); err != nil {
+		t.Fatalf("click mute failed: %v", err)
+	}
+	if !shell.Preview().Muted() || shell.Preview().EffectiveVolume() != 0 || shell.Preview().Volume() != 1.0 {
+		t.Fatalf("unexpected mute state: muted=%v eff=%v vol=%v", shell.Preview().Muted(), shell.Preview().EffectiveVolume(), shell.Preview().Volume())
+	}
+
+	// Space toggles play immediately after clicking Mute button.
+	tester.Key(0, mygoui.KeySpace)
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Space to start playback even after clicking Mute button")
+	}
+
+	// Space auto-repeat does not flicker Play/Pause.
+	tester.KeyRepeat(0, mygoui.KeySpace)
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Space auto-repeat not to toggle playback")
+	}
+
+	// Unmute restores full volume to active player.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewUnmute)); err != nil {
+		t.Fatalf("click unmute failed: %v", err)
+	}
+	if shell.Preview().Muted() || shell.Preview().EffectiveVolume() != 1.0 {
+		t.Fatalf("expected unmute to restore volume 1.0, got muted=%v eff=%v", shell.Preview().Muted(), shell.Preview().EffectiveVolume())
+	}
+
+	// Drag volume slider left to set partial volume.
+	volRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewVolume))
+	if !ok {
+		t.Fatal("expected volume slider in transport bar")
+	}
+	volMidY := volRect.Y + volRect.H*0.5
+	tester.Press(volRect.X+volRect.W-6, volMidY)
+	tester.Move(volRect.X+6+(volRect.W-12)*0.4, volMidY)
+	tester.Release(volRect.X+6+(volRect.W-12)*0.4, volMidY)
+	tester.Frame()
+	if vol := shell.Preview().Volume(); vol <= 0.25 || vol >= 0.55 {
+		t.Fatalf("expected dragged volume around 0.4, got %v", vol)
+	}
+
+	// Space pauses playback.
+	tester.Key(0, mygoui.KeySpace)
+	if shell.Preview().Playing() {
+		t.Fatal("expected Space to pause playback")
+	}
+
+	// Single-frame step forward (30fps) and backward.
+	shell.Timeline().SetPlayhead(0)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyRight)
+	want30 := timeline.FrameDuration(30)
+	if got := shell.Timeline().Playhead(); got != want30 {
+		t.Fatalf("expected KeyRight step by 30fps frame (%v), got %v", want30, got)
+	}
+	tester.Key(0, mygoui.KeyLeft)
+	if got := shell.Timeline().Playhead(); got != 0 {
+		t.Fatalf("expected KeyLeft step back to 0, got %v", got)
+	}
+
+	// Shift + Right / Left jumps ±5s across clip boundary (0 -> 5s -> 10s -> 15s -> 10s).
+	tester.Key(mygoui.Shift, mygoui.KeyRight)
+	tester.Key(mygoui.Shift, mygoui.KeyRight)
+	tester.Key(mygoui.Shift, mygoui.KeyRight)
+	if got := shell.Timeline().Playhead(); got != 15*time.Second {
+		t.Fatalf("expected 3x Shift+Right to jump to 15s in Clip B, got %v", got)
+	}
+	// Step forward inside 60fps Clip B uses 60fps frame duration.
+	tester.Key(0, mygoui.KeyRight)
+	want60 := 15*time.Second + timeline.FrameDuration(60)
+	if got := shell.Timeline().Playhead(); got != want60 {
+		t.Fatalf("expected KeyRight in 60fps Clip B to land at %v, got %v", want60, got)
+	}
+
+	// Step across boundary backwards (10s - 1 frame lands back in Clip A).
+	shell.Timeline().SetPlayhead(10 * time.Second)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyLeft)
+	if got := shell.Timeline().Playhead(); got >= 10*time.Second {
+		t.Fatalf("expected KeyLeft at 10s boundary to step back into Clip A, got %v", got)
+	}
+}
+
+func TestPreview_DualModeAssetAndTrackSwitching(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"clip_one.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"clip_two.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 8 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"clip_one.mp4": 10 * time.Second,
+		"clip_two.mp4": 8 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idOne := assetIDByBaseName(pool, "clip_one.mp4")
+	shell.Timeline().AppendAsset(idOne)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Default mode is Track Preview showing clip_one.mp4.
+	if shell.Preview().Mode() != PreviewModeTrack {
+		t.Fatalf("expected initial mode PreviewModeTrack, got %v", shell.Preview().Mode())
+	}
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewTrackClip, "clip_one.mp4")) {
+		t.Fatalf("expected track badge for clip_one.mp4; texts=%v", tester.Texts())
+	}
+
+	// Single-click clip_two.mp4 in left MediaBin -> enters Asset Mode with clear status badge.
+	if err := tester.Click("clip_two.mp4"); err != nil {
+		t.Fatalf("click clip_two.mp4 failed: %v", err)
+	}
+	if shell.Preview().Mode() != PreviewModeAsset {
+		t.Fatalf("expected PreviewModeAsset after clicking media card, got %v", shell.Preview().Mode())
+	}
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewAssetMode, "clip_two.mp4")) {
+		t.Fatalf("expected asset preview badge for clip_two.mp4; texts=%v", tester.Texts())
+	}
+
+	// Jump +5s inside standalone Asset Mode and verify timeline playhead is untouched.
+	tester.Key(mygoui.Shift, mygoui.KeyRight)
+	pos, total := shell.Preview().CurrentTime()
+	if pos != 5*time.Second || total != 8*time.Second {
+		t.Fatalf("expected asset mode time 5s/8s, got %v/%v", pos, total)
+	}
+	if shell.Timeline().Playhead() != 0 {
+		t.Fatalf("expected timeline playhead untouched at 0 during asset preview, got %v", shell.Timeline().Playhead())
+	}
+
+	// Click bottom timeline ruler -> immediately switches back to Track Mode.
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected timeline Fit button")
+	}
+	tester.ClickAt(theme.Spacing.SidebarDefaultWidth+180, fitRect.Y+fitRect.H+theme.Spacing.TimelineRulerHeight*0.5)
+	tester.Frame()
+
+	if shell.Preview().Mode() != PreviewModeTrack {
+		t.Fatalf("expected timeline interaction to switch back to PreviewModeTrack, got %v", shell.Preview().Mode())
+	}
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewTrackClip, "clip_one.mp4")) {
+		t.Fatalf("expected track preview badge restored after clicking timeline; texts=%v", tester.Texts())
+	}
+}
+
+func TestPreview_SourceReplacementPreservesPosition(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := t.TempDir()
+	srcPath := filepath.Join(srcDir, "clip.mkv")
+	if err := os.WriteFile(srcPath, []byte("mkv"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(cacheDir, "preprocessed", "preprocessed.mp4")
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"clip.mkv":         10 * time.Second,
+		"preprocessed.mp4": 10 * time.Second,
+	}, true)
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           1,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			health := media.HealthRemux
+			if filePath == newPath {
+				health = media.HealthNative
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: health,
+			}, nil
+		},
+		PreprocessFunc: func(_ context.Context, _ media.PreprocessRequest, _ func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			return media.PreprocessResult{OutputPath: newPath, Mode: media.PreprocessRemux, Encoder: "copy"}, nil
+		},
+		OnSourceReplaced: func(assetID, effectivePath string) {
+			if shell != nil {
+				shell.Preview().OnSourceReplaced(assetID, effectivePath)
+			}
+		},
+	})
+	t.Cleanup(pool.Close)
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    cacheDir,
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+		OpenVideo:   factory.open,
+	})
+	t.Cleanup(shell.Close)
+
+	shell.MediaBin().ImportPaths([]string{srcPath}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	id := assetIDByBaseName(pool, "clip.mkv")
+	shell.Timeline().AppendAsset(id)
+	shell.Timeline().SetPlayhead(4 * time.Second)
+	shell.Preview().Play()
+
+	oldOpened := factory.openedByBase("clip.mkv")
+	if len(oldOpened) != 1 {
+		t.Fatalf("expected original clip.mkv player open before preprocess replacement, got %d", len(oldOpened))
+	}
+
+	if !pool.PreprocessAsset(id) {
+		t.Fatal("expected PreprocessAsset to enqueue clip.mkv")
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !oldOpened[0].isClosed() {
+		t.Fatal("expected old clip.mkv player to be closed on source replacement")
+	}
+	replaced := factory.openedByBase("preprocessed.mp4")
+	if len(replaced) != 1 {
+		t.Fatalf("expected preprocessed.mp4 player opened on source replacement, got %d", len(replaced))
+	}
+	if replaced[0].lastSeek() != 4*time.Second || !replaced[0].Playing() {
+		t.Fatalf("expected replaced player seeked to 4s and playing, got seek=%v playing=%v", replaced[0].lastSeek(), replaced[0].Playing())
+	}
+	if got := shell.Timeline().Playhead(); got != 4*time.Second {
+		t.Fatalf("expected playhead preserved at 4s during OnSourceReplaced, got %v", got)
+	}
+	if !shell.Preview().Playing() {
+		t.Fatal("expected playing state preserved across OnSourceReplaced")
+	}
+}
+
+func TestPreview_EarlySeekDeferredUntilPlayerReady(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"trimmed.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 20 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"trimmed.mp4": 0, // initialReady=false and Duration()=0 simulates HAVE_NOTHING
+	}, false)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	id := assetIDByBaseName(pool, "trimmed.mp4")
+	shell.Timeline().track.Append(timeline.ClipInput{
+		AssetID:        id,
+		Name:           "trimmed.mp4",
+		SourceDuration: 20 * time.Second,
+		SourceIn:       6 * time.Second,
+		SourceOut:      12 * time.Second,
+	})
+	shell.Preview().OnTimelineChanged()
+	shell.Preview().Play()
+
+	p := factory.openedByBase("trimmed.mp4")[0]
+	if p.seekCount() != 0 {
+		t.Fatalf("expected Seek(SourceIn) deferred while player not ready and duration=0, got %v", p.seeks)
+	}
+	if p.Playing() {
+		t.Fatal("expected Play() held while initial SourceIn seek is pending so audio does not burst from t=0")
+	}
+
+	// Player becomes ready -> Tick flushes deferred Seek(6s) and starts playback.
+	p.setReady(true, 20*time.Second)
+	shell.Preview().Tick(time.Unix(3000, 0))
+	if p.seekCount() != 1 || p.lastSeek() != 6*time.Second {
+		t.Fatalf("expected pending seek 6s flushed once ready, got seeks=%v", p.seeks)
+	}
+	if !p.Playing() {
+		t.Fatal("expected playback to begin immediately after deferred seek flushes")
+	}
+}
+
+func TestPreview_CtrlFineJumpAndPlaybackRate(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 6 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 6 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 6 * time.Second,
+		"b.mp4": 6 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	shell.Timeline().AppendAsset(idA)
+	shell.Timeline().AppendAsset(idB)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Default rate is 1.0x.
+	if !tester.HasText("1.0x") {
+		t.Fatalf("expected 1.0x speed trigger in control bar; texts=%v", tester.Texts())
+	}
+
+	// Ctrl + Right jumps +1s across boundary (0 -> 5s -> 6s -> 7s in Clip B).
+	shell.Timeline().SetPlayhead(5 * time.Second)
+	tester.Frame()
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	if got := shell.Timeline().Playhead(); got != 7*time.Second {
+		t.Fatalf("expected 2x Ctrl+Right from 5s to jump to 7s in Clip B, got %v", got)
+	}
+
+	// Ctrl + Left jumps -1s back across boundary to 5s in Clip A, and clamps cleanly at 0.
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	if got := shell.Timeline().Playhead(); got != 5*time.Second {
+		t.Fatalf("expected 2x Ctrl+Left from 7s to jump to 5s in Clip A, got %v", got)
+	}
+	shell.Timeline().SetPlayhead(400 * time.Millisecond)
+	tester.Frame()
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	if got := shell.Timeline().Playhead(); got != 0 {
+		t.Fatalf("expected Ctrl+Left near start to clamp to 0, got %v", got)
+	}
+
+	// Ctrl + Right preserves playing state while playing.
+	tester.Key(0, mygoui.KeySpace)
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Space to start playback")
+	}
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	if !shell.Preview().Playing() || shell.Timeline().Playhead() != 1*time.Second {
+		t.Fatalf("expected playing state preserved and playhead 1s after Ctrl+Right, playing=%v pos=%v",
+			shell.Preview().Playing(), shell.Timeline().Playhead())
+	}
+	tester.Key(0, mygoui.KeySpace)
+
+	// Open speed popover (smooth enter animation), select 1.5x, verify exit transition completes.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewSpeed)); err != nil {
+		t.Fatalf("click speed trigger failed: %v", err)
+	}
+	if !tester.FramePending() {
+		t.Fatal("expected speed popover open transition frame pending")
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	for _, wantOpt := range []string{"0.5x", "0.75x", "1.5x", "3.0x", "4.0x"} {
+		if !tester.HasText(wantOpt) {
+			t.Fatalf("expected speed popover option %s; texts=%v", wantOpt, tester.Texts())
+		}
+	}
+	if err := tester.Click("1.5x"); err != nil {
+		t.Fatalf("click 1.5x option failed: %v", err)
+	}
+	if shell.Preview().Rate() != 1.5 {
+		t.Fatalf("expected PreviewState.Rate() = 1.5, got %v", shell.Preview().Rate())
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	pA := aPlayers[len(aPlayers)-1]
+	if pA.Rate() != 1.5 {
+		t.Fatalf("expected active player rate 1.5, got %v", pA.Rate())
+	}
+	if !tester.FramePending() {
+		t.Fatal("expected speed popover close transition frame pending")
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if tester.HasText("0.75x") {
+		t.Fatal("expected speed popover to finish closing after exit animation")
+	}
+
+	// Select 2.0x and verify prewarmed standby & cross-clip handoff inherit 2.0x rate,
+	// and keyboard shortcuts (Space, Ctrl+Right) still work without focus loss.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewSpeed)); err != nil {
+		t.Fatalf("reopen speed popover failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if err := tester.Click("2.0x"); err != nil {
+		t.Fatalf("click 2.0x option failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if shell.Preview().Rate() != 2.0 || pA.Rate() != 2.0 {
+		t.Fatalf("expected rate 2.0 on preview and active player, got preview=%v player=%v", shell.Preview().Rate(), pA.Rate())
+	}
+
+	tester.Key(0, mygoui.KeySpace)
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Space shortcut to keep working after selecting speed preset")
+	}
+	// At 2.0x rate, scaled prewarm lead (4s) prewarms Clip B while 3.5s from end.
+	pA.setPosition(2500 * time.Millisecond)
+	now := time.Unix(4000, 0)
+	shell.Preview().Tick(now)
+	bPlayers := factory.openedByBase("b.mp4")
+	if len(bPlayers) == 0 {
+		t.Fatal("expected standby b.mp4 prewarmed with 2.0x scaled lead")
+	}
+	standbyB := bPlayers[len(bPlayers)-1]
+	if standbyB.Rate() != 2.0 {
+		t.Fatalf("expected prewarmed standby player to inherit 2.0x rate, got %v", standbyB.Rate())
+	}
+
+	// Handoff across Clip A -> Clip B keeps 2.0x rate on promoted player.
+	pA.setPosition(6010 * time.Millisecond)
+	shell.Preview().Tick(now.Add(16 * time.Millisecond))
+	if standbyB.Rate() != 2.0 || !standbyB.Playing() {
+		t.Fatalf("expected promoted Clip B player playing at 2.0x, rate=%v playing=%v", standbyB.Rate(), standbyB.Playing())
+	}
+	tester.Key(0, mygoui.KeySpace)
+
+	// Asset mode also supports Ctrl + Left / Right 1s fine jump.
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 in media bin failed: %v", err)
+	}
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	pos, _ := shell.Preview().CurrentTime()
+	if pos != 1*time.Second {
+		t.Fatalf("expected Ctrl+Right in Asset Mode to seek to 1s, got %v", pos)
+	}
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	pos, _ = shell.Preview().CurrentTime()
+	if pos != 0 {
+		t.Fatalf("expected Ctrl+Left in Asset Mode to seek back to 0, got %v", pos)
+	}
+
+	// Rate normalization & bounds clamping.
+	shell.Preview().SetRate(0)
+	if shell.Preview().Rate() != 1.0 {
+		t.Fatalf("expected SetRate(0) fallback to 1.0, got %v", shell.Preview().Rate())
+	}
+	shell.Preview().SetRate(math.NaN())
+	if shell.Preview().Rate() != 1.0 {
+		t.Fatalf("expected SetRate(NaN) fallback to 1.0, got %v", shell.Preview().Rate())
+	}
+	shell.Preview().SetRate(0.05)
+	if shell.Preview().Rate() != previewMinRate {
+		t.Fatalf("expected SetRate(0.05) clamped to %v, got %v", previewMinRate, shell.Preview().Rate())
+	}
+	shell.Preview().SetRate(10.0)
+	if shell.Preview().Rate() != previewMaxRate {
+		t.Fatalf("expected SetRate(10.0) clamped to %v, got %v", previewMaxRate, shell.Preview().Rate())
+	}
+
+	// Ctrl + Up / Down steps through 0.5 -> 0.75 -> 1.0 -> 1.25 -> 1.5 -> 2.0 -> 3.0 -> 4.0 and back.
+	shell.Preview().SetRate(0.5)
+	tester.Frame()
+	wantUp := []float64{0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 4.0}
+	for _, want := range wantUp {
+		tester.Key(mygoui.Ctrl, mygoui.KeyUp)
+		if got := shell.Preview().Rate(); got != want {
+			t.Fatalf("expected Ctrl+Up to step rate to %v, got %v", want, got)
+		}
+	}
+	wantDown := []float64{3.0, 2.0, 1.5, 1.25, 1.0, 0.75, 0.5, 0.5}
+	for _, want := range wantDown {
+		tester.Key(mygoui.Ctrl, mygoui.KeyDown)
+		if got := shell.Preview().Rate(); got != want {
+			t.Fatalf("expected Ctrl+Down to step rate to %v, got %v", want, got)
+		}
+	}
+
+	// Up / Down adjusts volume by 5% steps, clamps to [0, 1], and unmutes when raising from mute.
+	shell.Preview().SetVolume(0.5)
+	shell.Preview().SetMuted(false)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyUp)
+	if got := shell.Preview().EffectiveVolume(); got != 0.55 {
+		t.Fatalf("expected KeyUp to raise volume to 0.55, got %v", got)
+	}
+	tester.Key(0, mygoui.KeyDown)
+	tester.Key(0, mygoui.KeyDown)
+	if got := shell.Preview().EffectiveVolume(); got != 0.45 {
+		t.Fatalf("expected 2x KeyDown to lower volume to 0.45, got %v", got)
+	}
+	shell.Preview().SetMuted(true)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyDown)
+	if got := shell.Preview().EffectiveVolume(); got != 0 {
+		t.Fatalf("expected KeyDown while muted to stay at 0, got %v", got)
+	}
+	tester.Key(0, mygoui.KeyUp)
+	if shell.Preview().Muted() || shell.Preview().EffectiveVolume() != 0.05 {
+		t.Fatalf("expected KeyUp from muted to unmute at 0.05, muted=%v eff=%v", shell.Preview().Muted(), shell.Preview().EffectiveVolume())
+	}
+}

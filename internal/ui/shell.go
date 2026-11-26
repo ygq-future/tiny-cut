@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/settings"
-	"tiny-cut/internal/timeline"
 	"tiny-cut/internal/ui/assets"
 	"tiny-cut/internal/ui/components"
 	"tiny-cut/internal/ui/theme"
@@ -36,6 +36,7 @@ type ShellConfig struct {
 	CalcCacheSize    func(dir string) (int64, error)
 	ClearCache       func(dir string) error
 	FilmstripExtract media.FilmstripExtractFunc
+	OpenVideo        PreviewPlayerOpener
 	OnMinimize       func()
 	OnToggleMaximize func()
 	IsMaximized      func() bool
@@ -46,25 +47,25 @@ type ShellConfig struct {
 type ShellState struct {
 	cfg ShellConfig
 
-	mu                sync.Mutex
-	current           settings.Settings
-	bins              media.Binaries
-	encoder           string
-	settingsOpen      bool
-	cacheSizeBytes    int64
-	cacheNotice       localizedMsg
-	saveErr           string
-	services          mygoui.Services
-	pool              *media.Pool
-	mediaBin          *MediaBinState
-	timeline          *TimelineState
-	previewFocusTrack bool
-	sidebarWidth      float32
-	previewPercent    float32
-	onMinimize        func()
-	onToggleMax       func()
-	isMaximized       func() bool
-	onClose           func()
+	mu             sync.Mutex
+	current        settings.Settings
+	bins           media.Binaries
+	encoder        string
+	settingsOpen   bool
+	cacheSizeBytes int64
+	cacheNotice    localizedMsg
+	saveErr        string
+	services       mygoui.Services
+	pool           *media.Pool
+	mediaBin       *MediaBinState
+	timeline       *TimelineState
+	preview        *PreviewState
+	sidebarWidth   float32
+	previewPercent float32
+	onMinimize     func()
+	onToggleMax    func()
+	isMaximized    func() bool
+	onClose        func()
 }
 
 // NewShellState initializes ShellState with normalized settings and initial runtime diagnostics.
@@ -101,9 +102,12 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		pool = media.NewPool(media.PoolOptions{
 			CacheDir:    cfg.CacheDir,
 			GetBinaries: s.Binaries,
-			OnSourceReplaced: func(_ string, effectivePath string) {
+			OnSourceReplaced: func(assetID string, effectivePath string) {
 				if s.timeline != nil {
 					s.timeline.InvalidateFilmstrip(effectivePath)
+				}
+				if s.preview != nil {
+					s.preview.OnSourceReplaced(assetID, effectivePath)
 				}
 				s.Invalidate()
 			},
@@ -116,24 +120,59 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		CacheDir:         cfg.CacheDir,
 		GetBinaries:      s.Binaries,
 		FilmstripExtract: cfg.FilmstripExtract,
-		OnClipsChanged:   s.syncTimelineRefCounts,
-		OnTrackInteracted: func() {
-			s.setPreviewFocusTrack(true)
+		OnClipsChanged: func() {
+			s.syncTimelineRefCounts()
+			if s.preview != nil {
+				s.preview.OnTimelineChanged()
+			}
 		},
+		OnTrackInteracted: func() {
+			if s.preview != nil {
+				s.preview.EnterTrackMode()
+			}
+		},
+		OnScrubStart: func(t time.Duration, at time.Time) {
+			if s.preview != nil {
+				s.preview.BeginTrackScrub(t, at)
+			}
+		},
+		OnScrubMove: func(t time.Duration, at time.Time) {
+			if s.preview != nil {
+				s.preview.UpdateTrackScrub(t, at)
+			}
+		},
+		OnScrubEnd: func(t time.Duration, at time.Time) {
+			if s.preview != nil {
+				s.preview.EndTrackScrub(t, at)
+			}
+		},
+	})
+	s.preview = NewPreviewState(PreviewConfig{
+		Pool:         pool,
+		Timeline:     s.timeline,
+		OpenVideo:    cfg.OpenVideo,
+		OnInvalidate: s.Invalidate,
 	})
 	s.mediaBin = NewMediaBinState(MediaBinConfig{
 		Pool:      pool,
 		PickFiles: cfg.PickFiles,
 		OnAddToTimeline: func(assetID string) {
 			if s.timeline.AppendAsset(assetID) {
-				s.setPreviewFocusTrack(true)
+				if s.preview != nil {
+					s.preview.EnterTrackMode()
+				}
 			}
 		},
 		OnAssetsRemoved: func(assetIDs []string) {
 			s.timeline.RemoveByAssetIDs(assetIDs)
+			if s.preview != nil {
+				s.preview.OnAssetsRemoved(assetIDs)
+			}
 		},
-		OnAssetActivated: func(string) {
-			s.setPreviewFocusTrack(false)
+		OnAssetActivated: func(assetID string) {
+			if s.preview != nil {
+				s.preview.EnterAssetMode(assetID)
+			}
 		},
 	})
 	return s
@@ -156,17 +195,9 @@ func (s *ShellState) Timeline() *TimelineState {
 	return s.timeline
 }
 
-func (s *ShellState) setPreviewFocusTrack(focusTrack bool) {
-	s.mu.Lock()
-	s.previewFocusTrack = focusTrack
-	s.mu.Unlock()
-	s.Invalidate()
-}
-
-func (s *ShellState) isPreviewFocusTrack() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.previewFocusTrack
+// Preview returns the center video preview controller.
+func (s *ShellState) Preview() *PreviewState {
+	return s.preview
 }
 
 func (s *ShellState) syncTimelineRefCounts() {
@@ -194,8 +225,11 @@ func (s *ShellState) SetPickFiles(fn func() ([]string, error)) {
 	}
 }
 
-// Close shuts down background timeline and media pool workers cleanly.
+// Close shuts down preview players, background timeline, and media pool workers cleanly.
 func (s *ShellState) Close() {
+	if s.preview != nil {
+		s.preview.Close()
+	}
 	if s.timeline != nil {
 		s.timeline.Close()
 	}
@@ -447,10 +481,11 @@ func renderWorkspace(
 	splitEl := mygoui.Split(c, &width, func() {
 		RenderMediaBin(c, s.mediaBin, pal, lang, dragOver, allowShortcuts)
 	}, func() {
+		childShortcuts := allowShortcuts && !s.mediaBin.ConfirmOpen()
 		mygoui.SplitVerticalPercent(c, &s.previewPercent, func() {
-			renderPreviewPlaceholder(c, s, pal, lang)
+			RenderPreview(c, s.preview, pal, lang, childShortcuts)
 		}, func() {
-			RenderTimeline(c, s.timeline, pal, lang, allowShortcuts && !s.mediaBin.ConfirmOpen())
+			RenderTimeline(c, s.timeline, pal, lang, childShortcuts)
 		}).Fill().SplitReset(theme.Spacing.PreviewSplitPercent)
 	}).Fill().SplitReset(theme.Spacing.SidebarDefaultWidth)
 
@@ -461,55 +496,6 @@ func renderWorkspace(
 	if splitEl.Changed() {
 		c.Services().Invalidate()
 	}
-}
-
-func renderPreviewPlaceholder(
-	c *mygoui.Context,
-	s *ShellState,
-	pal theme.Palette,
-	lang i18n.Language,
-) {
-	mygoui.Column(c).Fill().Center().Padding(theme.Spacing.LG).Gap(theme.Spacing.SM).Children(func() {
-		hasTrack := s.timeline != nil && s.timeline.ClipCount() > 0
-		active, hasActiveAsset := s.mediaBin.ActiveAsset()
-		if hasTrack && (s.isPreviewFocusTrack() || !hasActiveAsset) {
-			playhead := s.timeline.Playhead()
-			total := s.timeline.TotalDuration()
-			if loc, ok := s.timeline.MapTimelineToClip(playhead); ok {
-				mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewTrackClip, loc.Clip.Name)).
-					FontSize(theme.Typography.SizeMD).
-					FontWeight(theme.Typography.WeightMedium).
-					TextColor(pal.Text)
-				mygoui.Text(c, fmt.Sprintf("%s · %s / %s",
-					timeline.FormatTimecode(loc.SourceTime),
-					timeline.FormatTimecode(playhead),
-					timeline.FormatTimecode(total),
-				)).
-					Font(theme.Typography.MonoFamily).
-					FontFeatures(theme.Typography.TabularNums).
-					FontSize(theme.Typography.SizeSM).
-					TextColor(pal.TextMuted)
-				return
-			}
-		}
-		if hasActiveAsset {
-			mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewAssetSelected, active.Name)).
-				FontSize(theme.Typography.SizeMD).
-				FontWeight(theme.Typography.WeightMedium).
-				TextColor(pal.Text)
-			if summary := media.FormatSpecSummary(active.Probe); summary != "" {
-				mygoui.Text(c, fmt.Sprintf("%s · %s", media.FormatDuration(active.Probe.Duration), summary)).
-					Font(theme.Typography.MonoFamily).
-					FontFeatures(theme.Typography.TabularNums).
-					FontSize(theme.Typography.SizeSM).
-					TextColor(pal.TextMuted)
-			}
-			return
-		}
-		mygoui.Text(c, i18n.T(lang, i18n.KeyPreviewEmptyTitle)).
-			FontSize(theme.Typography.SizeBase).
-			TextColor(pal.TextMuted)
-	})
 }
 
 func renderTitleBar(

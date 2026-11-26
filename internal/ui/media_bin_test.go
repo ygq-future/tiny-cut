@@ -89,7 +89,9 @@ func TestMediaBinUI_DropNaturalOrderHealthErrorsAndRefConfirm(t *testing.T) {
 		PickFiles: func() ([]string, error) {
 			return []string{p1}, nil
 		},
+		OpenVideo: stubPreviewOpener,
 	})
+	defer shell.Close()
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
@@ -285,7 +287,9 @@ func TestMediaBinUI_FilePickerAndCtrlMultiSelectRemoval(t *testing.T) {
 		PickFiles: func() ([]string, error) {
 			return []string{p1, p2, p3}, nil
 		},
+		OpenVideo: stubPreviewOpener,
 	})
+	defer shell.Close()
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
@@ -401,6 +405,7 @@ func TestMediaBinUI_SidebarMinWidthClamped(t *testing.T) {
 		CacheDir:    t.TempDir(),
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		OpenVideo:   stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -461,7 +466,9 @@ func TestMediaBinUI_ConfirmListShrinkWrapsAndCapsAtMaxHeight(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
+	defer shell.Close()
 	shell.MediaBin().ImportPaths(paths, mygoui.Services{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -532,7 +539,9 @@ func TestMediaBinUI_ScopedLoadingBlocksSidebarOnly(t *testing.T) {
 			pickerCalls++
 			return nil, nil
 		},
+		OpenVideo: stubPreviewOpener,
 	})
+	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1}, mygoui.Services{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -641,7 +650,9 @@ func TestMediaBinUI_RemoveCardAnimatesExitAndSiblingReflow(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
+	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{pA, pB}, mygoui.Services{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -787,7 +798,9 @@ func TestMediaBinUI_PreprocessBannerSingleAllCancelAndErrorLog(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
+	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1, p2}, mygoui.Services{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1035,7 +1048,9 @@ func TestMediaBinUI_ReimportPreprocessedCacheSkipsConvertPrompt(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
+	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1}, mygoui.Services{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

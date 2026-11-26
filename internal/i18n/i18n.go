@@ -176,6 +176,21 @@ const (
 	KeyTimelineZoomOut        Key = "timeline.zoom_out"
 	KeyTimelineFitWindow      Key = "timeline.fit_window"
 	KeyPreviewTrackClip       Key = "preview.track_clip"
+
+	// Center Preview & Playback (Slice 04)
+	KeyPreviewAssetMode     Key = "preview.asset_mode"
+	KeyPreviewBackToTrack   Key = "preview.back_to_track"
+	KeyPreviewPlay          Key = "preview.play"
+	KeyPreviewPause         Key = "preview.pause"
+	KeyPreviewStepBack      Key = "preview.step_back"
+	KeyPreviewStepForward   Key = "preview.step_forward"
+	KeyPreviewMute          Key = "preview.mute"
+	KeyPreviewUnmute        Key = "preview.unmute"
+	KeyPreviewVolume        Key = "preview.volume"
+	KeyPreviewLoading       Key = "preview.loading"
+	KeyPreviewPlaybackError Key = "preview.playback_error"
+	KeyPreviewAssetScrub    Key = "preview.asset_scrub"
+	KeyPreviewSpeed         Key = "preview.speed"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -331,6 +346,20 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineZoomOut:        "−",
 		KeyTimelineFitWindow:      "适应窗口 (F)",
 		KeyPreviewTrackClip:       "轨道预览: %s",
+
+		KeyPreviewAssetMode:     "预览素材: %s",
+		KeyPreviewBackToTrack:   "返回轨道",
+		KeyPreviewPlay:          "播放",
+		KeyPreviewPause:         "暂停",
+		KeyPreviewStepBack:      "后退 1 帧",
+		KeyPreviewStepForward:   "前进 1 帧",
+		KeyPreviewMute:          "静音",
+		KeyPreviewUnmute:        "取消静音",
+		KeyPreviewVolume:        "音量",
+		KeyPreviewLoading:       "正在加载画面...",
+		KeyPreviewPlaybackError: "无法播放预览画面：%s",
+		KeyPreviewAssetScrub:    "素材预览进度",
+		KeyPreviewSpeed:         "播放倍速",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -484,6 +513,20 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineZoomOut:        "−",
 		KeyTimelineFitWindow:      "Fit (F)",
 		KeyPreviewTrackClip:       "Timeline: %s",
+
+		KeyPreviewAssetMode:     "Previewing media: %s",
+		KeyPreviewBackToTrack:   "Back to Timeline",
+		KeyPreviewPlay:          "Play",
+		KeyPreviewPause:         "Pause",
+		KeyPreviewStepBack:      "Previous frame",
+		KeyPreviewStepForward:   "Next frame",
+		KeyPreviewMute:          "Mute",
+		KeyPreviewUnmute:        "Unmute",
+		KeyPreviewVolume:        "Volume",
+		KeyPreviewLoading:       "Loading video...",
+		KeyPreviewPlaybackError: "Unable to play preview: %s",
+		KeyPreviewAssetScrub:    "Media preview position",
+		KeyPreviewSpeed:         "Playback speed",
 	},
 }
 

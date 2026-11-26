@@ -62,6 +62,12 @@ type Palette struct {
 	TimelineScrollbarTrack      mygoui.Color
 	TimelineScrollbarThumb      mygoui.Color
 	TimelineScrollbarThumbHover mygoui.Color
+	PreviewStageBg              mygoui.Color
+	PreviewOverlayBg            mygoui.Color
+	PreviewOverlayText          mygoui.Color
+	SliderTrack                 mygoui.Color
+	SliderFill                  mygoui.Color
+	SliderThumb                 mygoui.Color
 }
 
 // TypographyTokens defines centralized font families, sizes, weights, and features.
@@ -117,6 +123,15 @@ type SpacingTokens struct {
 	TimelinePlayheadHeadW   float32
 	TimelinePlayheadHeadH   float32
 	TimelineRulerMinMajorPx float32
+	PreviewControlBarHeight float32
+	VolumeSliderWidth       float32
+	TransportBtnSize        float32
+	SliderHeight            float32
+	AssetScrubHeight        float32
+	SpeedBtnMinWidth        float32
+	SpeedBtnHeight          float32
+	SpeedPopoverWidth       float32
+	SpeedOptionHeight       float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -188,6 +203,15 @@ var Spacing = SpacingTokens{
 	TimelinePlayheadHeadW:   10,
 	TimelinePlayheadHeadH:   8,
 	TimelineRulerMinMajorPx: 88,
+	PreviewControlBarHeight: 40,
+	VolumeSliderWidth:       88,
+	TransportBtnSize:        28,
+	SliderHeight:            20,
+	AssetScrubHeight:        18,
+	SpeedBtnMinWidth:        38,
+	SpeedBtnHeight:          20,
+	SpeedPopoverWidth:       60,
+	SpeedOptionHeight:       22,
 }
 
 // Radius is the single source of truth for corner radii.
@@ -246,6 +270,12 @@ var darkPalette = Palette{
 	TimelineScrollbarTrack:      mygoui.Hex("#141418"),
 	TimelineScrollbarThumb:      mygoui.Hex("#3f3f46"),
 	TimelineScrollbarThumbHover: mygoui.Hex("#52525b"),
+	PreviewStageBg:              mygoui.Hex("#070709"),
+	PreviewOverlayBg:            mygoui.RGBA(9, 9, 11, 0.78),
+	PreviewOverlayText:          mygoui.Hex("#fafafa"),
+	SliderTrack:                 mygoui.Hex("#27272a"),
+	SliderFill:                  mygoui.Hex("#fafafa"),
+	SliderThumb:                 mygoui.Hex("#fafafa"),
 }
 
 var lightPalette = Palette{
@@ -288,6 +318,12 @@ var lightPalette = Palette{
 	TimelineScrollbarTrack:      mygoui.Hex("#ececef"),
 	TimelineScrollbarThumb:      mygoui.Hex("#b8b8c0"),
 	TimelineScrollbarThumbHover: mygoui.Hex("#8a8a94"),
+	PreviewStageBg:              mygoui.Hex("#111113"),
+	PreviewOverlayBg:            mygoui.RGBA(17, 17, 19, 0.78),
+	PreviewOverlayText:          mygoui.Hex("#fafafa"),
+	SliderTrack:                 mygoui.Hex("#e4e4e7"),
+	SliderFill:                  mygoui.Hex("#18181b"),
+	SliderThumb:                 mygoui.Hex("#18181b"),
 }
 
 // ParseMode converts a raw string into a valid Mode, falling back to ModeDark.

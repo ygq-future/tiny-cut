@@ -39,6 +39,9 @@ type TimelineConfig struct {
 	FilmstripExtract  media.FilmstripExtractFunc
 	OnClipsChanged    func()
 	OnTrackInteracted func()
+	OnScrubStart      func(t time.Duration, at time.Time)
+	OnScrubMove       func(t time.Duration, at time.Time)
+	OnScrubEnd        func(t time.Duration, at time.Time)
 }
 
 // TimelineState coordinates the single magnetic timeline domain model,
@@ -49,6 +52,9 @@ type TimelineState struct {
 	filmstrips        *media.FilmstripManager
 	onClipsChanged    func()
 	onTrackInteracted func()
+	onScrubStart      func(t time.Duration, at time.Time)
+	onScrubMove       func(t time.Duration, at time.Time)
+	onScrubEnd        func(t time.Duration, at time.Time)
 
 	mu                sync.Mutex
 	targetVP          timeline.Viewport
@@ -88,6 +94,9 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		pool:              cfg.Pool,
 		onClipsChanged:    cfg.OnClipsChanged,
 		onTrackInteracted: cfg.OnTrackInteracted,
+		onScrubStart:      cfg.OnScrubStart,
+		onScrubMove:       cfg.OnScrubMove,
+		onScrubEnd:        cfg.OnScrubEnd,
 		targetVP:          vp,
 		displayVP:         vp,
 		stripBitmaps:      make(map[string]*mygoui.Bitmap),
@@ -332,15 +341,34 @@ func (s *TimelineState) FitToWindow(now time.Time, animate bool) {
 	s.invalidate()
 }
 
+// SetPlayhead clamps t to [0, TotalDuration()], updates the playhead, and invalidates the UI.
+func (s *TimelineState) SetPlayhead(t time.Duration) time.Duration {
+	clamped := s.track.SetPlayhead(t)
+	s.invalidate()
+	return clamped
+}
+
+// SetPlayheadQuiet updates the playhead without triggering an extra invalidation
+// (used inside frame ticks that already drive frame pacing via Context.After).
+func (s *TimelineState) SetPlayheadQuiet(t time.Duration) time.Duration {
+	return s.track.SetPlayhead(t)
+}
+
+// StepPlayhead moves the playhead by delta without triggering an extra invalidation.
+func (s *TimelineState) StepPlayhead(delta time.Duration) time.Duration {
+	return s.track.StepPlayhead(delta)
+}
+
 // ScrubToX updates the playhead to the timeline timestamp corresponding to localX.
-func (s *TimelineState) ScrubToX(localX float64) {
+func (s *TimelineState) ScrubToX(localX float64) time.Duration {
 	s.mu.Lock()
 	vp := s.displayVP
 	s.mu.Unlock()
 
 	t := vp.XToTime(localX)
-	s.track.SetPlayhead(t)
+	clamped := s.track.SetPlayhead(t)
 	s.invalidate()
+	return clamped
 }
 
 // ActiveFilmstripPaths returns all filmstrip cache paths currently referenced in memory.
@@ -740,7 +768,10 @@ func renderTimelineCanvas(
 			s.lastHeldMods = ev.Mods
 			s.scrubbing = true
 			s.mu.Unlock()
-			s.ScrubToX(float64(ev.X))
+			t := s.ScrubToX(float64(ev.X))
+			if s.onScrubStart != nil {
+				s.onScrubStart(t, scrubEventTime(ev.Time, c.Now()))
+			}
 			return true
 
 		case mygoui.InputPointerMove:
@@ -751,7 +782,10 @@ func renderTimelineCanvas(
 			if !scrub {
 				return false
 			}
-			s.ScrubToX(float64(ev.X))
+			t := s.ScrubToX(float64(ev.X))
+			if s.onScrubMove != nil {
+				s.onScrubMove(t, scrubEventTime(ev.Time, c.Now()))
+			}
 			return true
 
 		case mygoui.InputPointerUp:
@@ -762,8 +796,14 @@ func renderTimelineCanvas(
 			if !scrub {
 				return false
 			}
+			var t time.Duration
 			if !ev.Canceled {
-				s.ScrubToX(float64(ev.X))
+				t = s.ScrubToX(float64(ev.X))
+			} else {
+				t = s.track.Playhead()
+			}
+			if s.onScrubEnd != nil {
+				s.onScrubEnd(t, scrubEventTime(ev.Time, c.Now()))
 			}
 			return true
 		}
@@ -1160,7 +1200,7 @@ func renderTimelineScrollbar(
 				grabOff = float32(localX - curThumbX)
 			} else {
 				grabOff = float32(thumbW * 0.5)
-				targetThumbX := clampFloat64(localX-float64(grabOff), 0, maxThumbX)
+				targetThumbX := min(max(localX-float64(grabOff), 0), maxThumbX)
 				s.SetScrollX((targetThumbX / maxThumbX) * maxScroll)
 			}
 			s.mu.Lock()
@@ -1177,7 +1217,7 @@ func renderTimelineScrollbar(
 			if !dragging {
 				return false
 			}
-			targetThumbX := clampFloat64(float64(ev.X)-grabOff, 0, maxThumbX)
+			targetThumbX := min(max(float64(ev.X)-grabOff, 0), maxThumbX)
 			s.SetScrollX((targetThumbX / maxThumbX) * maxScroll)
 			return true
 
@@ -1207,7 +1247,7 @@ func renderTimelineScrollbar(
 		}
 		maxThumbX := max(trackW-thumbW, 1)
 		maxScroll := max(contentW-trackW, 1)
-		thumbX := clampFloat64((vp.ScrollX/maxScroll)*maxThumbX, 0, maxThumbX)
+		thumbX := min(max((vp.ScrollX/maxScroll)*maxThumbX, 0), maxThumbX)
 
 		thumbColor := pal.TimelineScrollbarThumb
 		if hovered || dragging {
@@ -1318,12 +1358,12 @@ func clampFloat32(v, lo, hi float32) float32 {
 	return v
 }
 
-func clampFloat64(v, lo, hi float64) float64 {
-	if v < lo {
-		return lo
+func scrubEventTime(evTime, fallback time.Time) time.Time {
+	if !evTime.IsZero() {
+		return evTime
 	}
-	if v > hi {
-		return hi
+	if !fallback.IsZero() {
+		return fallback
 	}
-	return v
+	return time.Now()
 }

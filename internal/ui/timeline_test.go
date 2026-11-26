@@ -105,6 +105,7 @@ func TestTimelineUI_AddByPlusButtonDoubleClickAndDragInsert(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -249,6 +250,7 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -398,6 +400,7 @@ func TestTimelineUI_AsyncFilmstripNonBlockingAndLongVideo60fps(t *testing.T) {
 		Initial:     settings.Default(),
 		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
 		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
 			extractMu.Lock()
 			extractCalls++

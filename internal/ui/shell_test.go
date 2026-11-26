@@ -43,7 +43,9 @@ func TestShellUI_ThemeToggleAndSettingsPersistence(t *testing.T) {
 		DetectEncoder: func(context.Context, string) string {
 			return "h264_nvenc"
 		},
+		OpenVideo: stubPreviewOpener,
 	})
+	defer shell.Close()
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
@@ -174,7 +176,9 @@ func TestShellUI_ClearUnusedCachePreservesActivePreprocessedFile(t *testing.T) {
 		DetectEncoder: func(context.Context, string) string {
 			return "libx264"
 		},
+		OpenVideo: stubPreviewOpener,
 	})
+	defer shell.Close()
 
 	shell.MediaBin().ImportPaths([]string{srcVideo}, mygoui.Services{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

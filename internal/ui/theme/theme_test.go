@@ -81,6 +81,12 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 			"TimelineScrollbarTrack":      {pal.TimelineScrollbarTrack.R, pal.TimelineScrollbarTrack.G, pal.TimelineScrollbarTrack.B},
 			"TimelineScrollbarThumb":      {pal.TimelineScrollbarThumb.R, pal.TimelineScrollbarThumb.G, pal.TimelineScrollbarThumb.B},
 			"TimelineScrollbarThumbHover": {pal.TimelineScrollbarThumbHover.R, pal.TimelineScrollbarThumbHover.G, pal.TimelineScrollbarThumbHover.B},
+			"PreviewStageBg":              {pal.PreviewStageBg.R, pal.PreviewStageBg.G, pal.PreviewStageBg.B},
+			"PreviewOverlayBg":            {pal.PreviewOverlayBg.R, pal.PreviewOverlayBg.G, pal.PreviewOverlayBg.B},
+			"PreviewOverlayText":          {pal.PreviewOverlayText.R, pal.PreviewOverlayText.G, pal.PreviewOverlayText.B},
+			"SliderTrack":                 {pal.SliderTrack.R, pal.SliderTrack.G, pal.SliderTrack.B},
+			"SliderFill":                  {pal.SliderFill.R, pal.SliderFill.G, pal.SliderFill.B},
+			"SliderThumb":                 {pal.SliderThumb.R, pal.SliderThumb.G, pal.SliderThumb.B},
 		} {
 			hi := max(c.r, max(c.g, c.b))
 			lo := min(c.r, min(c.g, c.b))

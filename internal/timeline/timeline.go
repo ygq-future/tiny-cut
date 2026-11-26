@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -198,6 +199,26 @@ func (tl *Timeline) SetPlayhead(t time.Duration) time.Duration {
 	defer tl.mu.Unlock()
 	tl.playhead = clampDuration(t, 0, tl.total)
 	return tl.playhead
+}
+
+// StepPlayhead moves the playhead by delta, clamped to [0, TotalDuration()].
+func (tl *Timeline) StepPlayhead(delta time.Duration) time.Duration {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.playhead = clampDuration(tl.playhead+delta, 0, tl.total)
+	return tl.playhead
+}
+
+// FrameDuration returns the single-frame duration for fps, falling back to 30fps
+// when fps is invalid or out of range.
+func FrameDuration(fps float64) time.Duration {
+	if fps > 0 && fps <= 240 && !math.IsNaN(fps) && !math.IsInf(fps, 0) {
+		d := time.Duration(math.Round(float64(time.Second) / fps))
+		if d > 0 {
+			return d
+		}
+	}
+	return time.Second / 30
 }
 
 // SelectClip selects clipID, either replacing selection or toggling it when toggle is true.
