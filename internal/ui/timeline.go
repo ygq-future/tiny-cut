@@ -48,6 +48,9 @@ type TimelineConfig struct {
 	OnTrimPreviewEnd   func(now time.Time)
 	OnRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
 	OnRemoveMedia      func(assetIDs []string)
+	OnOpenExport       func()
+	GetTargetFPS       func() int
+	OnTargetFPSChanged func(fps int)
 }
 
 // TimelineState coordinates the single magnetic timeline domain model,
@@ -67,6 +70,9 @@ type TimelineState struct {
 	onTrimPreviewEnd   func(now time.Time)
 	onRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
 	onRemoveMedia      func(assetIDs []string)
+	onOpenExport       func()
+	getTargetFPS       func() int
+	onTargetFPSChanged func(fps int)
 
 	mu                sync.Mutex
 	targetVP          timeline.Viewport
@@ -136,6 +142,9 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		onTrimPreviewEnd:   cfg.OnTrimPreviewEnd,
 		onRestoreMedia:     cfg.OnRestoreMedia,
 		onRemoveMedia:      cfg.OnRemoveMedia,
+		onOpenExport:       cfg.OnOpenExport,
+		getTargetFPS:       cfg.GetTargetFPS,
+		onTargetFPSChanged: cfg.OnTargetFPSChanged,
 		deleteEnabled:      true,
 		targetVP:           vp,
 		displayVP:          vp,
@@ -1349,8 +1358,192 @@ func renderTimelineToolbar(
 				}).Clicked() {
 					s.FitToWindow(c.Now(), !c.Instant())
 				}
+
+				mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
+
+				renderTargetFPSControl(c, s, pal, lang)
+
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineExport), components.ButtonOptions{
+					Variant:  components.ButtonPrimary,
+					Size:     components.ButtonSize2XS,
+					Disabled: clipCount == 0,
+				}).Clicked() {
+					if s.onOpenExport != nil {
+						s.onOpenExport()
+					}
+				}
 			})
 		})
+}
+
+func renderTargetFPSControl(
+	c *mygoui.Context,
+	s *TimelineState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	curFPS := media.TargetFPSAuto
+	if s.getTargetFPS != nil {
+		curFPS = media.NormalizeTargetFPS(s.getTargetFPS())
+	}
+
+	badgeLabel := i18n.T(lang, i18n.KeyTargetFPSBadgeAuto)
+	if curFPS > 0 {
+		badgeLabel = media.FormatFPSLabel(float64(curFPS))
+	}
+
+	trigger := mygoui.Box(c).
+		Key("timeline-target-fps-trigger").
+		MinWidth(theme.Spacing.SpeedBtnMinWidth).
+		Height(theme.Spacing.SpeedBtnHeight).
+		Padding(0, theme.Spacing.BadgePadX).
+		Radius(theme.Radius.SM).
+		Center().
+		Role(mygoui.RoleButton).
+		Label(i18n.T(lang, i18n.KeyTargetFPSLabel)).
+		Cursor(mygoui.CursorPointer)
+
+	openPtr := mygoui.Local(trigger, "target-fps-open", func() bool { return false })
+	activeOverride := curFPS != media.TargetFPSAuto
+	hovered := trigger.Hovered()
+	pressed := trigger.Pressed()
+
+	fg := pal.TextMuted
+	switch {
+	case activeOverride:
+		bg := pal.BadgeBg
+		if pressed {
+			bg = pal.ControlPressed
+		} else if hovered || *openPtr {
+			bg = pal.ControlHover
+		}
+		trigger = trigger.Background(bg).Border(1, pal.BorderHover)
+		fg = pal.Text
+	case pressed:
+		trigger = trigger.Background(pal.ControlPressed)
+		fg = pal.Text
+	case hovered || *openPtr:
+		trigger = trigger.Background(pal.ControlHover)
+		fg = pal.Text
+	}
+
+	services := c.Services()
+	trigger.HandleInput(func(ev mygoui.InputEvent) bool {
+		if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+			*openPtr = !*openPtr
+			services.Invalidate()
+			return true
+		}
+		return false
+	})
+
+	trigger.Children(func() {
+		mygoui.Text(c, badgeLabel).
+			SingleLine().
+			Font(theme.Typography.MonoFamily).
+			FontFeatures(theme.Typography.TabularNums).
+			FontSize(theme.Typography.SizeXS).
+			FontWeight(theme.Typography.WeightMedium).
+			TextColor(fg)
+	})
+
+	target := float32(0)
+	if *openPtr {
+		target = 1
+	}
+	progress := trigger.Animate("target-fps-popover-presence", target, theme.Motion.Fast)
+	if !*openPtr && progress <= 0.001 {
+		return
+	}
+
+	shadowAlpha := float32(0.14)
+	if pal.Dark {
+		shadowAlpha = 0.28
+	}
+	visible := true
+	mygoui.PopoverBase(c, trigger, &visible, func(panel mygoui.Element) {
+		scale := 0.94 + 0.06*progress
+		offsetY := (1 - progress) * 6
+
+		panel.
+			AttachTo(trigger, mygoui.AnchorTop, mygoui.AnchorBottom).
+			Margin(0, 0, theme.Spacing.XS, 0).
+			Width(theme.Spacing.SpeedPopoverWidth).
+			Padding(theme.Spacing.XS).
+			Gap(2).
+			Background(pal.SurfaceElevated).
+			Border(1, pal.Border).
+			Radius(theme.Radius.MD).
+			Shadow(0, 8, 20, 0, mygoui.RGBA(0, 0, 0, shadowAlpha*progress)).
+			Opacity(progress).
+			Scale(scale, scale).
+			Translate(0, offsetY)
+
+		if !*openPtr {
+			panel.IgnoreInput(true)
+		}
+
+		for _, preset := range media.TargetFPSPresets {
+			presetVal := preset
+			optLabel := i18n.T(lang, i18n.KeyTargetFPSAuto)
+			if presetVal > 0 {
+				optLabel = media.FormatFPSLabel(float64(presetVal))
+			}
+			selected := curFPS == presetVal
+
+			item := mygoui.Box(c).
+				Key("target-fps-opt-" + optLabel).
+				FillWidth().
+				Height(theme.Spacing.SpeedOptionHeight).
+				Radius(theme.Radius.SM).
+				Center().
+				Role(mygoui.RoleButton).
+				Label(optLabel).
+				Cursor(mygoui.CursorPointer)
+
+			itemHover := *openPtr && item.Hovered()
+			itemPress := *openPtr && item.Pressed()
+			itemFG := pal.TextMuted
+			switch {
+			case selected:
+				item = item.Background(pal.Accent)
+				itemFG = pal.AccentText
+			case itemPress:
+				item = item.Background(pal.ControlPressed)
+				itemFG = pal.Text
+			case itemHover:
+				item = item.Background(pal.ControlHover)
+				itemFG = pal.Text
+			}
+
+			item.HandleInput(func(ev mygoui.InputEvent) bool {
+				if *openPtr && ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+					if s.onTargetFPSChanged != nil {
+						s.onTargetFPSChanged(presetVal)
+					}
+					*openPtr = false
+					services.Invalidate()
+					return true
+				}
+				return false
+			})
+
+			item.Children(func() {
+				mygoui.Text(c, optLabel).
+					SingleLine().
+					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
+					FontSize(theme.Typography.SizeXS).
+					FontWeight(theme.Typography.WeightMedium).
+					TextColor(itemFG)
+			})
+		}
+	})
+
+	if !visible && *openPtr {
+		*openPtr = false
+		services.Invalidate()
+	}
 }
 
 func renderTimelineCanvas(

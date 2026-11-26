@@ -41,6 +41,22 @@ const (
 	PreprocessFailed  PreprocessState = "failed"
 )
 
+// TargetFPSAuto selects automatic primary-clip CFR frame rate normalization.
+const TargetFPSAuto = 0
+
+// TargetFPSPresets lists the supported project target frame rate options (Auto, 24, 30, 60 fps).
+var TargetFPSPresets = []int{TargetFPSAuto, 24, 30, 60}
+
+// NormalizeTargetFPS clamps raw target FPS values to supported project presets (0/Auto, 24, 30, 60).
+func NormalizeTargetFPS(fps int) int {
+	switch fps {
+	case 24, 30, 60:
+		return fps
+	default:
+		return TargetFPSAuto
+	}
+}
+
 // TargetSpec describes the canonical CFR output dimensions and frame rate.
 type TargetSpec struct {
 	Width  int
@@ -222,16 +238,7 @@ func BuildTranscodeArgs(
 		"-r", formatFPSArg(fps),
 	}
 
-	switch enc {
-	case "h264_nvenc":
-		args = append(args, "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0")
-	case "h264_qsv":
-		args = append(args, "-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20")
-	case "h264_amf":
-		args = append(args, "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20")
-	default:
-		args = append(args, "-c:v", "libx264", "-preset", "fast", "-crf", "18")
-	}
+	args = appendVideoEncoderArgs(args, enc)
 
 	args = append(args, "-pix_fmt", "yuv420p")
 	if src.HasAudio {
@@ -638,6 +645,19 @@ func evenDimension(v int) int {
 func formatFPSArg(fps float64) string {
 	rounded := math.Round(fps*100) / 100
 	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+func appendVideoEncoderArgs(args []string, encoder string) []string {
+	switch strings.ToLower(strings.TrimSpace(encoder)) {
+	case "h264_nvenc":
+		return append(args, "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0")
+	case "h264_qsv":
+		return append(args, "-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20")
+	case "h264_amf":
+		return append(args, "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20")
+	default:
+		return append(args, "-c:v", "libx264", "-preset", "fast", "-crf", "18")
+	}
 }
 
 func removeFileWithRetry(path string) {

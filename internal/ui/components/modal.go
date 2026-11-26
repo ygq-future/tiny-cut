@@ -8,9 +8,10 @@ import (
 
 // ModalOptions configures a single-layer shadcn-style Modal dialog.
 type ModalOptions struct {
-	Title      string
-	CloseLabel string
-	MaxWidth   float32
+	Title          string
+	CloseLabel     string
+	MaxWidth       float32
+	PreventDismiss bool
 }
 
 // Modal renders a clean single-layer dialog with smooth enter/exit transitions
@@ -52,7 +53,7 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 			Scale(scale, scale).
 			Translate(0, liftY)
 
-		if opts.Title != "" || opts.CloseLabel != "" {
+		if opts.Title != "" || (opts.CloseLabel != "" && !opts.PreventDismiss) {
 			mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
 				if opts.Title != "" {
 					mygoui.Text(c, opts.Title).
@@ -61,7 +62,7 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 						TextColor(pal.Text).
 						Grow(1)
 				}
-				if opts.CloseLabel != "" {
+				if opts.CloseLabel != "" && !opts.PreventDismiss {
 					if Button(c, pal, opts.CloseLabel, ButtonOptions{
 						Variant: ButtonGhost,
 						Size:    ButtonSizeXS,
@@ -78,7 +79,7 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 	})
 
 	// Propagate backdrop-click or Escape dismissal back to *open so the exit animation plays.
-	if !visible && *open {
+	if !opts.PreventDismiss && !visible && *open {
 		*open = false
 	}
 

@@ -30,6 +30,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 		ClearCacheOnExit: true,
 		DefaultExportDir: ExportDirLast,
 		AfterExport:      AfterExportPlay,
+		LastExportDir:    `D:\Exports\tiny-cut`,
 	}
 
 	if err := Save(path, want); err != nil {

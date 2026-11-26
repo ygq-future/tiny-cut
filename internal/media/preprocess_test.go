@@ -55,6 +55,22 @@ func runFakeFFmpegSubprocess(mode string, args []string) int {
 		fmt.Println("progress=continue")
 		time.Sleep(10 * time.Second)
 		return 1
+	case "export_lossless_ok":
+		if !slices.Contains(args, "copy") || !slices.Contains(args, "concat") {
+			fmt.Fprintln(os.Stderr, "expected lossless concat copy flags")
+			return 1
+		}
+		fmt.Println("out_time_us=500000")
+		fmt.Println("speed=18.0x")
+		fmt.Println("progress=continue")
+		fmt.Println("out_time_us=1000000")
+		fmt.Println("speed=20.0x")
+		fmt.Println("progress=end")
+		if err := os.WriteFile(outPath, []byte("lossless-mp4"), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	default:
 		return 1
 	}

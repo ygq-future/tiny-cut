@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,5 +279,77 @@ func TestPool_RemoveReturningAndRestore(t *testing.T) {
 	added := pool2.AddPaths([]string{p2})
 	if added.Added != 1 || added.AddedIDs[0] == before[0].ID || added.AddedIDs[0] == before[1].ID {
 		t.Fatalf("expected non-colliding ID on subsequent AddPaths, got %+v", added)
+	}
+}
+
+func TestPool_SetTargetFPSUnifiesAndTranscodesFromOriginal(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	p1 := filepath.Join(srcDir, "clip1.mp4")
+	if err := os.WriteFile(p1, []byte("clip1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotReq PreprocessRequest
+	pool := NewPool(PoolOptions{
+		CacheDir:          cacheDir,
+		Workers:           1,
+		PreprocessWorkers: 1,
+		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (ProbeResult, error) {
+			if strings.Contains(filePath, "preprocessed") {
+				return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p", AvgFrameRate: 60, RealFrameRate: 60, HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2, Duration: 5 * time.Second, Health: HealthNative}, nil
+			}
+			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p", AvgFrameRate: 30, RealFrameRate: 30, HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2, Duration: 5 * time.Second, Health: HealthNative}, nil
+		},
+		PreprocessFunc: func(_ context.Context, req PreprocessRequest, _ func(PreprocessProgress)) (PreprocessResult, error) {
+			gotReq = req
+			out := filepath.Join(cacheDir, "preprocessed", "unified60.mp4")
+			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+				return PreprocessResult{}, err
+			}
+			if err := os.WriteFile(out, []byte("mp4-60"), 0o644); err != nil {
+				return PreprocessResult{}, err
+			}
+			return PreprocessResult{OutputPath: out, Mode: PreprocessTranscode, Encoder: "libx264"}, nil
+		},
+	})
+	defer pool.Close()
+
+	pool.AddPaths([]string{p1})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if snap := pool.Snapshot(); snap[0].NeedsUnify || snap[0].SpecMismatch {
+		t.Fatalf("expected 30fps native clip clean under TargetFPSAuto, got %+v", snap[0])
+	}
+
+	pool.SetTargetFPS(60)
+	if pool.TargetFPS() != 60 {
+		t.Fatalf("expected pool TargetFPS 60, got %d", pool.TargetFPS())
+	}
+	snap := pool.Snapshot()
+	if !snap[0].NeedsUnify || !snap[0].SpecMismatch {
+		t.Fatalf("expected 30fps clip flagged NeedsUnify under 60fps target, got %+v", snap[0])
+	}
+	if sum := pool.PreprocessSummary(); sum.NeedsUnify != 1 {
+		t.Fatalf("expected PreprocessSummary.NeedsUnify=1, got %+v", sum)
+	}
+
+	if queued := pool.PreprocessAll(); queued != 1 {
+		t.Fatalf("expected PreprocessAll to queue 1 job, got %d", queued)
+	}
+	if err := pool.WaitPreprocessIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gotReq.InputPath != p1 || gotReq.Target.FPS != 60 || gotReq.Mode != PreprocessTranscode {
+		t.Fatalf("unexpected preprocess request: %+v", gotReq)
+	}
+	after := pool.Snapshot()[0]
+	if after.NeedsUnify || after.SpecMismatch || after.Probe.AvgFrameRate != 60 {
+		t.Fatalf("expected asset unified to 60fps without mismatch, got %+v", after)
 	}
 }

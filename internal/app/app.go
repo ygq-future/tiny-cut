@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
@@ -106,6 +108,27 @@ func Run() error {
 		}
 		return mygo.Shell.OpenPath(dir)
 	}
+	revealFile := func(path string) error {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(absPath); err != nil {
+			return err
+		}
+		mygo.Shell.ShowItemInFolder(absPath)
+		return nil
+	}
+	playFile := func(path string) error {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(absPath); err != nil {
+			return err
+		}
+		return mygo.Shell.OpenPath(absPath)
+	}
 
 	initialBins := discover()
 	var shell *appUI.ShellState
@@ -142,11 +165,26 @@ func Run() error {
 		Setup:        setupState,
 		Discover:     discover,
 		OpenDir:      openDir,
+		RevealFile:   revealFile,
+		PlayFile:     playFile,
 	})
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
 		applyProcessWindowIcons()
+		var forceClosing atomic.Bool
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if forceClosing.Load() {
+				return
+			}
+			if !shell.RequestWindowClose() {
+				e.PreventDefault()
+			}
+		})
+		shell.SetForceClose(func() {
+			forceClosing.Store(true)
+			win.Close()
+		})
 		shell.SetPickFiles(func() ([]string, error) {
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			return mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -159,6 +197,36 @@ func Run() error {
 						Extensions: media.VideoExtensions(),
 					},
 				},
+			})
+		})
+		shell.SetPickSavePath(func(defaultPath string) (string, error) {
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent:            win,
+				Title:             i18n.T(lang, i18n.KeyExportSaveDialogTitle),
+				DefaultPath:       defaultPath,
+				CreateDirectories: true,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeyExportSaveDialogFilter),
+						Extensions: []string{"mp4"},
+					},
+				},
+			})
+		})
+		shell.SetTaskbarProgress(func(active bool, fraction float64) {
+			if !active {
+				win.SetProgressBar(mygo.ProgressBar{})
+				return
+			}
+			state := mygo.ProgressNormal
+			if fraction < 0 {
+				state = mygo.ProgressIndeterminate
+				fraction = 0
+			}
+			win.SetProgressBar(mygo.ProgressBar{
+				State: state,
+				Value: min(max(fraction, 0), 1),
 			})
 		})
 		shell.BindWindowControls(

@@ -18,29 +18,35 @@ import (
 
 // ShellConfig configures the main application window shell and settings panel.
 type ShellConfig struct {
-	AppVersion       string
-	DataRoot         string
-	CacheDir         string
-	Portable         bool
-	SystemLocale     string
-	SettingsPath     string
-	Initial          settings.Settings
-	InitialBins      media.Binaries
-	Setup            *FFmpegSetupState
-	Discover         func() media.Binaries
-	DetectEncoder    func(ctx context.Context, ffmpegPath string) string
-	Pool             *media.Pool
-	PickFiles        func() ([]string, error)
-	OpenDir          func(dir string) error
-	SaveSettings     func(path string, s settings.Settings) error
-	CalcCacheSize    func(dir string) (int64, error)
-	ClearCache       func(dir string) error
-	FilmstripExtract media.FilmstripExtractFunc
-	OpenVideo        PreviewPlayerOpener
-	OnMinimize       func()
-	OnToggleMaximize func()
-	IsMaximized      func() bool
-	OnClose          func()
+	AppVersion        string
+	DataRoot          string
+	CacheDir          string
+	Portable          bool
+	SystemLocale      string
+	SettingsPath      string
+	Initial           settings.Settings
+	InitialBins       media.Binaries
+	Setup             *FFmpegSetupState
+	Discover          func() media.Binaries
+	DetectEncoder     func(ctx context.Context, ffmpegPath string) string
+	Pool              *media.Pool
+	PickFiles         func() ([]string, error)
+	OpenDir           func(dir string) error
+	SaveSettings      func(path string, s settings.Settings) error
+	CalcCacheSize     func(dir string) (int64, error)
+	ClearCache        func(dir string) error
+	FilmstripExtract  media.FilmstripExtractFunc
+	OpenVideo         PreviewPlayerOpener
+	PickSavePath      func(defaultPath string) (string, error)
+	RevealFile        func(path string) error
+	PlayFile          func(path string) error
+	RunExport         func(ctx context.Context, req media.ExportRequest, onProgress func(media.ExportProgress)) (media.ExportResult, error)
+	OnTaskbarProgress func(active bool, fraction float64)
+	OnForceClose      func()
+	OnMinimize        func()
+	OnToggleMaximize  func()
+	IsMaximized       func() bool
+	OnClose           func()
 }
 
 type workspacePane uint8
@@ -54,26 +60,30 @@ const (
 type ShellState struct {
 	cfg ShellConfig
 
-	mu             sync.Mutex
-	current        settings.Settings
-	bins           media.Binaries
-	encoder        string
-	settingsOpen   bool
-	cacheSizeBytes int64
-	cacheNotice    localizedMsg
-	saveErr        string
-	services       mygoui.Services
-	pool           *media.Pool
-	mediaBin       *MediaBinState
-	timeline       *TimelineState
-	preview        *PreviewState
-	activePane     workspacePane
-	sidebarWidth   float32
-	timelineHeight float32
-	onMinimize     func()
-	onToggleMax    func()
-	isMaximized    func() bool
-	onClose        func()
+	mu                     sync.Mutex
+	current                settings.Settings
+	bins                   media.Binaries
+	encoder                string
+	settingsOpen           bool
+	exportCloseConfirmOpen bool
+	exportClosePending     bool
+	cacheSizeBytes         int64
+	cacheNotice            localizedMsg
+	saveErr                string
+	services               mygoui.Services
+	pool                   *media.Pool
+	mediaBin               *MediaBinState
+	timeline               *TimelineState
+	preview                *PreviewState
+	export                 *ExportState
+	activePane             workspacePane
+	sidebarWidth           float32
+	timelineHeight         float32
+	onMinimize             func()
+	onToggleMax            func()
+	isMaximized            func() bool
+	onClose                func()
+	onForceClose           func()
 }
 
 // NewShellState initializes ShellState with normalized settings and initial runtime diagnostics.
@@ -98,6 +108,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		onToggleMax:    cfg.OnToggleMaximize,
 		isMaximized:    cfg.IsMaximized,
 		onClose:        cfg.OnClose,
+		onForceClose:   cfg.OnForceClose,
 	}
 	if size, err := cfg.CalcCacheSize(cfg.CacheDir); err == nil {
 		s.cacheSizeBytes = size
@@ -195,6 +206,13 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			s.syncTimelineRefCounts()
 			s.Invalidate()
 		},
+		OnOpenExport: func() {
+			if s.export != nil {
+				s.export.Open()
+			}
+		},
+		GetTargetFPS:       s.TargetFPS,
+		OnTargetFPSChanged: s.SetTargetFPS,
 	})
 	s.preview = NewPreviewState(PreviewConfig{
 		Pool:         pool,
@@ -260,6 +278,35 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			}
 		},
 	})
+	s.export = NewExportState(ExportConfig{
+		Pool:               pool,
+		Timeline:           s.timeline,
+		GetBinaries:        s.Binaries,
+		GetEncoder:         s.PreferredEncoder,
+		GetSettings:        s.Settings,
+		GetTargetFPS:       s.TargetFPS,
+		OnTargetFPSChanged: s.SetTargetFPS,
+		FallbackDir:        cfg.DataRoot,
+		PickSavePath:       cfg.PickSavePath,
+		RunExport:          cfg.RunExport,
+		RevealFile:         cfg.RevealFile,
+		PlayFile:           cfg.PlayFile,
+		OnSaveLastExportDir: func(dir string) {
+			if dir == "" {
+				return
+			}
+			s.updateSettings(func(st *settings.Settings) {
+				st.LastExportDir = dir
+			})
+		},
+		OnPausePreview: func() {
+			if s.preview != nil {
+				s.preview.Pause()
+			}
+		},
+		OnTaskbarProgress: cfg.OnTaskbarProgress,
+		OnInvalidate:      s.Invalidate,
+	})
 	return s
 }
 
@@ -283,6 +330,77 @@ func (s *ShellState) Timeline() *TimelineState {
 // Preview returns the center video preview controller.
 func (s *ShellState) Preview() *PreviewState {
 	return s.preview
+}
+
+// Export returns the single-standard anti-freeze export controller.
+func (s *ShellState) Export() *ExportState {
+	return s.export
+}
+
+// PreferredEncoder returns the detected hardware-first H.264 encoder name.
+func (s *ShellState) PreferredEncoder() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.encoder
+}
+
+// TargetFPS returns the active project target frame rate (0 = Auto, or 24/30/60).
+func (s *ShellState) TargetFPS() int {
+	if s.pool == nil {
+		return media.TargetFPSAuto
+	}
+	return s.pool.TargetFPS()
+}
+
+// SetTargetFPS updates the shared project target frame rate used by media pool preprocessing and export.
+func (s *ShellState) SetTargetFPS(fps int) {
+	if s.pool != nil {
+		s.pool.SetTargetFPS(fps)
+	}
+	s.Invalidate()
+}
+
+// ExportCloseConfirmOpen reports whether the window-close confirmation modal for active export is open.
+func (s *ShellState) ExportCloseConfirmOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exportCloseConfirmOpen
+}
+
+// SetPickSavePath registers the native save-file dialog callback for exports.
+func (s *ShellState) SetPickSavePath(fn func(defaultPath string) (string, error)) {
+	if s.export != nil {
+		s.export.SetPickSavePath(fn)
+	}
+}
+
+// SetTaskbarProgress registers the native window taskbar progress callback for exports.
+func (s *ShellState) SetTaskbarProgress(fn func(active bool, fraction float64)) {
+	if s.export != nil {
+		s.export.SetTaskbarProgress(fn)
+	}
+}
+
+// SetForceClose registers the forced window-close callback used after confirming export cancellation.
+func (s *ShellState) SetForceClose(fn func()) {
+	s.mu.Lock()
+	s.onForceClose = fn
+	s.mu.Unlock()
+}
+
+// RequestWindowClose checks whether the main window may close immediately.
+// When an export is actively running, it opens a confirmation modal and returns false.
+func (s *ShellState) RequestWindowClose() bool {
+	if s.export != nil && s.export.Running() {
+		s.mu.Lock()
+		if !s.exportClosePending {
+			s.exportCloseConfirmOpen = true
+		}
+		s.mu.Unlock()
+		s.Invalidate()
+		return false
+	}
+	return true
 }
 
 // Undo reverts the most recent timeline or combined media-removal action.
@@ -343,8 +461,11 @@ func (s *ShellState) SetPickFiles(fn func() ([]string, error)) {
 	}
 }
 
-// Close shuts down preview players, background timeline, and media pool workers cleanly.
+// Close shuts down active exports, preview players, background timeline, and media pool workers cleanly.
 func (s *ShellState) Close() {
+	if s.export != nil {
+		s.export.Close()
+	}
 	if s.preview != nil {
 		s.preview.Close()
 	}
@@ -530,7 +651,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 	}
 	lang := i18n.ResolveLanguage(cur.Language, sysLocale)
 
-	if c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
+	if !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
 		s.ToggleSettings()
 	}
 
@@ -548,7 +669,8 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 
 		dropped := body.DroppedFiles()
 		dragOver := body.FileDragOver()
-		if len(dropped) > 0 && !s.SettingsOpen() && !s.mediaBin.ConfirmOpen() && !s.mediaBin.Busy() {
+		modalOpen := s.SettingsOpen() || s.mediaBin.ConfirmOpen() || s.export.IsOpen() || s.ExportCloseConfirmOpen()
+		if len(dropped) > 0 && !modalOpen && !s.mediaBin.Busy() {
 			s.mediaBin.ImportPathsAsync(dropped, c.Services())
 		}
 
@@ -559,6 +681,8 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 
 	renderSettingsModal(c, s, pal, lang)
 	renderMediaConfirmModal(c, s.mediaBin, pal, lang)
+	RenderExportModal(c, s.export, pal, lang)
+	renderExportCloseConfirmModal(c, s, pal, lang)
 }
 
 func clampSidebarWidth(width, windowWidth float32) float32 {
@@ -597,11 +721,14 @@ func renderWorkspace(
 	lang i18n.Language,
 	dragOver bool,
 ) {
-	allowShortcuts := !s.SettingsOpen()
+	allowShortcuts := !s.SettingsOpen() && !s.export.IsOpen() && !s.ExportCloseConfirmOpen()
 	if allowShortcuts && !s.mediaBin.ConfirmOpen() && !c.FocusTakesText() {
-		if c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ) || c.Shortcut(mygoui.Ctrl, mygoui.KeyY) {
+		switch {
+		case c.Shortcut(mygoui.Ctrl, mygoui.KeyE):
+			s.export.Open()
+		case c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ) || c.Shortcut(mygoui.Ctrl, mygoui.KeyY):
 			s.timeline.Redo(c.Now(), !c.Instant())
-		} else if c.Shortcut(mygoui.Ctrl, mygoui.KeyZ) {
+		case c.Shortcut(mygoui.Ctrl, mygoui.KeyZ):
 			s.timeline.Undo(c.Now(), !c.Instant())
 		}
 	}
@@ -1129,5 +1256,67 @@ func formatByteSize(bytes int64) string {
 		return fmt.Sprintf("%.1f KB", float64(bytes)/float64(kb))
 	default:
 		return fmt.Sprintf("%d B", bytes)
+	}
+}
+
+func renderExportCloseConfirmModal(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	s.mu.Lock()
+	open := s.exportCloseConfirmOpen
+	s.mu.Unlock()
+
+	modalOpen := open
+	components.Modal(c, pal, &modalOpen, components.ModalOptions{
+		Title:      i18n.T(lang, i18n.KeyExportConfirmCloseTitle),
+		CloseLabel: i18n.T(lang, i18n.KeyExportClose),
+		MaxWidth:   theme.Spacing.CardMaxWidth,
+	}, func() {
+		mygoui.Text(c, i18n.T(lang, i18n.KeyExportConfirmCloseBody)).
+			FontSize(theme.Typography.SizeBase).
+			TextColor(pal.TextMuted)
+
+		mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
+			mygoui.Box(c).Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyExportConfirmCloseContinue), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.mu.Lock()
+				s.exportCloseConfirmOpen = false
+				s.mu.Unlock()
+				s.Invalidate()
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyExportConfirmCloseExit), components.ButtonOptions{
+				Variant: components.ButtonPrimary,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.mu.Lock()
+				alreadyPending := s.exportClosePending
+				s.exportClosePending = true
+				s.exportCloseConfirmOpen = false
+				forceClose := s.onForceClose
+				s.mu.Unlock()
+				if !alreadyPending {
+					go func() {
+						if s.export != nil {
+							s.export.Close()
+						}
+						if forceClose != nil {
+							forceClose()
+						}
+					}()
+				}
+			}
+		})
+	})
+
+	if !modalOpen && open {
+		s.mu.Lock()
+		s.exportCloseConfirmOpen = false
+		s.mu.Unlock()
 	}
 }

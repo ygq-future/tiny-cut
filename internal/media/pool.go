@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -131,6 +132,7 @@ type Pool struct {
 	prepBatchDone   int
 	cachedEncFFmpeg string
 	cachedEncoders  []string
+	targetFPS       int
 
 	nextSeq atomic.Uint64
 	wg      sync.WaitGroup
@@ -338,7 +340,8 @@ func (p *Pool) ActiveCachePaths() []string {
 	return paths
 }
 
-// HasSpecMismatch reports whether healthy assets in the pool have mixed specs.
+// HasSpecMismatch reports whether healthy assets in the pool have mixed specs
+// or differ from the project target frame rate.
 func (p *Pool) HasSpecMismatch() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -348,6 +351,28 @@ func (p *Pool) HasSpecMismatch() bool {
 		}
 	}
 	return false
+}
+
+// TargetFPS returns the active project target frame rate (0 = Auto, or 24/30/60).
+func (p *Pool) TargetFPS() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.targetFPS
+}
+
+// SetTargetFPS sets the shared project target frame rate (Auto, 24, 30, 60),
+// recomputes asset unification flags, and notifies listeners if changed.
+func (p *Pool) SetTargetFPS(fps int) {
+	norm := NormalizeTargetFPS(fps)
+	p.mu.Lock()
+	if p.closed || p.targetFPS == norm {
+		p.mu.Unlock()
+		return
+	}
+	p.targetFPS = norm
+	p.recomputeSpecMismatchLocked()
+	p.mu.Unlock()
+	p.notifyChange()
 }
 
 // PreprocessSummary returns aggregate counts and live progress for preprocessing.
@@ -419,7 +444,7 @@ func (p *Pool) PreprocessAsset(assetID string) bool {
 	}
 
 	baseline := p.baselineProbeLocked()
-	mode, target, eligible := singleAssetPreprocessPlan(a, baseline)
+	mode, target, eligible := p.singleAssetPreprocessPlanLocked(a, baseline)
 	if !eligible {
 		p.mu.Unlock()
 		return false
@@ -442,7 +467,7 @@ func (p *Pool) PreprocessAll() int {
 	}
 
 	baseline := p.baselineProbeLocked()
-	baselineTarget := targetSpecFromProbe(baseline)
+	baselineTarget := p.targetSpecFromProbeLocked(baseline)
 	hasMismatch := false
 	for _, a := range p.assets {
 		if a.SpecMismatch {
@@ -461,9 +486,9 @@ func (p *Pool) PreprocessAll() int {
 		var target TargetSpec
 		switch a.Status {
 		case HealthRemux:
-			if hasMismatch && baseline != nil && SpecsDiffer(*baseline, a.Probe) {
+			if (hasMismatch && baseline != nil && SpecsDiffer(*baseline, a.Probe)) || p.fpsDiffersFromTargetLocked(a.Probe) {
 				mode = PreprocessTranscode
-				target = baselineTarget
+				target = p.targetForAssetLocked(a, baseline, baselineTarget)
 			} else {
 				mode = PreprocessRemux
 			}
@@ -472,12 +497,12 @@ func (p *Pool) PreprocessAll() int {
 			if hasMismatch && baseline != nil {
 				target = baselineTarget
 			} else {
-				target = targetSpecFromProbe(&a.Probe)
+				target = p.targetSpecFromProbeLocked(&a.Probe)
 			}
 		case HealthNative:
-			if a.NeedsUnify && baseline != nil {
+			if a.NeedsUnify {
 				mode = PreprocessTranscode
-				target = baselineTarget
+				target = p.targetForAssetLocked(a, baseline, baselineTarget)
 			}
 		}
 
@@ -1040,7 +1065,12 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 ) (string, PreprocessMode, ProbeResult, bool) {
 	p.mu.Lock()
 	baseline := p.baselineProbeLocked()
+	targetFPS := p.targetFPS
 	p.mu.Unlock()
+
+	targetSpecFor := func(r *ProbeResult) TargetSpec {
+		return targetSpecWithTargetFPS(r, targetFPS)
+	}
 
 	candidates := make([]preprocessCandidate, 0, 8)
 	seen := make(map[preprocessCandidate]struct{}, 8)
@@ -1064,11 +1094,11 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 	}
 
 	addSourceTranscodeCandidates := func() {
-		addCandidate(PreprocessTranscode, targetSpecFromProbe(&src))
+		addCandidate(PreprocessTranscode, targetSpecFor(&src))
 		// Also probe standard CFR frame rates at the source dimensions in case this clip
 		// was previously converted alongside a baseline clip of the same resolution.
 		if src.Width > 0 && src.Height > 0 {
-			if src.RealFrameRate >= 15 && src.RealFrameRate <= 120 {
+			if targetFPS == TargetFPSAuto && src.RealFrameRate >= 15 && src.RealFrameRate <= 120 {
 				rCopy := src
 				rCopy.AvgFrameRate = src.RealFrameRate
 				addCandidate(PreprocessTranscode, TargetSpec{
@@ -1078,6 +1108,9 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 				})
 			}
 			for _, stdFPS := range []float64{30, 60, 24, 25, 50} {
+				if targetFPS > 0 && math.Abs(stdFPS-float64(targetFPS)) > 0.5 {
+					continue
+				}
 				addCandidate(PreprocessTranscode, TargetSpec{
 					Width:  src.Width,
 					Height: src.Height,
@@ -1089,19 +1122,23 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 
 	switch src.Health {
 	case HealthRemux:
-		addCandidate(PreprocessRemux, TargetSpec{})
+		if !fpsDiffersFromTarget(src, targetFPS) {
+			addCandidate(PreprocessRemux, TargetSpec{})
+		}
 		if baseline != nil {
-			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
+			addCandidate(PreprocessTranscode, targetSpecFor(baseline))
 		}
 		addSourceTranscodeCandidates()
 	case HealthTranscode:
 		addSourceTranscodeCandidates()
 		if baseline != nil && SpecsDiffer(*baseline, src) {
-			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
+			addCandidate(PreprocessTranscode, targetSpecFor(baseline))
 		}
 	case HealthNative:
-		if baseline != nil && SpecsDiffer(*baseline, src) {
-			addCandidate(PreprocessTranscode, targetSpecFromProbe(baseline))
+		if baseline != nil && (SpecsDiffer(*baseline, src) || fpsDiffersFromTarget(src, targetFPS)) {
+			addCandidate(PreprocessTranscode, targetSpecFor(baseline))
+		} else if fpsDiffersFromTarget(src, targetFPS) {
+			addCandidate(PreprocessTranscode, targetSpecFor(&src))
 		}
 	}
 
@@ -1131,6 +1168,9 @@ func (p *Pool) tryAttachExistingPreprocessCache(
 			continue
 		}
 		if cachedProbe.Health == HealthError || cachedProbe.Health == HealthTranscode {
+			continue
+		}
+		if fpsDiffersFromTarget(cachedProbe, targetFPS) {
 			continue
 		}
 		return candidatePath, cand.mode, cachedProbe, true
@@ -1224,9 +1264,9 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 				active = true
 				baseline := p.baselineProbeLocked()
 				if asset.SpecMismatch && baseline != nil {
-					upgradeTarget = targetSpecFromProbe(baseline)
+					upgradeTarget = p.targetForAssetLocked(asset, baseline, p.targetSpecFromProbeLocked(baseline))
 				} else {
-					upgradeTarget = targetSpecFromProbe(&upgradeSource)
+					upgradeTarget = p.targetSpecFromProbeLocked(&upgradeSource)
 				}
 				asset.PreprocessMode = PreprocessTranscode
 				if upgradeSource.Duration <= 0 {
@@ -1426,31 +1466,69 @@ func (p *Pool) enqueuePreprocessLocked(a *Asset, mode PreprocessMode, target Tar
 	p.prepCond.Broadcast()
 }
 
-func singleAssetPreprocessPlan(a *Asset, baseline *ProbeResult) (PreprocessMode, TargetSpec, bool) {
+func (p *Pool) singleAssetPreprocessPlanLocked(a *Asset, baseline *ProbeResult) (PreprocessMode, TargetSpec, bool) {
+	baselineTarget := p.targetSpecFromProbeLocked(baseline)
 	switch a.Status {
 	case HealthRemux:
+		if p.fpsDiffersFromTargetLocked(a.Probe) {
+			return PreprocessTranscode, p.targetForAssetLocked(a, baseline, baselineTarget), true
+		}
 		return PreprocessRemux, TargetSpec{}, true
 	case HealthTranscode:
 		if a.SpecMismatch && baseline != nil {
-			return PreprocessTranscode, targetSpecFromProbe(baseline), true
+			return PreprocessTranscode, baselineTarget, true
 		}
-		return PreprocessTranscode, targetSpecFromProbe(&a.Probe), true
+		return PreprocessTranscode, p.targetSpecFromProbeLocked(&a.Probe), true
 	case HealthNative:
-		if a.NeedsUnify && baseline != nil {
-			return PreprocessTranscode, targetSpecFromProbe(baseline), true
+		if a.NeedsUnify {
+			return PreprocessTranscode, p.targetForAssetLocked(a, baseline, baselineTarget), true
 		}
 	}
 	return PreprocessNone, TargetSpec{}, false
 }
 
-func targetSpecFromProbe(r *ProbeResult) TargetSpec {
+func (p *Pool) targetForAssetLocked(a *Asset, baseline *ProbeResult, baselineTarget TargetSpec) TargetSpec {
+	if baseline != nil && SpecsDiffer(*baseline, a.Probe) {
+		return baselineTarget
+	}
+	return p.targetSpecFromProbeLocked(&a.Probe)
+}
+
+func (p *Pool) targetSpecFromProbeLocked(r *ProbeResult) TargetSpec {
+	return targetSpecWithTargetFPS(r, p.targetFPS)
+}
+
+func (p *Pool) fpsDiffersFromTargetLocked(r ProbeResult) bool {
+	return fpsDiffersFromTarget(r, p.targetFPS)
+}
+
+func fpsDiffersFromTarget(r ProbeResult, targetFPS int) bool {
+	if targetFPS <= 0 {
+		return false
+	}
+	fps := EffectiveFPS(r)
+	if fps <= 0 {
+		return true
+	}
+	return math.Abs(fps-float64(targetFPS)) > 0.5
+}
+
+func targetSpecWithTargetFPS(r *ProbeResult, targetFPS int) TargetSpec {
+	norm := NormalizeTargetFPS(targetFPS)
 	if r == nil {
+		if norm > 0 {
+			return TargetSpec{FPS: float64(norm)}
+		}
 		return TargetSpec{FPS: 30}
+	}
+	fps := NormalizeCFRFrameRate(*r)
+	if norm > 0 {
+		fps = float64(norm)
 	}
 	return TargetSpec{
 		Width:  evenDimension(r.Width),
 		Height: evenDimension(r.Height),
-		FPS:    NormalizeCFRFrameRate(*r),
+		FPS:    fps,
 	}
 }
 
@@ -1482,7 +1560,7 @@ func (p *Pool) recomputeSpecMismatchLocked() {
 			if a.Status == HealthPending || a.Status == HealthError {
 				continue
 			}
-			if SpecsDiffer(*baseline, a.Probe) {
+			if SpecsDiffer(*baseline, a.Probe) || p.fpsDiffersFromTargetLocked(a.Probe) {
 				mismatch = true
 				break
 			}
@@ -1496,7 +1574,7 @@ func (p *Pool) recomputeSpecMismatchLocked() {
 			continue
 		}
 		a.SpecMismatch = mismatch
-		a.NeedsUnify = mismatch && baseline != nil && SpecsDiffer(*baseline, a.Probe)
+		a.NeedsUnify = (mismatch && baseline != nil && SpecsDiffer(*baseline, a.Probe)) || p.fpsDiffersFromTargetLocked(a.Probe)
 	}
 }
 

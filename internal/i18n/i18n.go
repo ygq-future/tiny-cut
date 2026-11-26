@@ -201,6 +201,49 @@ const (
 	KeyTimelineRedo        Key = "timeline.redo"
 	KeyTimelineTrimIn      Key = "timeline.trim_in"
 	KeyTimelineTrimOut     Key = "timeline.trim_out"
+
+	// Anti-Freeze Export Pipeline (Slice 06)
+	KeyTimelineExport             Key = "timeline.export"
+	KeyExportTitle                Key = "export.title"
+	KeyExportClose                Key = "export.close"
+	KeyExportCancel               Key = "export.cancel"
+	KeyExportCancelRunning        Key = "export.cancel_running"
+	KeyExportStart                Key = "export.start"
+	KeyExportRetry                Key = "export.retry"
+	KeyExportFormatLabel          Key = "export.format_label"
+	KeyExportFormatStandard       Key = "export.format_standard"
+	KeyExportFormatLossless       Key = "export.format_lossless"
+	KeyExportSpecLabel            Key = "export.spec_label"
+	KeyExportSpecValue            Key = "export.spec_value"
+	KeyExportEncoderLabel         Key = "export.encoder_label"
+	KeyExportEncoderCopy          Key = "export.encoder_copy"
+	KeyExportPathLabel            Key = "export.path_label"
+	KeyExportBrowse               Key = "export.browse"
+	KeyExportSaveDialogTitle      Key = "export.save_dialog_title"
+	KeyExportSaveDialogFilter     Key = "export.save_dialog_filter"
+	KeyExportLosslessLabel        Key = "export.lossless_label"
+	KeyExportLosslessHint         Key = "export.lossless_hint"
+	KeyExportRunningLabel         Key = "export.running_label"
+	KeyExportProgressLine         Key = "export.progress_line"
+	KeyExportSpeedETA             Key = "export.speed_eta"
+	KeyExportDoneTitle            Key = "export.done_title"
+	KeyExportDoneMeta             Key = "export.done_meta"
+	KeyExportReveal               Key = "export.reveal"
+	KeyExportPlay                 Key = "export.play"
+	KeyExportCanceledTitle        Key = "export.canceled_title"
+	KeyExportCanceledBody         Key = "export.canceled_body"
+	KeyExportFailedTitle          Key = "export.failed_title"
+	KeyExportErrNoFFmpeg          Key = "export.err_no_ffmpeg"
+	KeyExportErrNoClips           Key = "export.err_no_clips"
+	KeyExportErrGeneric           Key = "export.err_generic"
+	KeyExportErrAction            Key = "export.err_action"
+	KeyExportConfirmCloseTitle    Key = "export.confirm_close_title"
+	KeyExportConfirmCloseBody     Key = "export.confirm_close_body"
+	KeyExportConfirmCloseContinue Key = "export.confirm_close_continue"
+	KeyExportConfirmCloseExit     Key = "export.confirm_close_exit"
+	KeyTargetFPSLabel             Key = "project.target_fps_label"
+	KeyTargetFPSAuto              Key = "project.target_fps_auto"
+	KeyTargetFPSBadgeAuto         Key = "project.target_fps_badge_auto"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -379,6 +422,48 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineRedo:        "重做",
 		KeyTimelineTrimIn:      "入点",
 		KeyTimelineTrimOut:     "出点",
+
+		KeyTimelineExport:             "导出",
+		KeyExportTitle:                "导出视频",
+		KeyExportClose:                "关闭",
+		KeyExportCancel:               "取消",
+		KeyExportCancelRunning:        "取消导出",
+		KeyExportStart:                "开始导出",
+		KeyExportRetry:                "重试",
+		KeyExportFormatLabel:          "输出格式",
+		KeyExportFormatStandard:       "MP4 · H.264 CFR · AAC 48kHz 立体声",
+		KeyExportFormatLossless:       "MP4 · 无损直拼 (-c copy)",
+		KeyExportSpecLabel:            "目标规格",
+		KeyExportSpecValue:            "%s · %s · %d 片段 · %s",
+		KeyExportEncoderLabel:         "视频编码器",
+		KeyExportEncoderCopy:          "无损流复制 (copy)",
+		KeyExportPathLabel:            "输出路径",
+		KeyExportBrowse:               "浏览...",
+		KeyExportSaveDialogTitle:      "选择导出位置",
+		KeyExportSaveDialogFilter:     "MP4 视频",
+		KeyExportLosslessLabel:        "极速无损直拼",
+		KeyExportLosslessHint:         "所有片段规格一致且为恒定帧率，启用 -c copy（切点吸附关键帧）",
+		KeyExportRunningLabel:         "正在导出...",
+		KeyExportProgressLine:         "%5.1f%% · %s / %s",
+		KeyExportSpeedETA:             "倍速 %s · 剩余 %s",
+		KeyExportDoneTitle:            "导出完成",
+		KeyExportDoneMeta:             "%s · 耗时 %s · %s",
+		KeyExportReveal:               "打开所在位置",
+		KeyExportPlay:                 "立即播放",
+		KeyExportCanceledTitle:        "已取消导出",
+		KeyExportCanceledBody:         "已终止导出任务并清理临时文件。",
+		KeyExportFailedTitle:          "导出失败",
+		KeyExportErrNoFFmpeg:          "未检测到可用的 FFmpeg，请先配置媒体引擎",
+		KeyExportErrNoClips:           "时间轴为空或没有可导出的有效片段",
+		KeyExportErrGeneric:           "导出过程中出现错误：%s",
+		KeyExportErrAction:            "操作失败：%s",
+		KeyExportConfirmCloseTitle:    "正在导出视频",
+		KeyExportConfirmCloseBody:     "当前仍有导出任务正在进行，关闭窗口将终止导出并删除未完成的文件，确定要退出吗？",
+		KeyExportConfirmCloseContinue: "继续导出",
+		KeyExportConfirmCloseExit:     "取消导出并退出",
+		KeyTargetFPSLabel:             "目标帧率",
+		KeyTargetFPSAuto:              "自动",
+		KeyTargetFPSBadgeAuto:         "FPS 自动",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -555,6 +640,48 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineRedo:        "Redo",
 		KeyTimelineTrimIn:      "In",
 		KeyTimelineTrimOut:     "Out",
+
+		KeyTimelineExport:             "Export",
+		KeyExportTitle:                "Export Video",
+		KeyExportClose:                "Close",
+		KeyExportCancel:               "Cancel",
+		KeyExportCancelRunning:        "Cancel Export",
+		KeyExportStart:                "Start Export",
+		KeyExportRetry:                "Retry",
+		KeyExportFormatLabel:          "Output Format",
+		KeyExportFormatStandard:       "MP4 · H.264 CFR · AAC 48kHz Stereo",
+		KeyExportFormatLossless:       "MP4 · Lossless Copy (-c copy)",
+		KeyExportSpecLabel:            "Target Spec",
+		KeyExportSpecValue:            "%s · %s · %d clip(s) · %s",
+		KeyExportEncoderLabel:         "Video Encoder",
+		KeyExportEncoderCopy:          "Lossless Copy",
+		KeyExportPathLabel:            "Output Path",
+		KeyExportBrowse:               "Browse...",
+		KeyExportSaveDialogTitle:      "Choose Export Location",
+		KeyExportSaveDialogFilter:     "MP4 Video",
+		KeyExportLosslessLabel:        "Fast Lossless Concat",
+		KeyExportLosslessHint:         "All clips match CFR H.264 specs; uses -c copy with keyframe-snapped cuts",
+		KeyExportRunningLabel:         "Exporting...",
+		KeyExportProgressLine:         "%5.1f%% · %s / %s",
+		KeyExportSpeedETA:             "Speed %s · ETA %s",
+		KeyExportDoneTitle:            "Export Complete",
+		KeyExportDoneMeta:             "%s · Elapsed %s · %s",
+		KeyExportReveal:               "Reveal in Explorer",
+		KeyExportPlay:                 "Play Now",
+		KeyExportCanceledTitle:        "Export Canceled",
+		KeyExportCanceledBody:         "Export stopped and temporary files were cleaned up.",
+		KeyExportFailedTitle:          "Export Failed",
+		KeyExportErrNoFFmpeg:          "FFmpeg is not available; configure the media engine first",
+		KeyExportErrNoClips:           "Timeline is empty or contains no exportable clips",
+		KeyExportErrGeneric:           "Export failed: %s",
+		KeyExportErrAction:            "Action failed: %s",
+		KeyExportConfirmCloseTitle:    "Export in Progress",
+		KeyExportConfirmCloseBody:     "An export is still running. Closing the window will cancel it and remove incomplete files. Exit anyway?",
+		KeyExportConfirmCloseContinue: "Keep Exporting",
+		KeyExportConfirmCloseExit:     "Cancel Export & Exit",
+		KeyTargetFPSLabel:             "Target FPS",
+		KeyTargetFPSAuto:              "Auto",
+		KeyTargetFPSBadgeAuto:         "Auto FPS",
 	},
 }
 

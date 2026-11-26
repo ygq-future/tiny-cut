@@ -39,6 +39,7 @@ type Settings struct {
 	ClearCacheOnExit bool              `json:"clear_cache_on_exit"`
 	DefaultExportDir ExportDirPolicy   `json:"default_export_dir"`
 	AfterExport      AfterExportAction `json:"after_export"`
+	LastExportDir    string            `json:"last_export_dir,omitempty"`
 }
 
 // Default returns the canonical default settings.
@@ -76,6 +77,8 @@ func Normalize(s Settings) Settings {
 	default:
 		s.AfterExport = AfterExportReveal
 	}
+
+	s.LastExportDir = strings.TrimSpace(s.LastExportDir)
 
 	return s
 }
