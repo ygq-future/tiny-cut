@@ -74,6 +74,7 @@ func RenderPreview(
 	mode := s.Mode()
 	pos, total := s.CurrentTime()
 	vp, playerReady, playing, playErr := s.activeVideoSnapshot()
+	scrubBmp := s.consumeScrubBitmap()
 	vol := s.Volume()
 	muted := s.Muted()
 	effVol := s.EffectiveVolume()
@@ -124,7 +125,7 @@ func RenderPreview(
 	mygoui.Column(c).Fill().Background(pal.PreviewStageBg).Children(func() {
 		renderPreviewStage(
 			c, s, pal, lang,
-			mode, vp, playerReady, playErr,
+			mode, vp, scrubBmp, playerReady, playErr,
 			hasPlayableSource, hasAssetItem, assetItem,
 			hasTrackClip, trackClipName, trackClipID,
 			hasMissing, missingAsset,
@@ -149,6 +150,7 @@ func renderPreviewStage(
 	lang i18n.Language,
 	mode PreviewMode,
 	vp *mygoui.VideoPlayer,
+	scrubBmp *mygoui.Bitmap,
 	playerReady bool,
 	playErr string,
 	hasPlayableSource bool,
@@ -178,8 +180,12 @@ func renderPreviewStage(
 	}
 
 	stage.Children(func() {
-		if hasPlayableSource && vp != nil {
-			mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
+		if hasPlayableSource {
+			if scrubBmp != nil {
+				mygoui.Image(c, scrubBmp).Fill().Fit(mygoui.Contain)
+			} else if vp != nil {
+				mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
+			}
 		}
 
 		switch {
@@ -191,7 +197,7 @@ func renderPreviewStage(
 					FontSize(theme.Typography.SizeSM).
 					TextColor(pal.Danger)
 			})
-		case hasPlayableSource && vp != nil && !playerReady:
+		case hasPlayableSource && scrubBmp == nil && vp != nil && !playerReady:
 			mygoui.Row(c).
 				Absolute().
 				Left(0).

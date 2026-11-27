@@ -1783,3 +1783,98 @@ func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
 		t.Fatalf("expected 0 active waveform paths after ResetWaveformCache, got %d", got)
 	}
 }
+
+func TestTimelineUI_PlayheadScrubReusesCachedWaveformPathsAndInvalidatesOnZoom(t *testing.T) {
+	srcDir := t.TempDir()
+	pClip := filepath.Join(srcDir, "voice.mp4")
+	if err := os.WriteFile(pClip, []byte("voice"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 20 * time.Second,
+				HasAudio: true, AudioCodec: "aac", Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	peaks := make([]uint8, 400)
+	for i := range peaks {
+		peaks[i] = uint8(60 + (i*37)%180)
+	}
+	shell = NewShellState(ShellConfig{
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
+			wf := media.Waveform{Path: destPath, Peaks: peaks, HasAudio: true}
+			if err := media.SaveWaveformCache(destPath, wf); err != nil {
+				return media.Waveform{}, err
+			}
+			return wf, nil
+		},
+		OpenVideo: stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths([]string{pClip}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !shell.Timeline().AppendAsset(pool.Snapshot()[0].ID) {
+		t.Fatal("failed to append clip")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for shell.Timeline().waveformPathRebuilds() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for initial waveform path build")
+		}
+		time.Sleep(10 * time.Millisecond)
+		tester.Frame()
+	}
+
+	rebuildsAfterInit := shell.Timeline().waveformPathRebuilds()
+	// Scrub playhead across 25 distinct positions: cached waveform polygons must NOT rebuild!
+	for i := 1; i <= 25; i++ {
+		shell.Timeline().SetPlayhead(time.Duration(i*500) * time.Millisecond)
+		tester.Frame()
+	}
+	if got := shell.Timeline().waveformPathRebuilds(); got != rebuildsAfterInit {
+		t.Fatalf("expected 0 waveform path rebuilds during 25 playhead scrubs, got %d -> %d", rebuildsAfterInit, got)
+	}
+
+	// Zooming changes clip pixel geometry -> waveform polygons must rebuild cleanly.
+	shell.Timeline().ZoomByCenter(1.5, tester.Now(), false)
+	tester.Frame()
+	if got := shell.Timeline().waveformPathRebuilds(); got <= rebuildsAfterInit {
+		t.Fatalf("expected waveform path rebuild after zoom change, stayed at %d", got)
+	}
+}

@@ -55,6 +55,7 @@ type ShellConfig struct {
 	FilmstripExtract  media.FilmstripExtractFunc
 	WaveformExtract   media.WaveformExtractFunc
 	OpenVideo         PreviewPlayerOpener
+	NewScrubDecoder   func() media.ScrubDecoder
 	PickSavePath      func(defaultPath string) (string, error)
 	PickSaveSnapshot  func(defaultPath string) (string, error)
 	RunSnapshot       media.SnapshotFunc
@@ -295,10 +296,11 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		OnTargetFPSChanged: s.SetTargetFPS,
 	})
 	s.preview = NewPreviewState(PreviewConfig{
-		Pool:         pool,
-		Timeline:     s.timeline,
-		OpenVideo:    cfg.OpenVideo,
-		OnInvalidate: s.Invalidate,
+		Pool:            pool,
+		Timeline:        s.timeline,
+		OpenVideo:       cfg.OpenVideo,
+		NewScrubDecoder: cfg.NewScrubDecoder,
+		OnInvalidate:    s.Invalidate,
 		OnTrackPlaybackTick: func(playhead time.Duration, now time.Time) {
 			if s.timeline != nil {
 				s.timeline.EnsurePlayheadVisible(playhead, now, true)

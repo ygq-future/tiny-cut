@@ -242,7 +242,9 @@ func BuildTranscodeArgs(
 
 	args = appendVideoEncoderArgs(args, enc)
 
-	args = append(args, "-pix_fmt", "yuv420p")
+	// 1-second GOP keeps preprocessed clips fast to random-access during live scrubbing and seeking.
+	gop := max(int(math.Round(fps)), 1)
+	args = append(args, "-g", strconv.Itoa(gop), "-pix_fmt", "yuv420p")
 	if src.HasAudio {
 		args = append(args, "-map", "0:a:0?", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k")
 	} else {

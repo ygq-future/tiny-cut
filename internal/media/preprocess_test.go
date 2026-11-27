@@ -129,6 +129,7 @@ func TestBuildTranscodeArgs_CFRHardwareAndFallbackFlags(t *testing.T) {
 				"-progress pipe:1",
 				"-fps_mode cfr",
 				"-r 30",
+				"-g 30",
 				"-pix_fmt yuv420p",
 				"-c:a aac -ar 48000 -ac 2 -b:a 192k",
 				"-movflags +faststart",
@@ -146,6 +147,9 @@ func TestBuildTranscodeArgs_CFRHardwareAndFallbackFlags(t *testing.T) {
 	silentArgs := BuildTranscodeArgs("silent.mp4", "out.mp4", srcNoAudio, TargetSpec{Width: 1920, Height: 1080, FPS: 60}, "libx264")
 	if !slices.Contains(silentArgs, "-an") {
 		t.Fatalf("expected -an for video without audio stream, got %v", silentArgs)
+	}
+	if !strings.Contains(strings.Join(silentArgs, " "), "-g 60") {
+		t.Fatalf("expected 1-second GOP (-g 60) for 60fps transcode, got %v", silentArgs)
 	}
 	if slices.Contains(silentArgs, "aac") {
 		t.Fatalf("did not expect audio encoding flags for silent source, got %v", silentArgs)
