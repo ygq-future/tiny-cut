@@ -985,6 +985,9 @@ func (s *ShellState) Close() {
 	if s.timeline != nil {
 		s.timeline.Close()
 	}
+	if s.mediaBin != nil {
+		s.mediaBin.Close()
+	}
 	if s.pool != nil {
 		s.pool.Close()
 	}

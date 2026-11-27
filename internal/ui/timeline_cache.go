@@ -2,8 +2,6 @@ package ui
 
 import (
 	"math"
-	"os"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,14 +43,7 @@ type timelineMediaCache struct {
 	filmstrips *media.FilmstripManager
 	waveforms  *media.WaveformManager
 
-	mu             sync.Mutex
-	closed         bool
-	decodeWg       sync.WaitGroup
-	stripBitmaps   map[string]*mygoui.Bitmap
-	stripLoading   map[string]bool
-	stripFailed    map[string]bool
-	stripFadeStart map[string]time.Time
-	stripDecodeSem chan struct{}
+	stripCache *asyncBitmapCache
 
 	mediaAssetEpoch atomic.Uint64
 
@@ -65,11 +56,10 @@ type timelineMediaCache struct {
 
 func newTimelineMediaCache(opts timelineMediaCacheOptions) *timelineMediaCache {
 	c := &timelineMediaCache{
-		stripBitmaps:   make(map[string]*mygoui.Bitmap),
-		stripLoading:   make(map[string]bool),
-		stripFailed:    make(map[string]bool),
-		stripFadeStart: make(map[string]time.Time),
-		stripDecodeSem: make(chan struct{}, 2),
+		stripCache: newAsyncBitmapCache(asyncBitmapCacheOptions{
+			MaxConcurrent: 2,
+			Decode:        mygoui.DecodeBitmap,
+		}),
 	}
 	invalidate := func() {
 		if opts.OnInvalidate != nil {
@@ -120,12 +110,7 @@ func (c *timelineMediaCache) InvalidateFilmstrip(videoPath string) {
 	}
 	if c.filmstrips != nil {
 		if prevStripPath := c.filmstrips.InvalidatePath(videoPath); prevStripPath != "" {
-			c.mu.Lock()
-			delete(c.stripBitmaps, prevStripPath)
-			delete(c.stripLoading, prevStripPath)
-			delete(c.stripFailed, prevStripPath)
-			delete(c.stripFadeStart, prevStripPath)
-			c.mu.Unlock()
+			c.stripCache.Invalidate(prevStripPath)
 		}
 	}
 	c.mediaAssetEpoch.Add(1)
@@ -135,12 +120,7 @@ func (c *timelineMediaCache) ResetFilmstripCache() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	clear(c.stripBitmaps)
-	clear(c.stripLoading)
-	clear(c.stripFailed)
-	clear(c.stripFadeStart)
-	c.mu.Unlock()
+	c.stripCache.Reset()
 	if c.filmstrips != nil {
 		c.filmstrips.Reset()
 	}
@@ -178,17 +158,13 @@ func (c *timelineMediaCache) Close() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	c.closed = true
-	c.mu.Unlock()
-
+	c.stripCache.Close()
 	if c.filmstrips != nil {
 		c.filmstrips.Close()
 	}
 	if c.waveforms != nil {
 		c.waveforms.Close()
 	}
-	c.decodeWg.Wait()
 }
 
 func (c *timelineMediaCache) RequestFilmstrip(videoPath string, dur time.Duration) (media.Filmstrip, media.FilmstripStatus) {
@@ -199,140 +175,47 @@ func (c *timelineMediaCache) RequestFilmstrip(videoPath string, dur time.Duratio
 }
 
 func (c *timelineMediaCache) GetOrDecodeStrip(stripPath string, services mygoui.Services) (bmp *mygoui.Bitmap, failed bool) {
-	if c == nil || stripPath == "" {
+	if c == nil {
 		return nil, false
 	}
-
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil, false
-	}
-	if bmp, ok := c.stripBitmaps[stripPath]; ok {
-		c.mu.Unlock()
-		return bmp, false
-	}
-	if c.stripFailed[stripPath] {
-		c.mu.Unlock()
-		return nil, true
-	}
-	if c.stripLoading[stripPath] {
-		c.mu.Unlock()
-		return nil, false
-	}
-	c.stripLoading[stripPath] = true
-	c.decodeWg.Add(1)
-	sem := c.stripDecodeSem
-	c.mu.Unlock()
-
-	go func() {
-		defer c.decodeWg.Done()
-		if sem != nil {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-		}
-		c.mu.Lock()
-		alreadyClosed := c.closed
-		c.mu.Unlock()
-		if alreadyClosed {
-			c.mu.Lock()
-			delete(c.stripLoading, stripPath)
-			c.mu.Unlock()
-			return
-		}
-
-		data, err := os.ReadFile(stripPath)
-		var decoded *mygoui.Bitmap
-		if err == nil && len(data) > 0 {
-			decoded, _ = mygoui.DecodeBitmap(data)
-		}
-
-		c.mu.Lock()
-		delete(c.stripLoading, stripPath)
-		closed := c.closed
-		if !closed {
-			if decoded != nil {
-				c.stripBitmaps[stripPath] = decoded
-			} else {
-				c.stripFailed[stripPath] = true
-			}
-		}
-		c.mu.Unlock()
-
-		if !closed && decoded != nil {
-			services.Invalidate()
-		}
-	}()
-	return nil, false
+	return c.stripCache.GetOrDecode(stripPath, services)
 }
 
 func (c *timelineMediaCache) StripDecodeState(stripPath string) (hasBmp, failed bool) {
-	if c == nil || stripPath == "" {
+	if c == nil {
 		return false, false
 	}
-	c.mu.Lock()
-	_, hasBmp = c.stripBitmaps[stripPath]
-	failed = c.stripFailed[stripPath]
-	c.mu.Unlock()
+	hasBmp, failed, _, _ = c.stripCache.State(stripPath)
 	return hasBmp, failed
 }
 
 func (c *timelineMediaCache) HasDecodedFilmstrip(stripPath string) bool {
-	if c == nil || stripPath == "" {
+	if c == nil {
 		return false
 	}
-	c.mu.Lock()
-	_, ok := c.stripBitmaps[stripPath]
-	c.mu.Unlock()
-	return ok
+	hasBmp, _, _, _ := c.stripCache.State(stripPath)
+	return hasBmp
 }
 
 func (c *timelineMediaCache) DecodedFilmstripCount() int {
 	if c == nil {
 		return 0
 	}
-	c.mu.Lock()
-	n := len(c.stripBitmaps)
-	c.mu.Unlock()
-	return n
+	return c.stripCache.Len()
 }
 
 func (c *timelineMediaCache) FilmstripFadeAlpha(stripPath string, now time.Time, instant bool) float32 {
-	if c == nil || instant || now.IsZero() {
+	if c == nil {
 		return 1
 	}
-	c.mu.Lock()
-	start, ok := c.stripFadeStart[stripPath]
-	if !ok {
-		c.stripFadeStart[stripPath] = now
-		c.mu.Unlock()
-		return 0.02
-	}
-	c.mu.Unlock()
-
-	dur := theme.Motion.Standard
-	if dur <= 0 {
-		return 1
-	}
-	u := float64(now.Sub(start)) / float64(dur)
-	if u >= 1 {
-		return 1
-	}
-	if u <= 0 {
-		return 0.02
-	}
-	return float32(easeOutCubic(u))
+	return c.stripCache.FadeAlpha(stripPath, now, instant, theme.Motion.Standard)
 }
 
 func (c *timelineMediaCache) MarkFilmstripFadeStart(stripPath string, now time.Time, instant bool) {
-	if c == nil || instant || now.IsZero() {
+	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	if _, ok := c.stripFadeStart[stripPath]; !ok {
-		c.stripFadeStart[stripPath] = now
-	}
-	c.mu.Unlock()
+	c.stripCache.MarkFadeStart(stripPath, now, instant)
 }
 
 func (c *timelineMediaCache) HasAnimatingFilmstrips(
@@ -368,11 +251,7 @@ func (c *timelineMediaCache) HasAnimatingFilmstrips(
 		case media.FilmstripPending:
 			return true
 		case media.FilmstripReady:
-			c.mu.Lock()
-			_, hasBmp := c.stripBitmaps[strip.Path]
-			failed := c.stripFailed[strip.Path]
-			fadeStart, hasFade := c.stripFadeStart[strip.Path]
-			c.mu.Unlock()
+			hasBmp, failed, fadeStart, hasFade := c.stripCache.State(strip.Path)
 			if !hasBmp && !failed {
 				return true
 			}
