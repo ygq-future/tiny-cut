@@ -1128,10 +1128,7 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 	}
 	tester2.Release(bLeftX+dx3s, laneMidY2)
 	tester2.Frame()
-	shell2.Timeline().mu.Lock()
-	clipAnimCount := len(shell2.Timeline().clipAnims)
-	shell2.Timeline().mu.Unlock()
-	if clipAnimCount != 0 {
+	if clipAnimCount := shell2.Timeline().activeClipAnimCount(); clipAnimCount != 0 {
 		t.Fatalf("expected no clip snap-back reflow animations after releasing live magnetic left-trim, got %d", clipAnimCount)
 	}
 
@@ -1962,7 +1959,7 @@ func TestTimelineUI_FilmstripLoadingShimmerAndFadeIn(t *testing.T) {
 		t.Fatal("expected FramePending() == true while filmstrip loading shimmer is animating")
 	}
 
-	// Unblock extraction and wait until JPEG is decoded into stripBitmaps.
+	// Unblock extraction and wait until JPEG is decoded into cache.
 	closeGateOnce.Do(func() { close(gate) })
 	waitForCondition(t, "filmstrip decoded into bitmap", func() bool {
 		tester.Advance(16 * time.Millisecond)
@@ -1971,10 +1968,7 @@ func TestTimelineUI_FilmstripLoadingShimmerAndFadeIn(t *testing.T) {
 		if len(paths) == 0 {
 			return false
 		}
-		shell.Timeline().mu.Lock()
-		_, ok := shell.Timeline().stripBitmaps[paths[0]]
-		shell.Timeline().mu.Unlock()
-		return ok
+		return shell.Timeline().hasDecodedFilmstrip(paths[0])
 	})
 
 	// Advance past fade-in duration so animation settles cleanly and static caching resumes.
@@ -2174,10 +2168,7 @@ func TestTimelineUI_ManyClipsFilmstripLoadingPreservesWaveformCache(t *testing.T
 		if len(paths) < 12 {
 			return false
 		}
-		shell.Timeline().mu.Lock()
-		n := len(shell.Timeline().stripBitmaps)
-		shell.Timeline().mu.Unlock()
-		return n == 12
+		return shell.Timeline().decodedFilmstripCount() == 12
 	})
 
 	// Filmstrip completion must NOT wipe wavePathCache and force waveform rebuilds.
