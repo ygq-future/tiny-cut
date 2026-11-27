@@ -29,23 +29,27 @@ func TestShellUI_ThemeToggleAndSettingsPersistence(t *testing.T) {
 	settingsPath := settings.FilePath(dataRoot)
 	redetected := false
 	shell := NewShellState(ShellConfig{
-		AppVersion:   "0.1.0",
-		DataRoot:     dataRoot,
-		CacheDir:     cacheDir,
-		Portable:     true,
-		SettingsPath: settingsPath,
-		Initial:      settings.Default(),
-		InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		Discover: func() media.Binaries {
-			redetected = true
-			return media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`}
+		Runtime: ShellRuntimeConfig{
+			AppVersion:   "0.1.0",
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			Portable:     true,
+			SettingsPath: settingsPath,
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
 		},
-		DetectEncoder: func(context.Context, string) string {
-			return "h264_nvenc"
+		Media: ShellMediaHooks{
+			Discover: func() media.Binaries {
+				redetected = true
+				return media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`}
+			},
+			DetectEncoder: func(context.Context, string) string {
+				return "h264_nvenc"
+			},
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
 		},
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -169,19 +173,23 @@ func TestShellUI_ClearUnusedCachePreservesActivePreprocessedFile(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		AppVersion:   "0.1.0",
-		DataRoot:     dataRoot,
-		CacheDir:     cacheDir,
-		SettingsPath: settings.FilePath(dataRoot),
-		Initial:      settings.Default(),
-		InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:         pool,
-		DetectEncoder: func(context.Context, string) string {
-			return "libx264"
+		Runtime: ShellRuntimeConfig{
+			AppVersion:   "0.1.0",
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Media: ShellMediaHooks{
+			Pool: pool,
+			DetectEncoder: func(context.Context, string) string {
+				return "libx264"
+			},
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -223,14 +231,18 @@ func TestShellUI_ClearUnusedCachePreservesActivePreprocessedFile(t *testing.T) {
 
 func TestShellUI_TimelineHeightFixedAcrossWindowResizeAndMinClamped(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -325,14 +337,18 @@ func TestShellUI_TimelineHeightFixedAcrossWindowResizeAndMinClamped(t *testing.T
 
 func TestShellUI_SidebarSplitterDisabledInTimelineRegion(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -410,22 +426,28 @@ func TestShellUI_SettingsLayoutOrderAndFFmpegPathRow(t *testing.T) {
 	var openedDirs []string
 
 	shell := NewShellState(ShellConfig{
-		DataRoot:     dataRoot,
-		CacheDir:     t.TempDir(),
-		SettingsPath: settings.FilePath(t.TempDir()),
-		Initial:      settings.Default(),
-		InitialBins: media.Binaries{
-			FFmpeg:  longFFmpegPath,
-			FFprobe: `C:\Users\Administrator\AppData\Local\Programs\FFmpeg\Builds\ffmpeg-7.1.1-essentials_build\bin\ffprobe.exe`,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     t.TempDir(),
+			SettingsPath: settings.FilePath(t.TempDir()),
+			Initial:      settings.Default(),
+			InitialBins: media.Binaries{
+				FFmpeg:  longFFmpegPath,
+				FFprobe: `C:\Users\Administrator\AppData\Local\Programs\FFmpeg\Builds\ffmpeg-7.1.1-essentials_build\bin\ffprobe.exe`,
+			},
 		},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenDir: func(dir string) error {
-			openedDirs = append(openedDirs, dir)
-			return nil
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
 		},
-		OpenVideo: stubPreviewOpener,
+		Dialogs: ShellDialogs{
+			OpenDir: func(dir string) error {
+				openedDirs = append(openedDirs, dir)
+				return nil
+			},
+		},
 	})
 	defer shell.Close()
 
@@ -507,15 +529,19 @@ func TestShellUI_SettingsLayoutOrderAndFFmpegPathRow(t *testing.T) {
 
 func TestShellUI_TitleBarVerticalCenteringAndTooltips(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		SettingsPath:     settings.FilePath(t.TempDir()),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     t.TempDir(),
+			CacheDir:     t.TempDir(),
+			SettingsPath: settings.FilePath(t.TempDir()),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -599,26 +625,30 @@ func TestShellUI_ClearUnusedCachePreservesActiveWaveformFile(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		AppVersion:       "0.1.0",
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		OpenVideo:        stubPreviewOpener,
-		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
-			wf := media.Waveform{
-				Path:     destPath,
-				Peaks:    make([]uint8, bucketCount),
-				HasAudio: true,
-			}
-			if err := media.SaveWaveformCache(destPath, wf); err != nil {
-				return media.Waveform{}, err
-			}
-			return wf, nil
+		Runtime: ShellRuntimeConfig{
+			AppVersion:   "0.1.0",
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			OpenVideo:        stubPreviewOpener,
+			WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
+				wf := media.Waveform{
+					Path:     destPath,
+					Peaks:    make([]uint8, bucketCount),
+					HasAudio: true,
+				}
+				if err := media.SaveWaveformCache(destPath, wf); err != nil {
+					return media.Waveform{}, err
+				}
+				return wf, nil
+			},
 		},
 	})
 	defer shell.Close()

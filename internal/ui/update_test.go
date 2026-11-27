@@ -102,30 +102,36 @@ func TestShellUI_UpdateBannerAboutSettingsLogsAndRestartPreservesAutosave(t *tes
 	})
 
 	shell = NewShellState(ShellConfig{
-		AppVersion:       "0.1.0",
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		LogsDir:          logsDir,
-		RepoURL:          "https://github.com/ygq-future/tiny-cut",
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosavePath:     autosavePath,
-		AutosaveDebounce: 10 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		Updater:          upd,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenDir: func(dir string) error {
-			openedDir = dir
-			return nil
+		Runtime: ShellRuntimeConfig{
+			AppVersion:       "0.1.0",
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			LogsDir:          logsDir,
+			RepoURL:          "https://github.com/ygq-future/tiny-cut",
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosavePath:     autosavePath,
+			AutosaveDebounce: 10 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+			Updater:          upd,
 		},
-		OpenURL: func(u string) error {
-			openedURL = u
-			return nil
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
 		},
-		OpenVideo: stubPreviewOpener,
+		Dialogs: ShellDialogs{
+			OpenDir: func(dir string) error {
+				openedDir = dir
+				return nil
+			},
+			OpenURL: func(u string) error {
+				openedURL = u
+				return nil
+			},
+		},
 	})
 	defer shell.Close()
 

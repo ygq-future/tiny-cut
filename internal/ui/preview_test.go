@@ -298,15 +298,19 @@ func setupPreviewTestShell(t *testing.T, specs map[string]media.ProbeResult, fac
 	t.Cleanup(pool.Close)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+		},
 	})
 	t.Cleanup(shell.Close)
 
@@ -790,15 +794,19 @@ func TestPreview_SourceReplacementPreservesPosition(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    cacheDir,
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+		},
 	})
 	t.Cleanup(shell.Close)
 
@@ -1418,48 +1426,54 @@ func TestPreview_SnapshotSourceAndCaptureFlow(t *testing.T) {
 	)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
-		PickSaveSnapshot: func(defaultPath string) (string, error) {
-			mu.Lock()
-			pickedDefaults = append(pickedDefaults, defaultPath)
-			ret := nextReturnPath
-			mu.Unlock()
-			return ret, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    cacheDir,
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		RunSnapshot: func(_ context.Context, req media.SnapshotRequest) (media.SnapshotResult, error) {
-			mu.Lock()
-			capturedReqs = append(capturedReqs, req)
-			err := captureErr
-			mu.Unlock()
-			if err != nil {
-				return media.SnapshotResult{}, err
-			}
-			return media.SnapshotResult{
-				OutputPath: req.OutputPath,
-				FileSize:   1024,
-				Width:      1920,
-				Height:     1080,
-			}, nil
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+			RunSnapshot: func(_ context.Context, req media.SnapshotRequest) (media.SnapshotResult, error) {
+				mu.Lock()
+				capturedReqs = append(capturedReqs, req)
+				err := captureErr
+				mu.Unlock()
+				if err != nil {
+					return media.SnapshotResult{}, err
+				}
+				return media.SnapshotResult{
+					OutputPath: req.OutputPath,
+					FileSize:   1024,
+					Width:      1920,
+					Height:     1080,
+				}, nil
+			},
 		},
-		RevealFile: func(path string) error {
-			mu.Lock()
-			revealedPaths = append(revealedPaths, path)
-			mu.Unlock()
-			return nil
-		},
-		PlayFile: func(path string) error {
-			mu.Lock()
-			openedPaths = append(openedPaths, path)
-			mu.Unlock()
-			return nil
+		Dialogs: ShellDialogs{
+			PickSaveSnapshot: func(defaultPath string) (string, error) {
+				mu.Lock()
+				pickedDefaults = append(pickedDefaults, defaultPath)
+				ret := nextReturnPath
+				mu.Unlock()
+				return ret, nil
+			},
+			RevealFile: func(path string) error {
+				mu.Lock()
+				revealedPaths = append(revealedPaths, path)
+				mu.Unlock()
+				return nil
+			},
+			PlayFile: func(path string) error {
+				mu.Lock()
+				openedPaths = append(openedPaths, path)
+				mu.Unlock()
+				return nil
+			},
 		},
 	})
 	defer shell.Close()

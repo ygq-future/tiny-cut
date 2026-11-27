@@ -67,8 +67,10 @@ func (m Metadata) VersionString() string {
 // DefaultWindowOptions builds the baseline main-window configuration for tiny-cut.
 func DefaultWindowOptions(meta Metadata) mygo.WindowOptions {
 	shell := appUI.NewShellState(appUI.ShellConfig{
-		AppVersion: meta.Version,
-		Initial:    settings.Default(),
+		Runtime: appUI.ShellRuntimeConfig{
+			AppVersion: meta.Version,
+			Initial:    settings.Default(),
+		},
 	})
 	return WindowOptionsWithShell(meta, shell)
 }
@@ -267,24 +269,30 @@ func Run() error {
 	})
 
 	shell = appUI.NewShellState(appUI.ShellConfig{
-		AppVersion:   meta.Version,
-		DataRoot:     paths.Root,
-		CacheDir:     paths.CacheDir,
-		LogsDir:      paths.LogsDir,
-		RepoURL:      meta.RepoURL,
-		Portable:     paths.Portable,
-		SystemLocale: i18n.DetectSystemLocale(),
-		SettingsPath: settingsPath,
-		AutosavePath: project.AutosavePath(paths.Root),
-		Initial:      loadedSettings,
-		InitialBins:  initialBins,
-		Setup:        setupState,
-		Updater:      updaterState,
-		Discover:     discover,
-		OpenDir:      openDir,
-		OpenURL:      mygo.Shell.OpenExternal,
-		RevealFile:   revealFile,
-		PlayFile:     playFile,
+		Runtime: appUI.ShellRuntimeConfig{
+			AppVersion:   meta.Version,
+			RepoURL:      meta.RepoURL,
+			Portable:     paths.Portable,
+			SystemLocale: i18n.DetectSystemLocale(),
+			DataRoot:     paths.Root,
+			CacheDir:     paths.CacheDir,
+			LogsDir:      paths.LogsDir,
+			SettingsPath: settingsPath,
+			AutosavePath: project.AutosavePath(paths.Root),
+			Initial:      loadedSettings,
+			InitialBins:  initialBins,
+			Setup:        setupState,
+			Updater:      updaterState,
+		},
+		Media: appUI.ShellMediaHooks{
+			Discover: discover,
+		},
+		Dialogs: appUI.ShellDialogs{
+			OpenDir:    openDir,
+			OpenURL:    mygo.Shell.OpenExternal,
+			RevealFile: revealFile,
+			PlayFile:   playFile,
+		},
 	})
 
 	applog.Info("application started",

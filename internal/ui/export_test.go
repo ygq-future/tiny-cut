@@ -82,21 +82,29 @@ func newExportTestShell(
 	})
 
 	shell = NewShellState(ShellConfig{
-		AppVersion:       "0.1.0",
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settingsPath,
-		Initial:          initialSettings,
-		InitialBins:      media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
-		RunExport:        runExport,
-		RevealFile:       revealFile,
-		PlayFile:         playFile,
-		OnForceClose:     onForceClose,
+		Runtime: ShellRuntimeConfig{
+			AppVersion:   "0.1.0",
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settingsPath,
+			Initial:      initialSettings,
+			InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+			RunExport:        runExport,
+		},
+		Dialogs: ShellDialogs{
+			RevealFile: revealFile,
+			PlayFile:   playFile,
+		},
+		Window: ShellWindowHooks{
+			OnForceClose: onForceClose,
+		},
 	})
 	return shell, pool
 }
@@ -390,7 +398,7 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 	}
 	mu.Unlock()
 
-	persisted, err := settings.Load(shell.cfg.SettingsPath)
+	persisted, err := settings.Load(shell.env.settingsPath)
 	if err != nil {
 		t.Fatalf("reload settings: %v", err)
 	}

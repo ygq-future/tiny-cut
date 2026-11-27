@@ -69,17 +69,21 @@ func TestShellProject_AutosaveDebounceAndCrashRecovery(t *testing.T) {
 	defer pool1.Close()
 
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 25 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool1,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 25 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool1,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 
 	shell1.MediaBin().ImportPaths([]string{vidA, vidB}, mygoui.Services{})
@@ -128,17 +132,21 @@ func TestShellProject_AutosaveDebounceAndCrashRecovery(t *testing.T) {
 	pool2 := newProjectTestPool(cacheDir, durs)
 	defer pool2.Close()
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 25 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool2,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 25 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool2,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell2.Close()
 
@@ -197,17 +205,21 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	// Case 1: Empty timeline on clean Close clears autosave.json.
 	pool1 := newProjectTestPool(cacheDir, nil)
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool1,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool1,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -228,17 +240,21 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	// Case 2: Cleanly saved project clears autosave.json and stays absent after Close.
 	pool2 := newProjectTestPool(cacheDir, nil)
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool2,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool2,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	shell2.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
 	if err := pool2.WaitIdle(ctx); err != nil {
@@ -271,16 +287,20 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	}
 	pool3 := newProjectTestPool(cacheDir, nil)
 	shell3 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool3,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool3,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	if !shell3.RecoveredBannerOpen() || shell3.Timeline().ClipCount() != 1 {
 		t.Fatal("expected shell3 to recover seeded autosave session")
@@ -293,16 +313,20 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	pool4 := newProjectTestPool(cacheDir, nil)
 	defer pool4.Close()
 	shell4 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool4,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool4,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell4.Close()
 	if shell4.RecoveredBannerOpen() || shell4.Timeline().ClipCount() != 0 {
@@ -330,25 +354,31 @@ func TestShellProject_SaveSaveAsOpenDropAndDirtyIndicator(t *testing.T) {
 	defer pool.Close()
 
 	shell := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
-		PickSaveProject: func(string) (string, error) {
-			p := saveQueue[saveCalls]
-			saveCalls++
-			saveDone <- p
-			return p, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		PickOpenProject: func(string) (string, error) {
-			return proj1, nil
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
+		Dialogs: ShellDialogs{
+			PickSaveProject: func(string) (string, error) {
+				p := saveQueue[saveCalls]
+				saveCalls++
+				saveDone <- p
+				return p, nil
+			},
+			PickOpenProject: func(string) (string, error) {
+				return proj1, nil
+			},
 		},
 	})
 	defer shell.Close()
@@ -489,16 +519,20 @@ func TestShellProject_MissingAssetHighlightRelocateAndSafeRemove(t *testing.T) {
 	defer pool1.Close()
 
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool1,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool1,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell1.Close()
 
@@ -524,18 +558,24 @@ func TestShellProject_MissingAssetHighlightRelocateAndSafeRemove(t *testing.T) {
 	pool2 := newProjectTestPool(cacheDir, durs)
 	defer pool2.Close()
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool2,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
-		PickRelocateFile: func(string) (string, error) {
-			return vidC, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     t.TempDir(),
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool2,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
+		Dialogs: ShellDialogs{
+			PickRelocateFile: func(string) (string, error) {
+				return vidC, nil
+			},
 		},
 	})
 	defer shell2.Close()
@@ -654,16 +694,20 @@ func TestShellProject_LoadWithoutSavedZoomUsesDefaultScale(t *testing.T) {
 	pool := newProjectTestPool(cacheDir, map[string]time.Duration{"long.mp4": 600 * time.Second})
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -695,16 +739,20 @@ func TestShellProject_RecoveryBannerKeepsTimelinePinnedAndAnimates(t *testing.T)
 	pool := newProjectTestPool(cacheDir, nil)
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settings.FilePath(dataRoot),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -850,24 +898,32 @@ func TestShellProject_UnsavedCloseModalAndCloseToTrayFlow(t *testing.T) {
 	pool := newProjectTestPool(cacheDir, nil)
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settingsPath,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
-		PickSaveProject: func(string) (string, error) {
-			return saveTarget, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settingsPath,
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		OnHideToTray: func() {
-			hideCalls++
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
 		},
-		OnForceClose: func() {
-			forceCloseCalls++
+		Dialogs: ShellDialogs{
+			PickSaveProject: func(string) (string, error) {
+				return saveTarget, nil
+			},
+		},
+		Window: ShellWindowHooks{
+			OnHideToTray: func() {
+				hideCalls++
+			},
+			OnForceClose: func() {
+				forceCloseCalls++
+			},
 		},
 	})
 	defer shell.Close()
@@ -998,16 +1054,20 @@ func TestShellProject_RecentProjectsPopoverOpenMissingAndClear(t *testing.T) {
 	defer pool.Close()
 
 	shell := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settingsPath,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     cacheDir,
+			SettingsPath: settingsPath,
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -1190,17 +1250,21 @@ func TestShellProject_SavedProjectEditsAutosaveAndCrashRecovery(t *testing.T) {
 	// 1. Create and save a clean .tinycut.json project.
 	pool1 := newProjectTestPool(cacheDir, durs)
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool1,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool1,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1220,17 +1284,21 @@ func TestShellProject_SavedProjectEditsAutosaveAndCrashRecovery(t *testing.T) {
 	pool2 := newProjectTestPool(cacheDir, durs)
 	defer pool2.Close()
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool2,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool2,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	if err := shell2.OpenProjectFile(projPath); err != nil {
 		t.Fatal(err)
@@ -1272,17 +1340,21 @@ func TestShellProject_SavedProjectEditsAutosaveAndCrashRecovery(t *testing.T) {
 	pool3 := newProjectTestPool(cacheDir, durs)
 	defer pool3.Close()
 	shell3 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool3,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool3,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell3.Close()
 
@@ -1322,17 +1394,21 @@ func TestShellProject_PersistVolumeSpeedAndPlaybackState(t *testing.T) {
 	// 1. Configure volume, mute, speed, and active playback, then save to .tinycut.json.
 	pool1 := newProjectTestPool(cacheDir, durs)
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool1,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool1,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1357,17 +1433,21 @@ func TestShellProject_PersistVolumeSpeedAndPlaybackState(t *testing.T) {
 	pool2 := newProjectTestPool(cacheDir, durs)
 	defer pool2.Close()
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool2,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool2,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	if err := shell2.OpenProjectFile(projPath); err != nil {
 		t.Fatal(err)
@@ -1402,17 +1482,21 @@ func TestShellProject_PersistVolumeSpeedAndPlaybackState(t *testing.T) {
 	pool3 := newProjectTestPool(cacheDir, durs)
 	defer pool3.Close()
 	shell3 := NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         cacheDir,
-		SettingsPath:     settings.FilePath(dataRoot),
-		AutosaveDebounce: 20 * time.Millisecond,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool3,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:         dataRoot,
+			CacheDir:         cacheDir,
+			SettingsPath:     settings.FilePath(dataRoot),
+			AutosaveDebounce: 20 * time.Millisecond,
+			Initial:          settings.Default(),
+			InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool3,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell3.Close()
 	if err := pool3.WaitIdle(ctx); err != nil {

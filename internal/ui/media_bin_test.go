@@ -82,18 +82,24 @@ func TestMediaBinUI_DropNaturalOrderHealthErrorsAndRefConfirm(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		PickFiles: func() ([]string, error) {
-			return []string{p1}, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		OpenVideo: stubPreviewOpener,
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
+		Dialogs: ShellDialogs{
+			PickFiles: func() ([]string, error) {
+				return []string{p1}, nil
+			},
+		},
 	})
 	defer shell.Close()
 
@@ -284,18 +290,24 @@ func TestMediaBinUI_FilePickerAndCtrlMultiSelectRemoval(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		PickFiles: func() ([]string, error) {
-			return []string{p1, p2, p3}, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		OpenVideo: stubPreviewOpener,
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
+		Dialogs: ShellDialogs{
+			PickFiles: func() ([]string, error) {
+				return []string{p1, p2, p3}, nil
+			},
+		},
 	})
 	defer shell.Close()
 
@@ -409,14 +421,18 @@ func TestMediaBinUI_FilePickerAndCtrlMultiSelectRemoval(t *testing.T) {
 
 func TestMediaBinUI_SidebarMinWidthClamped(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -473,15 +489,19 @@ func TestMediaBinUI_ConfirmListShrinkWrapsAndCapsAtMaxHeight(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 	shell.MediaBin().ImportPaths(paths, mygoui.Services{})
@@ -546,19 +566,25 @@ func TestMediaBinUI_ScopedLoadingBlocksSidebarOnly(t *testing.T) {
 
 	var pickerCalls int
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		PickFiles: func() ([]string, error) {
-			pickerCalls++
-			return nil, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		OpenVideo: stubPreviewOpener,
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
+		Dialogs: ShellDialogs{
+			PickFiles: func() ([]string, error) {
+				pickerCalls++
+				return nil, nil
+			},
+		},
 	})
 	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1}, mygoui.Services{})
@@ -665,15 +691,19 @@ func TestMediaBinUI_RemoveCardAnimatesExitAndSiblingReflow(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{pA, pB}, mygoui.Services{})
@@ -817,15 +847,19 @@ func TestMediaBinUI_PreprocessBannerSingleAllCancelAndErrorLog(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    cacheDir,
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1, p2}, mygoui.Services{})
@@ -1072,15 +1106,19 @@ func TestMediaBinUI_ReimportPreprocessedCacheSkipsConvertPrompt(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    cacheDir,
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 	shell.MediaBin().ImportPaths([]string{p1}, mygoui.Services{})
@@ -1143,15 +1181,19 @@ func TestMediaBinUI_DragOrderNewestFirst(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 

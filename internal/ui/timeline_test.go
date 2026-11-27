@@ -103,15 +103,19 @@ func TestTimelineUI_AddByPlusButtonDoubleClickAndDragInsert(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -252,15 +256,19 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -411,31 +419,35 @@ func TestTimelineUI_AsyncFilmstripNonBlockingAndLongVideo60fps(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:        t.TempDir(),
-		CacheDir:        t.TempDir(),
-		Initial:         settings.Default(),
-		InitialBins:     media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:            pool,
-		DetectEncoder:   stubDetectEncoder,
-		WaveformExtract: stubWaveformExtract,
-		OpenVideo:       stubPreviewOpener,
-		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
-			extractMu.Lock()
-			extractCalls++
-			extractMu.Unlock()
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:            pool,
+			DetectEncoder:   stubDetectEncoder,
+			WaveformExtract: stubWaveformExtract,
+			OpenVideo:       stubPreviewOpener,
+			FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+				extractMu.Lock()
+				extractCalls++
+				extractMu.Unlock()
 
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
-				return "", err
-			}
-			return destPath, nil
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+					return "", err
+				}
+				return destPath, nil
+			},
 		},
 	})
 	defer shell.Close()
@@ -1564,15 +1576,19 @@ func TestTimelineUI_FitToggleAndDoubleClickFocusNarrowClip(t *testing.T) {
 
 func TestTimeline_ToolbarDisabledTooltipAndShortcuts(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		SettingsPath:     settings.FilePath(t.TempDir()),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        stubPreviewOpener,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     t.TempDir(),
+			CacheDir:     t.TempDir(),
+			SettingsPath: settings.FilePath(t.TempDir()),
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -1665,35 +1681,39 @@ func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         cacheDir,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		OpenVideo:        stubPreviewOpener,
-		WaveformExtract: func(_ context.Context, _, videoPath, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
-			mu.Lock()
-			extractCalls++
-			mu.Unlock()
-			peaks := make([]uint8, bucketCount)
-			for i := range peaks {
-				if i%4 == 0 {
-					peaks[i] = 220
-				} else {
-					peaks[i] = 90
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    cacheDir,
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			OpenVideo:        stubPreviewOpener,
+			WaveformExtract: func(_ context.Context, _, videoPath, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
+				mu.Lock()
+				extractCalls++
+				mu.Unlock()
+				peaks := make([]uint8, bucketCount)
+				for i := range peaks {
+					if i%4 == 0 {
+						peaks[i] = 220
+					} else {
+						peaks[i] = 90
+					}
 				}
-			}
-			wf := media.Waveform{
-				Path:     destPath,
-				Peaks:    peaks,
-				HasAudio: filepath.Base(videoPath) == "voice.mp4",
-			}
-			if err := media.SaveWaveformCache(destPath, wf); err != nil {
-				return media.Waveform{}, err
-			}
-			return wf, nil
+				wf := media.Waveform{
+					Path:     destPath,
+					Peaks:    peaks,
+					HasAudio: filepath.Base(videoPath) == "voice.mp4",
+				}
+				if err := media.SaveWaveformCache(destPath, wf); err != nil {
+					return media.Waveform{}, err
+				}
+				return wf, nil
+			},
 		},
 	})
 	defer shell.Close()
@@ -1818,21 +1838,25 @@ func TestTimelineUI_PlayheadScrubReusesCachedWaveformPathsAndInvalidatesOnZoom(t
 		peaks[i] = uint8(60 + (i*37)%180)
 	}
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
-			wf := media.Waveform{Path: destPath, Peaks: peaks, HasAudio: true}
-			if err := media.SaveWaveformCache(destPath, wf); err != nil {
-				return media.Waveform{}, err
-			}
-			return wf, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		OpenVideo: stubPreviewOpener,
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
+				wf := media.Waveform{Path: destPath, Peaks: peaks, HasAudio: true}
+				if err := media.SaveWaveformCache(destPath, wf); err != nil {
+					return media.Waveform{}, err
+				}
+				return wf, nil
+			},
+			OpenVideo: stubPreviewOpener,
+		},
 	})
 	defer shell.Close()
 
@@ -1911,27 +1935,31 @@ func TestTimelineUI_FilmstripLoadingShimmerAndFadeIn(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:        t.TempDir(),
-		CacheDir:        t.TempDir(),
-		Initial:         settings.Default(),
-		InitialBins:     media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:            pool,
-		DetectEncoder:   stubDetectEncoder,
-		WaveformExtract: stubWaveformExtract,
-		OpenVideo:       stubPreviewOpener,
-		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
-				return "", err
-			}
-			return destPath, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:            pool,
+			DetectEncoder:   stubDetectEncoder,
+			WaveformExtract: stubWaveformExtract,
+			OpenVideo:       stubPreviewOpener,
+			FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+					return "", err
+				}
+				return destPath, nil
+			},
 		},
 	})
 	defer shell.Close()
@@ -2091,37 +2119,41 @@ func TestTimelineUI_ManyClipsFilmstripLoadingPreservesWaveformCache(t *testing.T
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:      t.TempDir(),
-		CacheDir:      t.TempDir(),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool,
-		DetectEncoder: stubDetectEncoder,
-		OpenVideo:     stubPreviewOpener,
-		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
-			wf := media.Waveform{
-				Path:     destPath,
-				HasAudio: true,
-				Peaks:    []uint8{40, 120, 200, 140, 80, 160, 220, 90},
-			}
-			if err := media.SaveWaveformCache(destPath, wf); err != nil {
-				return media.Waveform{}, err
-			}
-			return wf, nil
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		},
-		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
-				return "", err
-			}
-			return destPath, nil
+		Media: ShellMediaHooks{
+			Pool:          pool,
+			DetectEncoder: stubDetectEncoder,
+			OpenVideo:     stubPreviewOpener,
+			WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
+				wf := media.Waveform{
+					Path:     destPath,
+					HasAudio: true,
+					Peaks:    []uint8{40, 120, 200, 140, 80, 160, 220, 90},
+				}
+				if err := media.SaveWaveformCache(destPath, wf); err != nil {
+					return media.Waveform{}, err
+				}
+				return wf, nil
+			},
+			FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+					return "", err
+				}
+				return destPath, nil
+			},
 		},
 	})
 	defer shell.Close()

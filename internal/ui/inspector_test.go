@@ -131,16 +131,20 @@ func TestInspector_ToggleCollapsePersistAndControlBarFallback(t *testing.T) {
 	}, true)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         dataRoot,
-		CacheDir:         t.TempDir(),
-		SettingsPath:     settingsPath,
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    func(context.Context, string) string { return "h264_nvenc" },
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:     dataRoot,
+			CacheDir:     t.TempDir(),
+			SettingsPath: settingsPath,
+			Initial:      settings.Default(),
+			InitialBins:  media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    func(context.Context, string) string { return "h264_nvenc" },
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+		},
 	})
 	defer shell.Close()
 
@@ -284,15 +288,19 @@ func TestInspector_ClipTrimMediaSpecsAndQuickPreprocess(t *testing.T) {
 	}, true)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    func(context.Context, string) string { return "h264_nvenc" },
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    func(context.Context, string) string { return "h264_nvenc" },
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+		},
 	})
 	defer shell.Close()
 
@@ -662,15 +670,19 @@ func TestInspector_CardLayoutShortBeforeLongAndUnlabeledLast(t *testing.T) {
 
 	factory := newFakePlayerFactory(map[string]time.Duration{"vfr_sample.mkv": 12 * time.Second}, true)
 	shell = NewShellState(ShellConfig{
-		DataRoot:         t.TempDir(),
-		CacheDir:         t.TempDir(),
-		Initial:          settings.Default(),
-		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:             pool,
-		DetectEncoder:    stubDetectEncoder,
-		FilmstripExtract: stubFilmstripExtract,
-		WaveformExtract:  stubWaveformExtract,
-		OpenVideo:        factory.open,
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			WaveformExtract:  stubWaveformExtract,
+			OpenVideo:        factory.open,
+		},
 	})
 	defer shell.Close()
 

@@ -14,6 +14,23 @@ import (
 	"tiny-cut/internal/ui/theme"
 )
 
+type inspectorDataSource struct {
+	encoder  string
+	pool     *media.Pool
+	timeline *TimelineState
+	preview  *PreviewState
+	mediaBin *MediaBinState
+	export   *ExportState
+}
+
+type inspectorActions struct {
+	onCollapse        func()
+	onBackToTrack     func()
+	onRelocateAsset   func(assetID string)
+	onPreprocessAsset func(assetID string, services mygoui.Services)
+	export            *ExportState
+}
+
 type inspectorSnapshot struct {
 	mode               PreviewMode
 	playing            bool
@@ -37,55 +54,52 @@ type inspectorSnapshot struct {
 	isEmptyWorkspace   bool
 }
 
-func collectInspectorSnapshot(s *ShellState) inspectorSnapshot {
+func collectInspectorSnapshot(src inspectorDataSource) inspectorSnapshot {
 	var snap inspectorSnapshot
-	if s == nil {
-		return snap
-	}
 
-	snap.encoder = strings.TrimSpace(s.PreferredEncoder())
+	snap.encoder = strings.TrimSpace(src.encoder)
 
 	var poolAssets []media.Asset
-	if s.pool != nil {
-		poolAssets = s.pool.Snapshot()
-		snap.prepSummary = s.pool.PreprocessSummary()
+	if src.pool != nil {
+		poolAssets = src.pool.Snapshot()
+		snap.prepSummary = src.pool.PreprocessSummary()
 	}
 
 	var (
 		tlClips     []timeline.Clip
 		selectedIDs []string
 	)
-	if s.timeline != nil {
-		tlClips = s.timeline.Clips()
-		selectedIDs = s.timeline.SelectedClipIDs()
+	if src.timeline != nil {
+		tlClips = src.timeline.Clips()
+		selectedIDs = src.timeline.SelectedClipIDs()
 		snap.timelineClipCount = len(tlClips)
 	}
 	snap.isEmptyWorkspace = len(poolAssets) == 0 && len(tlClips) == 0
 
-	if s.preview != nil {
-		snap.mode = s.preview.Mode()
-		snap.playing = s.preview.Playing()
-		snap.previewPos, _ = s.preview.CurrentTime()
+	if src.preview != nil {
+		snap.mode = src.preview.Mode()
+		snap.playing = src.preview.Playing()
+		snap.previewPos, _ = src.preview.CurrentTime()
 
 		if snap.mode == PreviewModeAsset {
-			activeID := s.preview.ActiveAssetID()
+			activeID := src.preview.ActiveAssetID()
 			snap.previewSourceTC = snap.previewPos
-			if activeID != "" && s.pool != nil {
-				if a, ok := s.pool.AssetByID(activeID); ok {
+			if activeID != "" && src.pool != nil {
+				if a, ok := src.pool.AssetByID(activeID); ok {
 					snap.hasPreviewAsset = true
 					snap.previewAsset = a
 					snap.previewName = a.Name
 					snap.previewMissing = a.IsMissing()
 				}
 			}
-		} else if s.timeline != nil && len(tlClips) > 0 {
-			if loc, ok := s.timeline.MapTimelineToClip(snap.previewPos); ok {
+		} else if src.timeline != nil && len(tlClips) > 0 {
+			if loc, ok := src.timeline.MapTimelineToClip(snap.previewPos); ok {
 				snap.previewName = loc.Clip.Name
 				snap.previewSourceTC = loc.SourceTime
 				snap.hasInspectedClip = true
 				snap.inspectedClip = loc.Clip
-				if s.pool != nil {
-					if a, aOK := s.pool.AssetByID(loc.Clip.AssetID); aOK {
+				if src.pool != nil {
+					if a, aOK := src.pool.AssetByID(loc.Clip.AssetID); aOK {
 						snap.hasPreviewAsset = true
 						snap.previewAsset = a
 						snap.previewMissing = a.IsMissing()
@@ -125,23 +139,23 @@ func collectInspectorSnapshot(s *ShellState) inspectorSnapshot {
 	case snap.mode == PreviewModeAsset && snap.hasPreviewAsset:
 		snap.hasInspectedAsset = true
 		snap.inspectedAsset = snap.previewAsset
-	case snap.hasInspectedClip && s.pool != nil:
-		if a, ok := s.pool.AssetByID(snap.inspectedClip.AssetID); ok {
+	case snap.hasInspectedClip && src.pool != nil:
+		if a, ok := src.pool.AssetByID(snap.inspectedClip.AssetID); ok {
 			snap.hasInspectedAsset = true
 			snap.inspectedAsset = a
 		}
 	case snap.hasPreviewAsset:
 		snap.hasInspectedAsset = true
 		snap.inspectedAsset = snap.previewAsset
-	case s.mediaBin != nil:
-		if a, ok := s.mediaBin.ActiveAsset(); ok {
+	case src.mediaBin != nil:
+		if a, ok := src.mediaBin.ActiveAsset(); ok {
 			snap.hasInspectedAsset = true
 			snap.inspectedAsset = a
 		}
 	}
 
-	if s.export != nil {
-		snap.exportSnap = s.export.InlineSnapshot()
+	if src.export != nil {
+		snap.exportSnap = src.export.InlineSnapshot()
 		snap.hasExportSnap = true
 	}
 
@@ -202,9 +216,10 @@ func RenderInspector(
 	if s == nil {
 		return
 	}
-	snap := collectInspectorSnapshot(s)
+	snap := collectInspectorSnapshot(s.inspectorSource())
+	act := s.inspectorActions()
 
-	renderInspectorHeader(c, s, pal, lang)
+	renderInspectorHeader(c, act, pal, lang)
 
 	mygoui.Box(c).
 		FillWidth().
@@ -218,17 +233,17 @@ func RenderInspector(
 				Padding(theme.Spacing.SM).
 				Gap(theme.Spacing.SM).
 				Children(func() {
-					renderInspectorPreviewCard(c, s, pal, lang, snap)
+					renderInspectorPreviewCard(c, act, pal, lang, snap)
 
 					if snap.mode == PreviewModeTrack && (snap.multiSelectedCount > 1 || snap.hasInspectedClip) {
 						renderInspectorClipCard(c, pal, lang, snap)
 					}
 
 					if snap.hasInspectedAsset {
-						renderInspectorMediaCard(c, s, pal, lang, snap)
+						renderInspectorMediaCard(c, act, pal, lang, snap)
 					}
 
-					renderInspectorExportCard(c, s, pal, lang, snap)
+					renderInspectorExportCard(c, act, pal, lang, snap)
 
 					if snap.isEmptyWorkspace {
 						renderInspectorShortcutsCard(c, pal, lang)
@@ -239,7 +254,7 @@ func RenderInspector(
 
 func renderInspectorHeader(
 	c *mygoui.Context,
-	s *ShellState,
+	act inspectorActions,
 	pal theme.Palette,
 	lang i18n.Language,
 ) {
@@ -289,7 +304,9 @@ func renderInspectorHeader(
 
 			collapseBtn.HandleInput(func(ev mygoui.InputEvent) bool {
 				if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
-					s.SetInspectorOpen(false)
+					if act.onCollapse != nil {
+						act.onCollapse()
+					}
 					return true
 				}
 				return false
@@ -360,7 +377,7 @@ func renderInspectorKVRow(c *mygoui.Context, pal theme.Palette, label, value str
 
 func renderInspectorPreviewCard(
 	c *mygoui.Context,
-	s *ShellState,
+	act inspectorActions,
 	pal theme.Palette,
 	lang i18n.Language,
 	snap inspectorSnapshot,
@@ -420,7 +437,7 @@ func renderInspectorPreviewCard(
 				TextColor(pal.TextMuted)
 		}
 
-		if snap.mode == PreviewModeAsset && snap.timelineClipCount > 0 && s.preview != nil {
+		if snap.mode == PreviewModeAsset && snap.timelineClipCount > 0 && act.onBackToTrack != nil {
 			if components.Button(c, pal, i18n.T(lang, i18n.KeyPreviewBackToTrack), components.ButtonOptions{
 				Key:       "inspector-back-to-track",
 				Variant:   components.ButtonDefault,
@@ -428,7 +445,7 @@ func renderInspectorPreviewCard(
 				FillWidth: true,
 				Tooltip:   i18n.T(lang, i18n.KeyTooltipPreviewBackToTrack),
 			}).Clicked() {
-				s.preview.EnterTrackMode()
+				act.onBackToTrack()
 			}
 		}
 	})
@@ -486,7 +503,7 @@ func renderInspectorClipCard(
 
 func renderInspectorMediaCard(
 	c *mygoui.Context,
-	s *ShellState,
+	act inspectorActions,
 	pal theme.Palette,
 	lang i18n.Language,
 	snap inspectorSnapshot,
@@ -533,7 +550,7 @@ func renderInspectorMediaCard(
 					FontSize(theme.Typography.SizeXS).
 					TextColor(pal.TextMuted)
 			}
-			if asset.ID != "" {
+			if asset.ID != "" && act.onRelocateAsset != nil {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaRelocate), components.ButtonOptions{
 					Key:       "inspector-relocate-" + asset.ID,
 					Variant:   components.ButtonDefault,
@@ -541,7 +558,7 @@ func renderInspectorMediaCard(
 					FillWidth: true,
 					Tooltip:   i18n.T(lang, i18n.KeyTooltipMediaRelocate),
 				}).Clicked() {
-					s.TriggerRelocateAsset(asset.ID)
+					act.onRelocateAsset(asset.ID)
 				}
 			}
 			return
@@ -633,7 +650,7 @@ func renderInspectorMediaCard(
 			}
 
 			if asset.PreprocessState != media.PreprocessQueued && asset.PreprocessState != media.PreprocessRunning {
-				if actionKey, ok := cardPreprocessActionKey(asset); ok && s.mediaBin != nil {
+				if actionKey, ok := cardPreprocessActionKey(asset); ok && act.onPreprocessAsset != nil {
 					if components.Button(c, pal, i18n.T(lang, actionKey), components.ButtonOptions{
 						Key:       "inspector-prep-" + asset.ID,
 						Variant:   components.ButtonDefault,
@@ -641,7 +658,7 @@ func renderInspectorMediaCard(
 						FillWidth: true,
 						Tooltip:   i18n.T(lang, cardPreprocessTooltipKey(actionKey)),
 					}).Clicked() {
-						s.mediaBin.PreprocessAsset(asset.ID, c.Services())
+						act.onPreprocessAsset(asset.ID, c.Services())
 					}
 				}
 			}
@@ -651,7 +668,7 @@ func renderInspectorMediaCard(
 
 func renderInspectorExportCard(
 	c *mygoui.Context,
-	s *ShellState,
+	act inspectorActions,
 	pal theme.Palette,
 	lang i18n.Language,
 	snap inspectorSnapshot,
@@ -760,8 +777,8 @@ func renderInspectorExportCard(
 						TextColor(pal.Text).
 						Grow(1)
 					toggleVal := exp.Lossless
-					if components.Switch(c, pal, &toggleVal, i18n.T(lang, i18n.KeyInspectorExportLosslessSw)).Changed() && !exp.Running {
-						s.export.SetLossless(toggleVal)
+					if components.Switch(c, pal, &toggleVal, i18n.T(lang, i18n.KeyInspectorExportLosslessSw)).Changed() && !exp.Running && act.export != nil {
+						act.export.SetLossless(toggleVal)
 					}
 				})
 			}
@@ -778,8 +795,8 @@ func renderInspectorExportCard(
 					Variant:  components.ButtonDefault,
 					Size:     components.ButtonSize2XS,
 					Disabled: exp.Running || exp.Browsing,
-				}).Clicked() {
-					s.export.BrowseOutputPath(services)
+				}).Clicked() && act.export != nil {
+					act.export.BrowseOutputPath(services)
 				}
 			})
 			if exp.OutputPath != "" {
@@ -829,16 +846,16 @@ func renderInspectorExportCard(
 						Variant:   components.ButtonDefault,
 						Size:      components.ButtonSize2XS,
 						FillWidth: true,
-					}).Clicked() {
-						_ = s.export.RevealOutput()
+					}).Clicked() && act.export != nil {
+						_ = act.export.RevealOutput()
 					}
 					if components.Button(c, pal, i18n.T(lang, i18n.KeyInspectorExportPlay), components.ButtonOptions{
 						Key:       "inspector-export-play",
 						Variant:   components.ButtonDefault,
 						Size:      components.ButtonSize2XS,
 						FillWidth: true,
-					}).Clicked() {
-						_ = s.export.PlayOutput()
+					}).Clicked() && act.export != nil {
+						_ = act.export.PlayOutput()
 					}
 				})
 				if exp.ActionErr != "" {
@@ -863,8 +880,8 @@ func renderInspectorExportCard(
 					Variant:   components.ButtonDefault,
 					Size:      components.ButtonSizeSM,
 					FillWidth: true,
-				}).Clicked() {
-					s.export.Cancel()
+				}).Clicked() && act.export != nil {
+					act.export.Cancel()
 				}
 			} else {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyInspectorExportAction), components.ButtonOptions{
@@ -873,8 +890,8 @@ func renderInspectorExportCard(
 					Size:      components.ButtonSizeSM,
 					FillWidth: true,
 					Disabled:  exp.MissingClips > 0 || exp.ClipCount == 0,
-				}).Clicked() {
-					s.export.StartInline(services)
+				}).Clicked() && act.export != nil {
+					act.export.StartInline(services)
 				}
 			}
 
