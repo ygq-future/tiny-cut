@@ -106,17 +106,16 @@ func importTestClipAndAddToTimeline(t *testing.T, shell *ShellState, pool *media
 	if err := os.WriteFile(filePath, []byte("video-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell.MediaBin().ImportPaths([]string{filePath}, mygoui.Services{})
+	summary := shell.MediaBin().ImportPaths([]string{filePath}, mygoui.Services{})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := pool.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assets := pool.Snapshot()
-	if len(assets) == 0 {
-		t.Fatal("expected imported asset in pool")
+	if len(summary.AddedIDs) == 0 {
+		t.Fatal("expected imported asset ID in summary")
 	}
-	if !shell.Timeline().AppendAsset(assets[len(assets)-1].ID) {
+	if !shell.Timeline().AppendAsset(summary.AddedIDs[0]) {
 		t.Fatalf("failed to append asset %q to timeline", filePath)
 	}
 }

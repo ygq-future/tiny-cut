@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -204,7 +203,7 @@ func runSnapshotCommand(ctx context.Context, ffmpegPath string, args []string) e
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

@@ -21,6 +21,7 @@ import (
 // Asset represents an imported video item in the media pool.
 type Asset struct {
 	ID                string
+	ImportOrder       uint64
 	Path              string
 	NormKey           string
 	Name              string
@@ -166,9 +167,10 @@ type Pool struct {
 	obsAssetProbed    func(asset Asset)
 	obsSourceReplaced func(assetID, effectivePath string)
 
-	nextSeq atomic.Uint64
-	wg      sync.WaitGroup
-	prepWg  sync.WaitGroup
+	nextSeq   atomic.Uint64
+	nextOrder uint64
+	wg        sync.WaitGroup
+	prepWg    sync.WaitGroup
 }
 
 // NewPool creates and starts a background media inspection and preprocessing Pool.
@@ -220,7 +222,7 @@ func NewPool(opts PoolOptions) *Pool {
 }
 
 // AddPaths scans rawInputs for video files, deduplicates against existing pool entries,
-// merges new pending assets in natural filename order, and enqueues background inspection.
+// prepends newly imported assets in drag-in order (newest first), and enqueues background inspection.
 func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 	collected, intraDups, ignored := CollectVideoFiles(rawInputs)
 	summary := ImportSummary{
@@ -237,6 +239,7 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 		return summary
 	}
 
+	addedAssets := make([]*Asset, 0, len(collected))
 	for _, filePath := range collected {
 		key := NormalizePathKey(filePath)
 		if _, exists := p.byKey[key]; exists {
@@ -255,7 +258,6 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 			Name:    filepath.Base(filePath),
 			Status:  HealthPending,
 		}
-		p.assets = append(p.assets, asset)
 		p.byID[id] = asset
 		p.byKey[key] = asset
 		p.jobCancels[id] = jobCancel
@@ -265,11 +267,21 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 			ctx:      jobCtx,
 		})
 
+		addedAssets = append(addedAssets, asset)
 		summary.Added++
 		summary.AddedIDs = append(summary.AddedIDs, id)
 	}
 
 	if summary.Added > 0 {
+		// Assign descending ImportOrder within this batch so the batch keeps its
+		// drag-in order while placing the newest batch ahead of all prior assets.
+		base := p.nextOrder
+		n := len(addedAssets)
+		p.nextOrder += uint64(n)
+		for i, asset := range addedAssets {
+			asset.ImportOrder = base + uint64(n-i)
+		}
+		p.assets = append(p.assets, addedAssets...)
 		p.sortAssetsLocked()
 		p.cond.Broadcast()
 	}
@@ -283,6 +295,12 @@ func (p *Pool) AddPaths(rawInputs []string) ImportSummary {
 
 func (p *Pool) sortAssetsLocked() {
 	slices.SortFunc(p.assets, func(a, b *Asset) int {
+		if a.ImportOrder != b.ImportOrder {
+			if a.ImportOrder > b.ImportOrder {
+				return -1
+			}
+			return 1
+		}
 		if NaturalLess(a.Name, b.Name) {
 			return -1
 		}
@@ -760,7 +778,7 @@ func (p *Pool) RemoveReturning(ids []string) []Asset {
 }
 
 // Restore re-inserts previously removed assets into the pool, preserving their IDs, metadata,
-// and natural filename sort order, and re-enqueuing any HealthPending assets for inspection.
+// and original import order, and re-enqueuing any HealthPending assets for inspection.
 func (p *Pool) Restore(assets []Asset) int {
 	p.mu.Lock()
 	if p.closed || len(assets) == 0 {
@@ -798,6 +816,12 @@ func (p *Pool) Restore(assets []Asset) int {
 		}
 
 		cp := a
+		if cp.ImportOrder == 0 {
+			p.nextOrder++
+			cp.ImportOrder = p.nextOrder
+		} else if cp.ImportOrder > p.nextOrder {
+			p.nextOrder = cp.ImportOrder
+		}
 		if len(a.Probe.Reasons) > 0 {
 			cp.Probe.Reasons = append([]HealthReason(nil), a.Probe.Reasons...)
 		}
@@ -896,9 +920,11 @@ func (p *Pool) ReplaceWithProject(specs []ProjectAssetSpec, targetFPS int) (miss
 	p.prepBatchTotal = 0
 	p.prepBatchDone = 0
 	p.targetFPS = NormalizeTargetFPS(targetFPS)
+	p.nextOrder = uint64(len(specs))
 
 	needBroadcast := false
-	for _, spec := range specs {
+	for i, spec := range specs {
+		order := uint64(len(specs) - i)
 		id := strings.TrimSpace(spec.ID)
 		rawPath := strings.TrimSpace(spec.Path)
 		if id == "" || rawPath == "" {
@@ -942,12 +968,13 @@ func (p *Pool) ReplaceWithProject(specs []ProjectAssetSpec, targetFPS int) (miss
 		if statErr != nil || info.IsDir() {
 			missingCount++
 			asset := &Asset{
-				ID:      id,
-				Path:    cleaned,
-				NormKey: key,
-				Name:    name,
-				Status:  HealthError,
-				ErrKind: ProbeErrFileNotFound,
+				ID:          id,
+				ImportOrder: order,
+				Path:        cleaned,
+				NormKey:     key,
+				Name:        name,
+				Status:      HealthError,
+				ErrKind:     ProbeErrFileNotFound,
 				ErrDetail: func() string {
 					if statErr != nil {
 						return statErr.Error()
@@ -967,6 +994,7 @@ func (p *Pool) ReplaceWithProject(specs []ProjectAssetSpec, targetFPS int) (miss
 		jobCtx, jobCancel := context.WithCancel(p.rootCtx)
 		asset := &Asset{
 			ID:               id,
+			ImportOrder:      order,
 			Path:             cleaned,
 			NormKey:          key,
 			Name:             name,

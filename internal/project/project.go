@@ -39,16 +39,23 @@ var (
 
 // Document is the lightweight JSON representation of a tiny-cut project or autosave session.
 type Document struct {
-	Version     int        `json:"version"`
-	TargetFPS   int        `json:"target_fps,omitempty"`
-	PlayheadNS  int64      `json:"playhead_ns"`
-	ZoomPPS     float64    `json:"zoom_pps,omitempty"`
-	ScrollX     float64    `json:"scroll_x,omitempty"`
-	Assets      []AssetRef `json:"assets"`
-	Clips       []ClipRef  `json:"clips"`
-	SavedAt     time.Time  `json:"saved_at,omitzero"`
-	ProjectPath string     `json:"project_path,omitempty"`
-	Dirty       bool       `json:"dirty,omitempty"`
+	Version       int        `json:"version"`
+	TargetFPS     int        `json:"target_fps,omitempty"`
+	PlayheadNS    int64      `json:"playhead_ns"`
+	ZoomPPS       float64    `json:"zoom_pps,omitempty"`
+	ScrollX       float64    `json:"scroll_x,omitempty"`
+	Volume        *float64   `json:"volume,omitempty"`
+	Muted         bool       `json:"muted,omitempty"`
+	PlaybackRate  float64    `json:"playback_rate,omitempty"`
+	Playing       bool       `json:"playing,omitempty"`
+	PreviewMode   string     `json:"preview_mode,omitempty"`
+	ActiveAssetID string     `json:"active_asset_id,omitempty"`
+	AssetPosNS    int64      `json:"asset_pos_ns,omitempty"`
+	Assets        []AssetRef `json:"assets"`
+	Clips         []ClipRef  `json:"clips"`
+	SavedAt       time.Time  `json:"saved_at,omitzero"`
+	ProjectPath   string     `json:"project_path,omitempty"`
+	Dirty         bool       `json:"dirty,omitempty"`
 }
 
 // AssetRef stores lightweight source and preprocessing cache references for a media pool item.
@@ -121,6 +128,10 @@ func DisplayName(path string) string {
 // Clone returns a deep copy of Document.
 func (d Document) Clone() Document {
 	cp := d
+	if d.Volume != nil {
+		v := *d.Volume
+		cp.Volume = &v
+	}
 	if d.Assets != nil {
 		cp.Assets = make([]AssetRef, len(d.Assets))
 		copy(cp.Assets, d.Assets)
@@ -135,6 +146,11 @@ func (d Document) Clone() Document {
 // HasContent reports whether the document contains at least one asset or clip.
 func (d Document) HasContent() bool {
 	return len(d.Assets) > 0 || len(d.Clips) > 0
+}
+
+// ShouldAutosave reports whether the document holds workspace content or dirty project edits worth preserving for crash recovery.
+func (d Document) ShouldAutosave() bool {
+	return d.HasContent() || (strings.TrimSpace(d.ProjectPath) != "" && d.Dirty)
 }
 
 // Save atomically writes doc as indented JSON to path via a sibling temporary file and rename.
@@ -240,15 +256,42 @@ func normalizeDocument(doc Document) Document {
 		scrollX = 0
 	}
 
+	var volPtr *float64
+	if doc.Volume != nil && !math.IsNaN(*doc.Volume) && !math.IsInf(*doc.Volume, 0) {
+		v := min(max(*doc.Volume, 0), 1)
+		volPtr = &v
+	}
+	rate := doc.PlaybackRate
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		rate = 0
+	} else {
+		rate = min(max(rate, 0.5), 4.0)
+	}
+	previewMode := strings.TrimSpace(doc.PreviewMode)
+	activeAssetID := strings.TrimSpace(doc.ActiveAssetID)
+	assetPosNS := max(doc.AssetPosNS, 0)
+	if previewMode != "asset" || activeAssetID == "" {
+		previewMode = ""
+		activeAssetID = ""
+		assetPosNS = 0
+	}
+
 	out := Document{
-		Version:     doc.Version,
-		TargetFPS:   media.NormalizeTargetFPS(doc.TargetFPS),
-		PlayheadNS:  max(doc.PlayheadNS, 0),
-		ZoomPPS:     zoomPPS,
-		ScrollX:     scrollX,
-		SavedAt:     doc.SavedAt,
-		ProjectPath: strings.TrimSpace(doc.ProjectPath),
-		Dirty:       doc.Dirty,
+		Version:       doc.Version,
+		TargetFPS:     media.NormalizeTargetFPS(doc.TargetFPS),
+		PlayheadNS:    max(doc.PlayheadNS, 0),
+		ZoomPPS:       zoomPPS,
+		ScrollX:       scrollX,
+		Volume:        volPtr,
+		Muted:         doc.Muted,
+		PlaybackRate:  rate,
+		Playing:       doc.Playing,
+		PreviewMode:   previewMode,
+		ActiveAssetID: activeAssetID,
+		AssetPosNS:    assetPosNS,
+		SavedAt:       doc.SavedAt,
+		ProjectPath:   strings.TrimSpace(doc.ProjectPath),
+		Dirty:         doc.Dirty,
 	}
 
 	assets := make([]AssetRef, 0, len(doc.Assets))
@@ -307,6 +350,13 @@ func normalizeDocument(doc Document) Document {
 		})
 	}
 	out.Clips = clips
+	if out.ActiveAssetID != "" {
+		if _, ok := byID[out.ActiveAssetID]; !ok {
+			out.PreviewMode = ""
+			out.ActiveAssetID = ""
+			out.AssetPosNS = 0
+		}
+	}
 	return out
 }
 

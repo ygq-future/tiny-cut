@@ -360,3 +360,288 @@ func TestPreview_FastScrubAssetModeTrimAndErrorFallback(t *testing.T) {
 	case <-time.After(40 * time.Millisecond):
 	}
 }
+
+type fakeAudioScrubCall struct {
+	base   string
+	target time.Duration
+	volume float64
+}
+
+type fakeAudioScrubber struct {
+	mu     sync.Mutex
+	calls  []fakeAudioScrubCall
+	stops  int
+	evicts []string
+	closed bool
+	callCh chan fakeAudioScrubCall
+	stopCh chan struct{}
+}
+
+func newFakeAudioScrubber() *fakeAudioScrubber {
+	return &fakeAudioScrubber{
+		callCh: make(chan fakeAudioScrubCall, 64),
+		stopCh: make(chan struct{}, 16),
+	}
+}
+
+func (f *fakeAudioScrubber) ScrubAudio(req media.AudioScrubRequest) error {
+	c := fakeAudioScrubCall{base: filepath.Base(req.Path), target: req.Target, volume: req.Volume}
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	f.mu.Unlock()
+	select {
+	case f.callCh <- c:
+	default:
+	}
+	return nil
+}
+
+func (f *fakeAudioScrubber) Stop() {
+	f.mu.Lock()
+	f.stops++
+	f.mu.Unlock()
+	select {
+	case f.stopCh <- struct{}{}:
+	default:
+	}
+}
+
+func (f *fakeAudioScrubber) Evict(path string) {
+	f.mu.Lock()
+	f.evicts = append(f.evicts, filepath.Base(path))
+	f.mu.Unlock()
+}
+
+func (f *fakeAudioScrubber) Close() {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+}
+
+func (f *fakeAudioScrubber) waitCall(t *testing.T) fakeAudioScrubCall {
+	t.Helper()
+	select {
+	case c := <-f.callCh:
+		return c
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for audio scrub call")
+		return fakeAudioScrubCall{}
+	}
+}
+
+func (f *fakeAudioScrubber) waitStop(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.stopCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for audio scrub stop")
+	}
+}
+
+func TestPreview_ScrubAudioAndKeepPlayingDuringTimelineDrag(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	dec := newFakeScrubDecoder()
+	aud := newFakeAudioScrubber()
+
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	old := shell.preview
+	shell.preview = NewPreviewState(PreviewConfig{
+		Pool:             pool,
+		Timeline:         shell.timeline,
+		OpenVideo:        factory.open,
+		NewScrubDecoder:  func() media.ScrubDecoder { return dec },
+		NewAudioScrubber: func() media.AudioScrubber { return aud },
+		OnInvalidate:     shell.Invalidate,
+	})
+	old.Close()
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	shell.Timeline().track.Append(
+		timeline.ClipInput{AssetID: idA, Name: "a.mp4", SourceDuration: 10 * time.Second},
+		timeline.ClipInput{AssetID: idB, Name: "b.mp4", SourceDuration: 10 * time.Second},
+	)
+
+	t0 := time.Unix(7000, 0)
+
+	// 1. Paused timeline scrub triggers audio grain at dragged position and stops on release.
+	shell.Preview().BeginTrackScrub(2*time.Second, t0)
+	c1 := aud.waitCall(t)
+	if c1.base != "a.mp4" || c1.target != 2*time.Second || c1.volume != 1.0 {
+		t.Fatalf("expected audio scrub at a.mp4@2s vol=1, got %+v", c1)
+	}
+	shell.Preview().UpdateTrackScrub(13*time.Second, t0.Add(60*time.Millisecond))
+	c2 := aud.waitCall(t)
+	if c2.base != "b.mp4" || c2.target != 3*time.Second {
+		t.Fatalf("expected audio scrub across clip boundary at b.mp4@3s, got %+v", c2)
+	}
+	// Releasing on a new position while paused plays the landed audio grain.
+	shell.Preview().EndTrackScrub(14*time.Second, t0.Add(120*time.Millisecond))
+	cEnd := aud.waitCall(t)
+	if cEnd.base != "b.mp4" || cEnd.target != 4*time.Second {
+		t.Fatalf("expected paused click/release to play audio grain at b.mp4@4s, got %+v", cEnd)
+	}
+	if shell.Preview().Playing() {
+		t.Fatal("expected paused scrub release to remain paused")
+	}
+
+	// 2. Start playing, then scrub timeline -> Playing() must remain true during drag and resume on release!
+	shell.Preview().Play()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected preview playing before scrub")
+	}
+	shell.Preview().BeginTrackScrub(14*time.Second, t0.Add(200*time.Millisecond))
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Playing() to stay true when timeline drag begins during playback")
+	}
+	_ = aud.waitCall(t)
+
+	// Simulate frame Tick while still holding drag at 15s: playback tick must not overwrite dragged playhead.
+	shell.Preview().UpdateTrackScrub(15*time.Second, t0.Add(260*time.Millisecond))
+	shell.Preview().Tick(t0.Add(276 * time.Millisecond))
+	if got := shell.Timeline().Playhead(); got != 15*time.Second {
+		t.Fatalf("expected dragged playhead 15s preserved during tick while scrubbing, got %v", got)
+	}
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Playing() to remain true during scrub move")
+	}
+
+	// Releasing drag resumes active video player playback from 15s (Clip B 5s).
+	shell.Preview().EndTrackScrub(15*time.Second, t0.Add(320*time.Millisecond))
+	aud.waitStop(t)
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Playing() to remain true after releasing timeline drag")
+	}
+	bPlayers := factory.openedByBase("b.mp4")
+	lastB := bPlayers[len(bPlayers)-1]
+	if !lastB.Playing() || lastB.lastSeek() != 5*time.Second {
+		t.Fatalf("expected active player resumed at Clip B 5s after release, playing=%v seek=%v", lastB.Playing(), lastB.lastSeek())
+	}
+
+	// 3. Muting suppresses scrub audio.
+	shell.Preview().Pause()
+	shell.Preview().SetMuted(true)
+	for len(aud.callCh) > 0 {
+		<-aud.callCh
+	}
+	shell.Preview().BeginTrackScrub(4*time.Second, t0.Add(400*time.Millisecond))
+	select {
+	case unexpected := <-aud.callCh:
+		t.Fatalf("expected no audio scrub when muted, got %+v", unexpected)
+	case <-time.After(60 * time.Millisecond):
+	}
+	shell.Preview().EndTrackScrub(4*time.Second, t0.Add(450*time.Millisecond))
+}
+
+func TestPreview_StepJumpAudioScrubAndPlayAfterScrub(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 15 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 15 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 15 * time.Second,
+		"b.mp4": 15 * time.Second,
+	}, false) // initially not Ready until explicitly readied, mimicking real MF async load
+	dec := newFakeScrubDecoder()
+	aud := newFakeAudioScrubber()
+
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	old := shell.preview
+	shell.preview = NewPreviewState(PreviewConfig{
+		Pool:             pool,
+		Timeline:         shell.timeline,
+		OpenVideo:        factory.open,
+		NewScrubDecoder:  func() media.ScrubDecoder { return dec },
+		NewAudioScrubber: func() media.AudioScrubber { return aud },
+		OnInvalidate:     shell.Invalidate,
+	})
+	old.Close()
+
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	shell.Timeline().track.Append(
+		timeline.ClipInput{AssetID: idA, Name: "a.mp4", SourceDuration: 15 * time.Second},
+		timeline.ClipInput{AssetID: idB, Name: "b.mp4", SourceDuration: 15 * time.Second},
+	)
+
+	t0 := time.Unix(8000, 0)
+
+	// 1. Scrub to a spot while paused (fast scrub bitmap shown), then press Play() immediately.
+	shell.Preview().BeginTrackScrub(6*time.Second, t0)
+	_ = aud.waitCall(t)
+	shell.Preview().EndTrackScrub(6*time.Second, t0.Add(60*time.Millisecond))
+
+	// Simulate scrub frame arrived.
+	dec.waitCall(t)
+	waitForCondition(t, "scrub frame ready", func() bool {
+		return shell.Preview().ShowingScrubFrame()
+	})
+
+	// Play() right after scrub: Playing() becomes true immediately and active player starts playing.
+	shell.Preview().Play()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Play() after timeline scrub to enter playing state immediately")
+	}
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 {
+		t.Fatal("expected active player opened on Play()")
+	}
+	pA := aPlayers[len(aPlayers)-1]
+	pA.setReady(true, 15*time.Second)
+	pA.setPosition(6*time.Second + 300*time.Millisecond)
+	needNext, _ := shell.Preview().Tick(t0.Add(150 * time.Millisecond))
+	if !needNext {
+		t.Fatal("expected Tick() to continue advancing playback")
+	}
+	if shell.Preview().ShowingScrubFrame() {
+		t.Fatal("expected scrub frame overlay cleared once active player is ready and playing")
+	}
+	if got := shell.Timeline().Playhead(); got <= 6*time.Second {
+		t.Fatalf("expected playhead to advance past 6s, got %v", got)
+	}
+
+	// 2. Ctrl/Shift + Arrow fast-forward while playing still emits scrub audio grains.
+	for len(aud.callCh) > 0 {
+		<-aud.callCh
+	}
+	shell.Preview().Jump(5 * time.Second)
+	jPlay := aud.waitCall(t)
+	if jPlay.base != "a.mp4" {
+		t.Fatalf("expected Jump while playing to emit audio scrub grain, got %+v", jPlay)
+	}
+
+	// 3. Paused StepFrame and Jump emit audio scrub grains in both Track and Asset modes.
+	shell.Preview().Pause()
+	for len(aud.callCh) > 0 {
+		<-aud.callCh
+	}
+	shell.Preview().StepFrame(1)
+	cStep := aud.waitCall(t)
+	if cStep.base != "a.mp4" || cStep.target <= 0 {
+		t.Fatalf("expected StepFrame in track mode to play audio scrub grain, got %+v", cStep)
+	}
+	shell.Preview().Jump(10 * time.Second)
+	cJump := aud.waitCall(t)
+	if cJump.base != "b.mp4" {
+		t.Fatalf("expected Jump across clip boundary to play b.mp4 audio scrub grain, got %+v", cJump)
+	}
+
+	shell.Preview().EnterAssetMode(idA)
+	shell.Preview().StepFrame(1)
+	cAssetStep := aud.waitCall(t)
+	if cAssetStep.base != "a.mp4" {
+		t.Fatalf("expected StepFrame in asset mode to play audio scrub grain, got %+v", cAssetStep)
+	}
+	shell.Preview().Jump(2 * time.Second)
+	cAssetJump := aud.waitCall(t)
+	if cAssetJump.base != "a.mp4" || cAssetJump.target < 2*time.Second {
+		t.Fatalf("expected Jump in asset mode to play audio scrub grain, got %+v", cAssetJump)
+	}
+}

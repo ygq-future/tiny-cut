@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -102,7 +101,7 @@ func runThumbnailCommand(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

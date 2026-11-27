@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1129,5 +1130,257 @@ func TestShellProject_RecentProjectsPopoverOpenMissingAndClear(t *testing.T) {
 	}
 	if len(persisted.RecentProjects) != 0 {
 		t.Fatalf("expected persisted RecentProjects empty after clear, got %v", persisted.RecentProjects)
+	}
+}
+
+func TestShellProject_SavedProjectEditsAutosaveAndCrashRecovery(t *testing.T) {
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	srcDir := t.TempDir()
+	vidA := filepath.Join(srcDir, "a.mp4")
+	vidB := filepath.Join(srcDir, "b.mp4")
+	for _, p := range []string{vidA, vidB} {
+		if err := os.WriteFile(p, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	durs := map[string]time.Duration{"a.mp4": 10 * time.Second, "b.mp4": 8 * time.Second}
+
+	// 1. Create and save a clean .tinycut.json project.
+	pool1 := newProjectTestPool(cacheDir, durs)
+	shell1 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool1,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool1.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shell1.Timeline().AppendAsset(pool1.Snapshot()[0].ID)
+	projPath := filepath.Join(t.TempDir(), "saved.tinycut.json")
+	if err := shell1.SaveProjectToPath(projPath); err != nil {
+		t.Fatal(err)
+	}
+	shell1.Close()
+	pool1.Close()
+
+	// 2. Open the saved .tinycut.json in a fresh session and verify clean probe does NOT create spurious autosave.
+	pool2 := newProjectTestPool(cacheDir, durs)
+	defer pool2.Close()
+	shell2 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool2,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	if err := shell2.OpenProjectFile(projPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool2.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	autosaveFile := project.AutosavePath(dataRoot)
+	if _, err := os.Stat(autosaveFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no spurious autosave on unedited opened project, got err=%v", err)
+	}
+
+	// 3. Perform edits inside the opened saved project WITHOUT pressing Ctrl+S.
+	shell2.MediaBin().ImportPaths([]string{vidB}, mygoui.Services{})
+	if err := pool2.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	idB := pool2.Snapshot()[0].ID // newest-first: b.mp4 is at index 0
+	shell2.Timeline().AppendAsset(idB)
+	clips := shell2.Timeline().Clips()
+	shell2.Timeline().TrimClipRight(clips[0].ID, 6*time.Second, time.Now(), false)
+	shell2.Timeline().SetPlayhead(4 * time.Second)
+	shell2.SetTargetFPS(60)
+
+	waitForCondition(t, "autosave.json updated for edited saved project", func() bool {
+		doc, err := project.Load(autosaveFile)
+		if err != nil {
+			return false
+		}
+		return doc.ProjectPath == projPath && doc.Dirty && len(doc.Assets) == 2 && len(doc.Clips) == 2 &&
+			doc.Clips[0].SourceOutNS == int64(6*time.Second) && doc.PlayheadNS == int64(4*time.Second) && doc.TargetFPS == 60
+	})
+
+	// Simulate abrupt abnormal exit without Close() or Ctrl+S.
+	pool2.Close()
+
+	// 4. Restart and verify full recovery bound to projPath with dirty state preserved.
+	pool3 := newProjectTestPool(cacheDir, durs)
+	defer pool3.Close()
+	shell3 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool3,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	defer shell3.Close()
+
+	if !shell3.RecoveredBannerOpen() || shell3.ProjectPath() != projPath || !shell3.ProjectDirty() {
+		t.Fatalf("expected recovered dirty session bound to %q, got banner=%v path=%q dirty=%v",
+			projPath, shell3.RecoveredBannerOpen(), shell3.ProjectPath(), shell3.ProjectDirty())
+	}
+	if gotClips := shell3.Timeline().Clips(); len(gotClips) != 2 || gotClips[0].SourceOut != 6*time.Second {
+		t.Fatalf("expected recovered edits on timeline, got %+v", gotClips)
+	}
+	if snap3 := pool3.Snapshot(); len(snap3) != 2 || snap3[0].Name != "b.mp4" {
+		t.Fatalf("expected newest-first asset order preserved across recovery, got %+v", snap3)
+	}
+
+	// 5. Saving writes directly to projPath and clears autosave.json.
+	if err := shell3.SaveProject(); err != nil {
+		t.Fatal(err)
+	}
+	if shell3.ProjectDirty() || shell3.RecoveredBannerOpen() {
+		t.Fatal("expected clean state after SaveProject")
+	}
+	if _, err := os.Stat(autosaveFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected autosave.json cleared after SaveProject, got err=%v", err)
+	}
+}
+
+func TestShellProject_PersistVolumeSpeedAndPlaybackState(t *testing.T) {
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	srcDir := t.TempDir()
+	vidA := filepath.Join(srcDir, "a.mp4")
+	if err := os.WriteFile(vidA, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	durs := map[string]time.Duration{"a.mp4": 12 * time.Second}
+
+	// 1. Configure volume, mute, speed, and active playback, then save to .tinycut.json.
+	pool1 := newProjectTestPool(cacheDir, durs)
+	shell1 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool1,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool1.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shell1.Timeline().AppendAsset(pool1.Snapshot()[0].ID)
+	shell1.Preview().SetVolume(0.42)
+	shell1.Preview().SetMuted(true)
+	shell1.Preview().SetRate(1.5)
+	shell1.Preview().Play()
+
+	projPath := filepath.Join(t.TempDir(), "playback.tinycut.json")
+	if err := shell1.SaveProjectToPath(projPath); err != nil {
+		t.Fatal(err)
+	}
+	shell1.Close()
+	pool1.Close()
+
+	// 2. Open the saved project in a new session and verify volume, muted, speed, and playing state restored.
+	pool2 := newProjectTestPool(cacheDir, durs)
+	defer pool2.Close()
+	shell2 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool2,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	if err := shell2.OpenProjectFile(projPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool2.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(shell2.Preview().Volume()-0.42) > 1e-6 || !shell2.Preview().Muted() ||
+		math.Abs(shell2.Preview().Rate()-1.5) > 1e-6 || !shell2.Preview().Playing() {
+		t.Fatalf("expected opened project to restore vol=0.42 muted=true rate=1.5 playing=true, got vol=%v muted=%v rate=%v playing=%v",
+			shell2.Preview().Volume(), shell2.Preview().Muted(), shell2.Preview().Rate(), shell2.Preview().Playing())
+	}
+
+	// 3. Adjust volume/speed/play state without Ctrl+S -> autosave persists them for crash recovery.
+	shell2.Preview().Pause()
+	shell2.Preview().SetMuted(false)
+	shell2.Preview().SetVolume(0.85)
+	shell2.Preview().SetRate(2.0)
+	shell2.Preview().Play()
+
+	autosaveFile := project.AutosavePath(dataRoot)
+	waitForCondition(t, "autosave captures updated playback controls", func() bool {
+		doc, err := project.Load(autosaveFile)
+		if err != nil || doc.Volume == nil {
+			return false
+		}
+		return math.Abs(*doc.Volume-0.85) < 1e-6 && !doc.Muted && math.Abs(doc.PlaybackRate-2.0) < 1e-6 && doc.Playing
+	})
+
+	// Simulate crash and verify recovery restores latest volume/speed/playing state.
+	pool2.Close()
+	pool3 := newProjectTestPool(cacheDir, durs)
+	defer pool3.Close()
+	shell3 := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		AutosaveDebounce: 20 * time.Millisecond,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool3,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	defer shell3.Close()
+	if err := pool3.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if math.Abs(shell3.Preview().Volume()-0.85) > 1e-6 || shell3.Preview().Muted() ||
+		math.Abs(shell3.Preview().Rate()-2.0) > 1e-6 || !shell3.Preview().Playing() {
+		t.Fatalf("expected crash recovery to restore vol=0.85 muted=false rate=2.0 playing=true, got vol=%v muted=%v rate=%v playing=%v",
+			shell3.Preview().Volume(), shell3.Preview().Muted(), shell3.Preview().Rate(), shell3.Preview().Playing())
 	}
 }

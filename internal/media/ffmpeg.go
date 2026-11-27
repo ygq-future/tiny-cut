@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -125,7 +124,7 @@ func verifyExecutable(path string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, path, "-version")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	return cmd.Run()
 }
 
@@ -595,7 +594,7 @@ func DetectAvailableEncoders(ctx context.Context, ffmpegPath string) []string {
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, "-hide_banner", "-encoders")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -647,7 +646,7 @@ func probeHardwareEncoder(ctx context.Context, ffmpegPath, encoder string) error
 		"-f", "null",
 		"-",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	return cmd.Run()
 }
 

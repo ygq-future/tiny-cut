@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"tiny-cut/internal/applog"
@@ -659,7 +658,7 @@ func runExportAttempt(
 
 	args := buildArgs(tmpPath)
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

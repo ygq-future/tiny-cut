@@ -18,9 +18,13 @@ import (
 )
 
 const (
-	timelineZoomButtonFactor = 1.25
-	timelineWheelZoomBase    = 1.18
-	timelineScrollbarMinPx   = 28
+	timelineZoomButtonFactor        = 1.25
+	timelineWheelZoomBase           = 1.18
+	timelineScrollbarMinPx          = 28
+	timelineScrubAutoScrollZonePx   = 42.0
+	timelineScrubAutoScrollMinSpeed = 160.0
+	timelineScrubAutoScrollMaxSpeed = 900.0
+	timelineScrubAutoScrollMaxDt    = 50 * time.Millisecond
 )
 
 type mediaDragPayload struct {
@@ -99,17 +103,21 @@ type TimelineState struct {
 	animAnchorX       float64
 	animAnchorTimeSec float64
 
-	deleteEnabled       bool
-	autoFollowPaused    bool
-	scrubbing           bool
-	scrollbarDragging   bool
-	scrollbarGrabOffset float32
-	dragInsertActive    bool
-	dragInsertSlot      timeline.InsertSlot
-	lastDragLocalX      float64
-	lastHeldMods        mygoui.Modifiers
-	services            mygoui.Services
-	closed              bool
+	deleteEnabled         bool
+	autoFollowPaused      bool
+	scrubbing             bool
+	scrubPointerX         float64
+	scrubAutoScrolling    bool
+	lastScrubAutoScrollAt time.Time
+	scrubViewportDirty    bool
+	scrollbarDragging     bool
+	scrollbarGrabOffset   float32
+	dragInsertActive      bool
+	dragInsertSlot        timeline.InsertSlot
+	lastDragLocalX        float64
+	lastHeldMods          mygoui.Modifiers
+	services              mygoui.Services
+	closed                bool
 
 	clipAnims         map[string]clipVisualAnim
 	exitingClips      []exitingClipAnim
@@ -135,6 +143,8 @@ type TimelineState struct {
 	stripBitmaps    map[string]*mygoui.Bitmap
 	stripLoading    map[string]bool
 	stripFailed     map[string]bool
+	stripFadeStart  map[string]time.Time
+	stripDecodeSem  chan struct{}
 	mediaAssetEpoch atomic.Uint64
 
 	// Main-thread-only geometry caches paired with timeline-static-layer.Cache() so
@@ -192,6 +202,8 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		stripBitmaps:       make(map[string]*mygoui.Bitmap),
 		stripLoading:       make(map[string]bool),
 		stripFailed:        make(map[string]bool),
+		stripFadeStart:     make(map[string]time.Time),
+		stripDecodeSem:     make(chan struct{}, 2),
 	}
 
 	getBins := cfg.GetBinaries
@@ -204,7 +216,6 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		GetBinaries: getBins,
 		ExtractFunc: cfg.FilmstripExtract,
 		OnReady: func(_ string, _ media.Filmstrip) {
-			s.mediaAssetEpoch.Add(1)
 			s.invalidate()
 		},
 	})
@@ -1223,6 +1234,7 @@ func (s *TimelineState) InvalidateFilmstrip(videoPath string) {
 			delete(s.stripBitmaps, prevStripPath)
 			delete(s.stripLoading, prevStripPath)
 			delete(s.stripFailed, prevStripPath)
+			delete(s.stripFadeStart, prevStripPath)
 			s.mu.Unlock()
 		}
 	}
@@ -1236,6 +1248,7 @@ func (s *TimelineState) ResetFilmstripCache() {
 	clear(s.stripBitmaps)
 	clear(s.stripLoading)
 	clear(s.stripFailed)
+	clear(s.stripFadeStart)
 	s.mu.Unlock()
 	if s.filmstrips != nil {
 		s.filmstrips.Reset()
@@ -1387,10 +1400,25 @@ func (s *TimelineState) getOrDecodeStrip(stripPath string, services mygoui.Servi
 	}
 	s.stripLoading[stripPath] = true
 	s.decodeWg.Add(1)
+	sem := s.stripDecodeSem
 	s.mu.Unlock()
 
 	go func() {
 		defer s.decodeWg.Done()
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		s.mu.Lock()
+		alreadyClosed := s.closed
+		s.mu.Unlock()
+		if alreadyClosed {
+			s.mu.Lock()
+			delete(s.stripLoading, stripPath)
+			s.mu.Unlock()
+			return
+		}
+
 		data, err := os.ReadFile(stripPath)
 		var bmp *mygoui.Bitmap
 		if err == nil && len(data) > 0 {
@@ -1403,7 +1431,6 @@ func (s *TimelineState) getOrDecodeStrip(stripPath string, services mygoui.Servi
 		if !closed {
 			if bmp != nil {
 				s.stripBitmaps[stripPath] = bmp
-				s.mediaAssetEpoch.Add(1)
 			} else {
 				s.stripFailed[stripPath] = true
 			}
@@ -1414,7 +1441,6 @@ func (s *TimelineState) getOrDecodeStrip(stripPath string, services mygoui.Servi
 			services.Invalidate()
 		}
 	}()
-
 	return nil
 }
 
@@ -1505,11 +1531,19 @@ func RenderTimeline(
 		playhead = s.track.Playhead()
 	}
 
-	if s.stepTimelineAnimations(now, instant) {
-		c.AnimationFrame()
+	animActive := s.stepTimelineAnimations(now, instant)
+	scrubScrolling := s.stepScrubAutoScroll(now)
+	if scrubScrolling {
+		clips = s.track.Clips()
+		total = s.track.TotalDuration()
+		playhead = s.track.Playhead()
 	}
 
 	assetMeta := snapshotTimelineAssetMeta(s.pool, clips)
+	filmstripAnimating := s.hasAnimatingFilmstrips(clips, s.DisplayViewport(), assetMeta, now, instant)
+	if animActive || scrubScrolling || filmstripAnimating {
+		c.AnimationFrame()
+	}
 
 	mygoui.Column(c).
 		Fill().
@@ -2162,6 +2196,10 @@ func renderTimelineCanvas(
 			s.mu.Lock()
 			s.lastHeldMods = ev.Mods
 			s.scrubbing = true
+			s.scrubPointerX = float64(ev.X)
+			s.scrubAutoScrolling = false
+			s.lastScrubAutoScrollAt = time.Time{}
+			s.scrubViewportDirty = false
 			s.mu.Unlock()
 			if s.onScrubStart != nil {
 				t := s.scrubToXQuiet(float64(ev.X))
@@ -2255,6 +2293,9 @@ func renderTimelineCanvas(
 			}
 
 			if scrub {
+				s.mu.Lock()
+				s.scrubPointerX = float64(ev.X)
+				s.mu.Unlock()
 				if s.onScrubMove != nil {
 					t := s.scrubToXQuiet(float64(ev.X))
 					s.onScrubMove(t, now)
@@ -2294,7 +2335,11 @@ func renderTimelineCanvas(
 			trimState := s.trim
 			ro := s.reorder
 			scrub := s.scrubbing
+			scrubVPDirty := s.scrubViewportDirty
 			s.scrubbing = false
+			s.scrubAutoScrolling = false
+			s.lastScrubAutoScrollAt = time.Time{}
+			s.scrubViewportDirty = false
 			s.mu.Unlock()
 
 			if trimState.active {
@@ -2415,16 +2460,24 @@ func renderTimelineCanvas(
 			}
 			var t time.Duration
 			if !ev.Canceled {
+				vpNow := s.DisplayViewport()
+				evalX := float64(ev.X)
+				if vpNow.Width > 0 {
+					evalX = min(max(evalX, 0), vpNow.Width)
+				}
 				if s.onScrubEnd != nil {
-					t = s.scrubToXQuiet(float64(ev.X))
+					t = s.scrubToXQuiet(evalX)
 				} else {
-					t = s.ScrubToX(float64(ev.X))
+					t = s.ScrubToX(evalX)
 				}
 			} else {
 				t = s.track.Playhead()
 			}
 			if s.onScrubEnd != nil {
 				s.onScrubEnd(t, now)
+			}
+			if scrubVPDirty {
+				s.notifyViewportChanged()
 			}
 			s.notifyPlayheadChanged(t)
 			return true
@@ -2512,7 +2565,7 @@ func renderTimelineCanvas(
 		}
 		staticLayer.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 			drawTimelineStaticLayer(
-				p, r, s, pal, lang, now,
+				p, r, s, pal, lang, now, instant,
 				clips, vp, selectedMap, assetMeta,
 				dragActive, dragSlot, services,
 			)
@@ -2524,7 +2577,7 @@ func renderTimelineCanvas(
 			Fill().
 			IgnoreInput(true).
 			Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-				drawTimelineDynamicOverlay(p, r, s, pal, lang, clips, total, playhead, vp)
+				drawTimelineDynamicOverlay(p, r, s, pal, lang, now, instant, clips, total, playhead, vp, assetMeta)
 			})
 
 		if len(clips) == 0 {
@@ -2653,6 +2706,7 @@ func drawTimelineStaticLayer(
 	pal theme.Palette,
 	lang i18n.Language,
 	now time.Time,
+	instant bool,
 	clips []timeline.Clip,
 	vp timeline.Viewport,
 	selected map[string]bool,
@@ -2706,7 +2760,7 @@ func drawTimelineStaticLayer(
 	}
 
 	drawTimelineStaticContent(
-		p, r, s, pal, lang, now,
+		p, r, s, pal, lang, now, instant,
 		clips, drawVP, selected, assetMeta,
 		dragActive, dragSlot, services,
 		rulerH, waveTop, waveH, laneTop, clipH,
@@ -2723,10 +2777,13 @@ func drawTimelineDynamicOverlay(
 	s *TimelineState,
 	pal theme.Palette,
 	lang i18n.Language,
+	now time.Time,
+	instant bool,
 	clips []timeline.Clip,
 	total time.Duration,
 	playhead time.Duration,
 	vp timeline.Viewport,
+	assetMeta map[string]timelineAssetMeta,
 ) {
 	if r.W <= 0 || r.H <= 0 {
 		return
@@ -2737,7 +2794,8 @@ func drawTimelineDynamicOverlay(
 		drawVP.Width = float64(r.W)
 	}
 
-	rulerH, _, _, laneTop, _ := computeTrackLaneGeometry(r)
+	rulerH, _, _, laneTop, clipH := computeTrackLaneGeometry(r)
+	drawTimelineFilmstripOverlay(p, r, s, pal, now, instant, clips, drawVP, assetMeta, laneTop, clipH)
 
 	// Playhead cursor (changes on every scrub/playback frame).
 	if len(clips) > 0 && total >= 0 {
@@ -2788,6 +2846,7 @@ func drawTimelineStaticContent(
 	pal theme.Palette,
 	lang i18n.Language,
 	now time.Time,
+	instant bool,
 	clips []timeline.Clip,
 	drawVP timeline.Viewport,
 	selected map[string]bool,
@@ -2860,7 +2919,7 @@ func drawTimelineStaticContent(
 		}
 		p.Fill(clipRect, clipBg.Alpha(alpha), theme.Radius.SM)
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, s, ex.clip, assetMeta[ex.clip.AssetID], rawX0, drawX0, drawX1, laneTop, clipH, drawVP, services, alpha)
+			drawClipFilmstrip(p, s, pal, now, instant, ex.clip, assetMeta[ex.clip.AssetID], rawX0, drawX0, drawX1, laneTop, clipH, drawVP, services, alpha)
 			drawClipHeaderOverlay(p, s, pal, lang, ex.clip, assetMeta[ex.clip.AssetID].missing, drawX0, laneTop, drawW, clipH, alpha)
 		})
 		p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipBorderWidth)
@@ -2911,7 +2970,7 @@ func drawTimelineStaticContent(
 		}
 
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, s, clip, meta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, alpha)
+			drawClipFilmstrip(p, s, pal, now, instant, clip, meta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, alpha)
 			drawClipHeaderOverlay(p, s, pal, lang, clip, meta.missing, drawX0, y, drawW, clipH, alpha)
 		})
 
@@ -3003,7 +3062,7 @@ func drawTimelineStaticContent(
 			p.Fill(clipRect, pal.Danger.Alpha(0.14), theme.Radius.SM)
 		}
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, s, clip, dragMeta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, 1)
+			drawClipFilmstrip(p, s, pal, now, instant, clip, dragMeta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, 1)
 			drawClipHeaderOverlay(p, s, pal, lang, clip, dragMeta.missing, drawX0, y, drawW, clipH, 1)
 		})
 		dragBorder := pal.TimelineClipSelected
@@ -3104,9 +3163,315 @@ func drawTrimHUD(
 	p.RichText(pillX+padX, pillY+padY, 0, span)
 }
 
+func (s *TimelineState) stepScrubAutoScroll(now time.Time) bool {
+	total := s.track.TotalDuration()
+
+	s.mu.Lock()
+	if !s.scrubbing {
+		s.scrubAutoScrolling = false
+		s.lastScrubAutoScrollAt = time.Time{}
+		s.mu.Unlock()
+		return false
+	}
+	vp := s.displayVP
+	contentW := vp.ContentWidth(total)
+	maxScroll := vp.MaxScrollX(total)
+	if vp.Width <= 0 || contentW <= vp.Width+1 || maxScroll <= 0.5 {
+		s.scrubAutoScrolling = false
+		s.lastScrubAutoScrollAt = time.Time{}
+		s.mu.Unlock()
+		return false
+	}
+
+	zone := min(timelineScrubAutoScrollZonePx, vp.Width*0.18)
+	localX := s.scrubPointerX
+	var dir, strength float64
+	switch {
+	case localX >= vp.Width-zone && vp.ScrollX < maxScroll-0.5:
+		dir = 1.0
+		strength = min(max((localX-(vp.Width-zone))/zone, 0.05), 2.0)
+	case localX <= zone && vp.ScrollX > 0.5:
+		dir = -1.0
+		strength = min(max((zone-localX)/zone, 0.05), 2.0)
+	default:
+		s.scrubAutoScrolling = false
+		s.lastScrubAutoScrollAt = time.Time{}
+		s.mu.Unlock()
+		return false
+	}
+
+	if !s.scrubAutoScrolling || s.lastScrubAutoScrollAt.IsZero() {
+		s.scrubAutoScrolling = true
+		s.lastScrubAutoScrollAt = now
+		s.mu.Unlock()
+		return true
+	}
+	dt := now.Sub(s.lastScrubAutoScrollAt)
+	if dt <= 0 {
+		s.mu.Unlock()
+		return true
+	}
+	if dt > timelineScrubAutoScrollMaxDt {
+		dt = timelineScrubAutoScrollMaxDt
+	}
+	s.lastScrubAutoScrollAt = now
+
+	tNorm := min(strength, 1.0)
+	speed := timelineScrubAutoScrollMinSpeed + (timelineScrubAutoScrollMaxSpeed-timelineScrubAutoScrollMinSpeed)*tNorm*tNorm
+	if strength > 1.0 {
+		speed += (strength - 1.0) * 450.0
+	}
+	newScroll := min(max(vp.ScrollX+dir*speed*dt.Seconds(), 0), maxScroll)
+	if math.Abs(newScroll-vp.ScrollX) < 0.01 {
+		s.scrubAutoScrolling = false
+		s.mu.Unlock()
+		return false
+	}
+
+	s.targetVP.ScrollX = newScroll
+	s.displayVP.ScrollX = newScroll
+	s.animActive = false
+	s.autoFollowPaused = false
+	s.clearFitToggleLocked()
+	s.scrubViewportDirty = true
+	evalVP := s.displayVP
+	onMove := s.onScrubMove
+	s.mu.Unlock()
+
+	evalX := min(max(localX, 0), evalVP.Width)
+	playhead := s.track.SetPlayhead(evalVP.XToTime(evalX))
+	if onMove != nil {
+		onMove(playhead, now)
+	}
+	return true
+}
+
+func (s *TimelineState) hasAnimatingFilmstrips(
+	clips []timeline.Clip,
+	vp timeline.Viewport,
+	assetMeta map[string]timelineAssetMeta,
+	now time.Time,
+	instant bool,
+) bool {
+	if instant || s.filmstrips == nil || len(clips) == 0 {
+		return false
+	}
+	checked := make(map[string]bool, len(assetMeta))
+	for _, clip := range clips {
+		if vp.Width > 0 {
+			x0 := vp.TimeToX(clip.TimelineStart)
+			x1 := vp.TimeToX(clip.TimelineEnd)
+			if x1 < -4 || x0 > vp.Width+4 {
+				continue
+			}
+		}
+		meta := assetMeta[clip.AssetID]
+		if meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
+			continue
+		}
+		if checked[meta.effectivePath] {
+			continue
+		}
+		checked[meta.effectivePath] = true
+
+		strip, status := s.filmstrips.RequestStatus(meta.effectivePath, meta.duration)
+		switch status {
+		case media.FilmstripPending:
+			return true
+		case media.FilmstripReady:
+			s.mu.Lock()
+			_, hasBmp := s.stripBitmaps[strip.Path]
+			failed := s.stripFailed[strip.Path]
+			fadeStart, hasFade := s.stripFadeStart[strip.Path]
+			s.mu.Unlock()
+			if !hasBmp && !failed {
+				return true
+			}
+			if hasBmp && !now.IsZero() {
+				if !hasFade {
+					return true
+				}
+				if now.Sub(fadeStart) < theme.Motion.Standard {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *TimelineState) filmstripFadeAlpha(stripPath string, now time.Time, instant bool) float32 {
+	if instant || now.IsZero() {
+		return 1
+	}
+	s.mu.Lock()
+	start, ok := s.stripFadeStart[stripPath]
+	if !ok {
+		s.stripFadeStart[stripPath] = now
+		s.mu.Unlock()
+		return 0.02
+	}
+	s.mu.Unlock()
+	dur := theme.Motion.Standard
+	if dur <= 0 {
+		return 1
+	}
+	u := float64(now.Sub(start)) / float64(dur)
+	if u >= 1 {
+		return 1
+	}
+	if u <= 0 {
+		return 0.02
+	}
+	return float32(easeOutCubic(u))
+}
+
+func (s *TimelineState) markFilmstripFadeStart(stripPath string, now time.Time, instant bool) {
+	if instant || now.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	if _, ok := s.stripFadeStart[stripPath]; !ok {
+		s.stripFadeStart[stripPath] = now
+	}
+	s.mu.Unlock()
+}
+
+func drawTimelineFilmstripOverlay(
+	p *mygoui.Painter,
+	r mygoui.Rect,
+	s *TimelineState,
+	pal theme.Palette,
+	now time.Time,
+	instant bool,
+	clips []timeline.Clip,
+	vp timeline.Viewport,
+	assetMeta map[string]timelineAssetMeta,
+	laneTop, clipH float32,
+) {
+	if instant || now.IsZero() || s.filmstrips == nil || len(clips) == 0 || clipH <= 2 {
+		return
+	}
+	const periodSec = 1.15
+	phase := math.Mod(float64(now.UnixNano())/1e9, periodSec) / periodSec
+	if phase < 0 {
+		phase += 1
+	}
+	peakAlpha := float32(0.09)
+	if !pal.Dark {
+		peakAlpha = 0.08
+	}
+
+	for i, clip := range clips {
+		rawX0 := r.X + float32(vp.TimeToX(clip.TimelineStart))
+		rawX1 := r.X + float32(vp.TimeToX(clip.TimelineEnd))
+		if rawX1 < r.X-4 || rawX0 > r.X+r.W+4 {
+			continue
+		}
+		drawX0 := max(rawX0, r.X)
+		drawX1 := min(rawX1, r.X+r.W)
+		span := drawX1 - drawX0
+		if span < 8 {
+			continue
+		}
+
+		meta := assetMeta[clip.AssetID]
+		if meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
+			continue
+		}
+		strip, status := s.filmstrips.RequestStatus(meta.effectivePath, meta.duration)
+		if status == media.FilmstripFailed {
+			continue
+		}
+
+		veilAlpha := float32(1)
+		if status == media.FilmstripReady {
+			s.mu.Lock()
+			_, hasBmp := s.stripBitmaps[strip.Path]
+			failed := s.stripFailed[strip.Path]
+			s.mu.Unlock()
+			if failed {
+				continue
+			}
+			if hasBmp {
+				fadeAlpha := s.filmstripFadeAlpha(strip.Path, now, instant)
+				if fadeAlpha >= 0.999 {
+					continue
+				}
+				veilAlpha = 1 - fadeAlpha
+			}
+		}
+
+		clipRect := mygoui.Rect{X: drawX0, Y: laneTop, W: span, H: clipH}
+		clipBg := pal.TimelineClipA
+		if i%2 == 1 {
+			clipBg = pal.TimelineClipB
+		}
+		p.Clip(clipRect, theme.Radius.SM, func() {
+			if status == media.FilmstripReady && veilAlpha < 0.999 {
+				headerH := min(float32(20), clipH)
+				if clipH > headerH {
+					p.Fill(mygoui.Rect{
+						X: drawX0,
+						Y: laneTop + headerH,
+						W: span,
+						H: clipH - headerH,
+					}, clipBg.Alpha(veilAlpha), 0)
+				}
+			}
+			bandW := clampFloat32(span*0.42, 40, 160)
+			bandCenter := (drawX0 - bandW*0.6) + float32(phase)*(span+bandW*1.2)
+			const slicesCount = 3
+			sliceW := bandW / slicesCount
+			for k := range slicesCount {
+				sx0 := bandCenter - bandW*0.5 + float32(k)*sliceW
+				sx1 := sx0 + sliceW
+				clamped0 := max(sx0, drawX0)
+				clamped1 := min(sx1, drawX1)
+				if clamped1 <= clamped0 {
+					continue
+				}
+				u := (float64(k) + 0.5) / float64(slicesCount)
+				bell := float32(math.Sin(u * math.Pi))
+				p.Fill(mygoui.Rect{
+					X: clamped0,
+					Y: laneTop,
+					W: clamped1 - clamped0,
+					H: clipH,
+				}, pal.Text.Alpha(peakAlpha*bell*veilAlpha), 0)
+			}
+		})
+	}
+}
+
+func drawClipFilmstripPlaceholders(
+	p *mygoui.Painter,
+	pal theme.Palette,
+	rawX0, drawX0, drawX1, laneTop, clipH float32,
+	alpha float32,
+) {
+	span := drawX1 - drawX0
+	if span <= 1 || clipH <= 2 || alpha <= 0.01 {
+		return
+	}
+	tileW := max(clipH*16.0/9.0, 24)
+	firstTile := max(int(math.Floor(float64((drawX0-rawX0)/tileW))), 0)
+	lastTile := max(int(math.Ceil(float64((drawX1-rawX0)/tileW))), firstTile)
+	cellLineCol := pal.Text.Alpha(0.06 * alpha)
+	for tileIdx := firstTile + 1; tileIdx < lastTile; tileIdx++ {
+		lx := rawX0 + float32(tileIdx)*tileW
+		if lx > drawX0+1 && lx < drawX1-1 {
+			p.Line(lx, laneTop+1, lx, laneTop+clipH-1, 1, cellLineCol)
+		}
+	}
+}
+
 func drawClipFilmstrip(
 	p *mygoui.Painter,
 	s *TimelineState,
+	pal theme.Palette,
+	now time.Time,
+	instant bool,
 	clip timeline.Clip,
 	meta timelineAssetMeta,
 	rawX0, drawX0, drawX1, laneTop, clipH float32,
@@ -3117,12 +3482,22 @@ func drawClipFilmstrip(
 	if s.filmstrips == nil || meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
 		return
 	}
-	strip, ready := s.filmstrips.Request(meta.effectivePath, meta.duration)
-	if !ready || strip.FrameCount <= 0 {
+	strip, status := s.filmstrips.RequestStatus(meta.effectivePath, meta.duration)
+	if status == media.FilmstripFailed {
+		return
+	}
+	if status == media.FilmstripPending || strip.FrameCount <= 0 {
+		drawClipFilmstripPlaceholders(p, pal, rawX0, drawX0, drawX1, laneTop, clipH, alpha)
 		return
 	}
 	bmp := s.getOrDecodeStrip(strip.Path, services)
 	if bmp == nil {
+		s.mu.Lock()
+		failed := s.stripFailed[strip.Path]
+		s.mu.Unlock()
+		if !failed {
+			drawClipFilmstripPlaceholders(p, pal, rawX0, drawX0, drawX1, laneTop, clipH, alpha)
+		}
 		return
 	}
 	bw, bh := bmp.Size()
@@ -3130,6 +3505,11 @@ func drawClipFilmstrip(
 		return
 	}
 
+	s.markFilmstripFadeStart(strip.Path, now, instant)
+	var imgOpts mygoui.ImageOptions
+	if alpha < 0.999 {
+		imgOpts.Tint = mygoui.RGBA(255, 255, 255, alpha)
+	}
 	frameW := float32(bw) / float32(strip.FrameCount)
 	frameH := float32(bh)
 	tileW := clipH * float32(strip.FrameWidth) / float32(max(strip.FrameHeight, 1))
@@ -3142,11 +3522,6 @@ func drawClipFilmstrip(
 	srcDurSec := clip.SourceDuration.Seconds()
 	if srcDurSec <= 0 {
 		return
-	}
-
-	var imgOpts mygoui.ImageOptions
-	if alpha < 0.999 {
-		imgOpts.Tint = mygoui.RGBA(255, 255, 255, alpha)
 	}
 
 	pps := timeline.ClampPPS(vp.PixelsPerSecond)

@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"tiny-cut/internal/media"
@@ -501,7 +500,7 @@ func defaultVerifyBinary(ctx context.Context, stagedPath, expectedVersion string
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, stagedPath, "--version")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrVersionMismatch, err)

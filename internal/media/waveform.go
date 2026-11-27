@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -285,7 +284,7 @@ func ExtractWaveform(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return Waveform{}, fmt.Errorf("open waveform pipe: %w", err)

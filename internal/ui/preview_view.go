@@ -125,12 +125,11 @@ func RenderPreview(
 	mygoui.Column(c).Fill().Background(pal.PreviewStageBg).Children(func() {
 		renderPreviewStage(
 			c, s, pal, lang,
-			mode, vp, scrubBmp, playerReady, playErr,
+			mode, vp, scrubBmp, playerReady, playing, playErr,
 			hasPlayableSource, hasAssetItem, assetItem,
 			hasTrackClip, trackClipName, trackClipID,
 			hasMissing, missingAsset,
 		)
-
 		showScrub := mode == PreviewModeAsset && hasPlayableSource && total > 0
 		renderAssetScrubBar(c, s, pal, lang, showScrub, pos, total)
 
@@ -152,6 +151,7 @@ func renderPreviewStage(
 	vp *mygoui.VideoPlayer,
 	scrubBmp *mygoui.Bitmap,
 	playerReady bool,
+	playing bool,
 	playErr string,
 	hasPlayableSource bool,
 	hasAssetItem bool,
@@ -181,10 +181,11 @@ func renderPreviewStage(
 
 	stage.Children(func() {
 		if hasPlayableSource {
+			if vp != nil && (playing || scrubBmp == nil) {
+				mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
+			}
 			if scrubBmp != nil {
 				mygoui.Image(c, scrubBmp).Fill().Fit(mygoui.Contain)
-			} else if vp != nil {
-				mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
 			}
 		}
 

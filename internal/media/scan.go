@@ -129,12 +129,13 @@ func trimLeadingZeros(runes []rune) []rune {
 	return runes[i:]
 }
 
-// CollectVideoFiles expands files and directories into a deduplicated, naturally sorted
-// list of supported video file paths, along with intra-batch duplicate and non-video counts.
+// CollectVideoFiles expands files and directories into a deduplicated list of supported
+// video file paths while preserving explicit input order (entries within a single directory
+// are sorted naturally), along with intra-batch duplicate and non-video counts.
 func CollectVideoFiles(inputs []string) (files []string, skippedDuplicates int, ignoredNonVideo int) {
 	seen := make(map[string]struct{}, len(inputs))
 
-	addFile := func(p string) {
+	addFile := func(p string, dst *[]string) {
 		if !IsSupportedVideoFile(p) {
 			ignoredNonVideo++
 			return
@@ -149,7 +150,7 @@ func CollectVideoFiles(inputs []string) (files []string, skippedDuplicates int, 
 			return
 		}
 		seen[key] = struct{}{}
-		files = append(files, cleaned)
+		*dst = append(*dst, cleaned)
 	}
 
 	for _, raw := range inputs {
@@ -161,35 +162,36 @@ func CollectVideoFiles(inputs []string) (files []string, skippedDuplicates int, 
 			continue
 		}
 		if !info.IsDir() {
-			addFile(raw)
+			addFile(raw, &files)
 			continue
 		}
 
+		var dirFiles []string
 		_ = filepath.WalkDir(raw, func(entryPath string, d fs.DirEntry, walkErr error) error {
 			if walkErr == nil && !d.IsDir() {
-				addFile(entryPath)
+				addFile(entryPath, &dirFiles)
 			}
 			return nil
 		})
+		slices.SortFunc(dirFiles, func(a, b string) int {
+			ba := filepath.Base(a)
+			bb := filepath.Base(b)
+			if NaturalLess(ba, bb) {
+				return -1
+			}
+			if NaturalLess(bb, ba) {
+				return 1
+			}
+			if NaturalLess(a, b) {
+				return -1
+			}
+			if NaturalLess(b, a) {
+				return 1
+			}
+			return 0
+		})
+		files = append(files, dirFiles...)
 	}
-
-	slices.SortFunc(files, func(a, b string) int {
-		ba := filepath.Base(a)
-		bb := filepath.Base(b)
-		if NaturalLess(ba, bb) {
-			return -1
-		}
-		if NaturalLess(bb, ba) {
-			return 1
-		}
-		if NaturalLess(a, b) {
-			return -1
-		}
-		if NaturalLess(b, a) {
-			return 1
-		}
-		return 0
-	})
 
 	return files, skippedDuplicates, ignoredNonVideo
 }

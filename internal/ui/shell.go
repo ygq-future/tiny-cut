@@ -56,6 +56,7 @@ type ShellConfig struct {
 	WaveformExtract   media.WaveformExtractFunc
 	OpenVideo         PreviewPlayerOpener
 	NewScrubDecoder   func() media.ScrubDecoder
+	NewAudioScrubber  func() media.AudioScrubber
 	PickSavePath      func(defaultPath string) (string, error)
 	PickSaveSnapshot  func(defaultPath string) (string, error)
 	RunSnapshot       media.SnapshotFunc
@@ -180,7 +181,9 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		if s.preview != nil {
 			s.preview.OnTimelineChanged()
 		}
-		s.scheduleAutosave()
+		if s.ProjectDirty() || s.ProjectPath() == "" {
+			s.scheduleAutosave()
+		}
 		s.Invalidate()
 	}
 	onSourceReplaced := func(assetID string, effectivePath string) {
@@ -296,11 +299,12 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		OnTargetFPSChanged: s.SetTargetFPS,
 	})
 	s.preview = NewPreviewState(PreviewConfig{
-		Pool:            pool,
-		Timeline:        s.timeline,
-		OpenVideo:       cfg.OpenVideo,
-		NewScrubDecoder: cfg.NewScrubDecoder,
-		OnInvalidate:    s.Invalidate,
+		Pool:             pool,
+		Timeline:         s.timeline,
+		OpenVideo:        cfg.OpenVideo,
+		NewScrubDecoder:  cfg.NewScrubDecoder,
+		NewAudioScrubber: cfg.NewAudioScrubber,
+		OnInvalidate:     s.Invalidate,
 		OnTrackPlaybackTick: func(playhead time.Duration, now time.Time) {
 			if s.timeline != nil {
 				s.timeline.EnsurePlayheadVisible(playhead, now, true)
@@ -312,6 +316,9 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			}
 		},
 		OnPlayheadSettled: func(_ time.Duration) {
+			s.scheduleAutosave()
+		},
+		OnPlaybackStateChanged: func() {
 			s.scheduleAutosave()
 		},
 		OnRelocateAsset: s.TriggerRelocateAsset,
@@ -385,7 +392,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		OnInvalidate:      s.Invalidate,
 	})
 	if autosavePath != "" {
-		if doc, err := project.Load(autosavePath); err == nil && doc.HasContent() {
+		if doc, err := project.Load(autosavePath); err == nil && doc.ShouldAutosave() {
 			missing := s.applyProjectDocument(doc, doc.ProjectPath, doc.Dirty || doc.ProjectPath == "", true)
 			applog.Info("recovered autosave session",
 				"assets", len(doc.Assets),
@@ -813,22 +820,50 @@ func (s *ShellState) BuildProjectDocument() project.Document {
 		scrollX = vp.ScrollX
 	}
 
+	var (
+		previewMode   string
+		activeAssetID string
+		assetPos      time.Duration
+		volume        = 1.0
+		muted         bool
+		rate          = 1.0
+		playing       bool
+	)
+	if s.preview != nil {
+		var mode PreviewMode
+		mode, activeAssetID, assetPos, volume, muted, rate, playing = s.preview.PlaybackSnapshot()
+		if mode == PreviewModeAsset && activeAssetID != "" {
+			previewMode = "asset"
+		} else {
+			activeAssetID = ""
+			assetPos = 0
+		}
+	}
+
 	s.mu.Lock()
 	projPath := s.projectPath
 	dirty := s.projectDirty
 	s.mu.Unlock()
 
+	volCopy := volume
 	doc := project.Document{
-		Version:     project.FormatVersion,
-		TargetFPS:   targetFPS,
-		PlayheadNS:  int64(playhead),
-		ZoomPPS:     zoomPPS,
-		ScrollX:     scrollX,
-		Assets:      make([]project.AssetRef, 0, len(assetsSnap)),
-		Clips:       make([]project.ClipRef, 0, len(tlClips)),
-		SavedAt:     time.Now().UTC(),
-		ProjectPath: projPath,
-		Dirty:       dirty,
+		Version:       project.FormatVersion,
+		TargetFPS:     targetFPS,
+		PlayheadNS:    int64(playhead),
+		ZoomPPS:       zoomPPS,
+		ScrollX:       scrollX,
+		Volume:        &volCopy,
+		Muted:         muted,
+		PlaybackRate:  rate,
+		Playing:       playing,
+		PreviewMode:   previewMode,
+		ActiveAssetID: activeAssetID,
+		AssetPosNS:    int64(assetPos),
+		Assets:        make([]project.AssetRef, 0, len(assetsSnap)),
+		Clips:         make([]project.ClipRef, 0, len(tlClips)),
+		SavedAt:       time.Now().UTC(),
+		ProjectPath:   projPath,
+		Dirty:         dirty,
 	}
 	for _, a := range assetsSnap {
 		doc.Assets = append(doc.Assets, project.AssetRef{
@@ -1212,6 +1247,19 @@ func (s *ShellState) applyProjectDocument(doc project.Document, projectPath stri
 
 	if s.preview != nil {
 		s.preview.OnTimelineChanged()
+		var restoreMode PreviewMode
+		if doc.PreviewMode == "asset" {
+			restoreMode = PreviewModeAsset
+		}
+		s.preview.RestorePlaybackState(
+			doc.Volume,
+			doc.Muted,
+			doc.PlaybackRate,
+			restoreMode,
+			doc.ActiveAssetID,
+			time.Duration(doc.AssetPosNS),
+			doc.Playing,
+		)
 	}
 	s.Invalidate()
 	return missingCount
@@ -1303,7 +1351,7 @@ func (s *ShellState) scheduleAutosave() {
 	s.mu.Unlock()
 
 	doc := s.BuildProjectDocument()
-	if !doc.HasContent() {
+	if !doc.ShouldAutosave() {
 		_ = saver.Clear()
 		return
 	}

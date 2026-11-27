@@ -131,19 +131,21 @@ type SnapshotSource struct {
 
 // PreviewConfig configures a PreviewState controller.
 type PreviewConfig struct {
-	Pool                 *media.Pool
-	Timeline             *TimelineState
-	OpenVideo            PreviewPlayerOpener
-	NewScrubDecoder      func() media.ScrubDecoder
-	OnInvalidate         func()
-	OnTrackPlaybackTick  func(playhead time.Duration, now time.Time)
-	OnResumeAutoFollow   func()
-	OnPlayheadSettled    func(playhead time.Duration)
-	OnRelocateAsset      func(assetID string)
-	OnRemoveMissingClip  func(clipID string)
-	OnRemoveMissingAsset func(assetID string)
-	OnSnapshot           func()
-	IsSnapshotBusy       func() bool
+	Pool                   *media.Pool
+	Timeline               *TimelineState
+	OpenVideo              PreviewPlayerOpener
+	NewScrubDecoder        func() media.ScrubDecoder
+	NewAudioScrubber       func() media.AudioScrubber
+	OnInvalidate           func()
+	OnTrackPlaybackTick    func(playhead time.Duration, now time.Time)
+	OnResumeAutoFollow     func()
+	OnPlayheadSettled      func(playhead time.Duration)
+	OnPlaybackStateChanged func()
+	OnRelocateAsset        func(assetID string)
+	OnRemoveMissingClip    func(clipID string)
+	OnRemoveMissingAsset   func(assetID string)
+	OnSnapshot             func()
+	IsSnapshotBusy         func() bool
 }
 
 type playerSlot struct {
@@ -159,22 +161,23 @@ type playerSlot struct {
 // PreviewState coordinates low-latency dual-mode video preview, seamless cross-clip
 // playback with standby pre-warming, scrub throttling, and stepping/jump controls.
 type PreviewState struct {
-	pool                 *media.Pool
-	timeline             *TimelineState
-	opener               PreviewPlayerOpener
-	onInvalidate         func()
-	onTrackPlaybackTick  func(playhead time.Duration, now time.Time)
-	onResumeAutoFollow   func()
-	onPlayheadSettled    func(playhead time.Duration)
-	onRelocateAsset      func(assetID string)
-	onRemoveMissingClip  func(clipID string)
-	onRemoveMissingAsset func(assetID string)
-	onSnapshot           func()
-	isSnapshotBusy       func() bool
-	mu                   sync.Mutex
-	mode                 PreviewMode
-	assetID              string
-	assetPos             time.Duration
+	pool                   *media.Pool
+	timeline               *TimelineState
+	opener                 PreviewPlayerOpener
+	onInvalidate           func()
+	onTrackPlaybackTick    func(playhead time.Duration, now time.Time)
+	onResumeAutoFollow     func()
+	onPlayheadSettled      func(playhead time.Duration)
+	onRelocateAsset        func(assetID string)
+	onPlaybackStateChanged func()
+	onRemoveMissingClip    func(clipID string)
+	onRemoveMissingAsset   func(assetID string)
+	onSnapshot             func()
+	isSnapshotBusy         func() bool
+	mu                     sync.Mutex
+	mode                   PreviewMode
+	assetID                string
+	assetPos               time.Duration
 
 	playing bool
 	volume  float64
@@ -202,6 +205,7 @@ type PreviewState struct {
 	trimDeferred      bool
 
 	scrubWorker          *scrubWorker
+	audioWorker          *audioScrubWorker
 	scrubFailedPaths     map[string]bool
 	scrubSettlePending   bool
 	scrubSettleAt        time.Time
@@ -218,39 +222,49 @@ type PreviewState struct {
 	scrubCurBuf      []byte
 	scrubPrevBuf     []byte
 
-	closed bool
+	closed              bool
+	pendingAutoPlay     bool
+	suppressStateNotify bool
 }
 
 // NewPreviewState creates a PreviewState wired to cfg.Pool and cfg.Timeline.
 func NewPreviewState(cfg PreviewConfig) *PreviewState {
 	opener := cfg.OpenVideo
 	scrubFactory := cfg.NewScrubDecoder
+	audioFactory := cfg.NewAudioScrubber
 	if opener == nil {
 		opener = OpenMediaFoundationPlayer
 		if scrubFactory == nil {
 			scrubFactory = media.NewScrubDecoder
 		}
+		if audioFactory == nil {
+			audioFactory = media.NewAudioScrubber
+		}
 	}
 	s := &PreviewState{
-		pool:                 cfg.Pool,
-		timeline:             cfg.Timeline,
-		opener:               opener,
-		onInvalidate:         cfg.OnInvalidate,
-		onTrackPlaybackTick:  cfg.OnTrackPlaybackTick,
-		onResumeAutoFollow:   cfg.OnResumeAutoFollow,
-		onPlayheadSettled:    cfg.OnPlayheadSettled,
-		onRelocateAsset:      cfg.OnRelocateAsset,
-		onRemoveMissingClip:  cfg.OnRemoveMissingClip,
-		onRemoveMissingAsset: cfg.OnRemoveMissingAsset,
-		onSnapshot:           cfg.OnSnapshot,
-		isSnapshotBusy:       cfg.IsSnapshotBusy,
-		mode:                 PreviewModeTrack,
-		volume:               1.0,
-		rate:                 1.0,
-		scrubFailedPaths:     make(map[string]bool),
+		pool:                   cfg.Pool,
+		timeline:               cfg.Timeline,
+		opener:                 opener,
+		onInvalidate:           cfg.OnInvalidate,
+		onTrackPlaybackTick:    cfg.OnTrackPlaybackTick,
+		onResumeAutoFollow:     cfg.OnResumeAutoFollow,
+		onPlayheadSettled:      cfg.OnPlayheadSettled,
+		onPlaybackStateChanged: cfg.OnPlaybackStateChanged,
+		onRelocateAsset:        cfg.OnRelocateAsset,
+		onRemoveMissingClip:    cfg.OnRemoveMissingClip,
+		onRemoveMissingAsset:   cfg.OnRemoveMissingAsset,
+		onSnapshot:             cfg.OnSnapshot,
+		isSnapshotBusy:         cfg.IsSnapshotBusy,
+		mode:                   PreviewModeTrack,
+		volume:                 1.0,
+		rate:                   1.0,
+		scrubFailedPaths:       make(map[string]bool),
 	}
 	if scrubFactory != nil {
 		s.scrubWorker = newScrubWorker(scrubFactory, s.onScrubFrameReady, s.onScrubFrameError)
+	}
+	if audioFactory != nil {
+		s.audioWorker = newAudioScrubWorker(audioFactory)
 	}
 	return s
 }
@@ -312,7 +326,11 @@ func (s *PreviewState) SetRate(r float64) {
 	if s.standby != nil {
 		s.standby.player.SetRate(norm)
 	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 }
 
@@ -353,7 +371,11 @@ func (s *PreviewState) StepRate(dir int) float64 {
 	if s.standby != nil {
 		s.standby.player.SetRate(next)
 	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 	return next
 }
@@ -449,6 +471,82 @@ func (s *PreviewState) TriggerSnapshot() {
 	}
 }
 
+// PlaybackSnapshot returns a consistent snapshot of mode, active asset, asset position,
+// volume, muted state, playback speed multiplier, and active playing flag.
+func (s *PreviewState) PlaybackSnapshot() (
+	mode PreviewMode,
+	assetID string,
+	assetPos time.Duration,
+	volume float64,
+	muted bool,
+	rate float64,
+	playing bool,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pos := s.assetPos
+	if s.mode == PreviewModeAsset && s.playing && s.active != nil && s.active.assetID == s.assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
+		pos = max(s.active.player.Position(), 0)
+	}
+	return s.mode, s.assetID, pos, s.volume, s.muted, s.rate, s.playing || s.pendingAutoPlay
+}
+
+// RestorePlaybackState applies persisted volume, muted, playback speed, mode, and playing state
+// from a loaded or recovered project without firing spurious autosave notifications.
+func (s *PreviewState) RestorePlaybackState(
+	volume *float64,
+	muted bool,
+	rate float64,
+	mode PreviewMode,
+	activeAssetID string,
+	assetPos time.Duration,
+	playing bool,
+) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.suppressStateNotify = true
+
+	vol := 1.0
+	if volume != nil {
+		vol = min(max(*volume, 0), 1)
+	}
+	s.volume = vol
+	s.muted = muted
+	normRate := 1.0
+	if rate > 0 {
+		normRate = normalizePlaybackRate(rate)
+	}
+	s.rate = normRate
+	s.applyVolumeLocked()
+	if s.active != nil {
+		s.active.player.SetRate(normRate)
+	}
+	if s.standby != nil {
+		s.standby.player.SetRate(normRate)
+	}
+	s.mu.Unlock()
+
+	if mode == PreviewModeAsset && activeAssetID != "" {
+		s.EnterAssetMode(activeAssetID)
+		if assetPos > 0 {
+			s.ScrubAsset(assetPos, time.Now(), true)
+		}
+	}
+	s.mu.Lock()
+	s.pendingAutoPlay = playing
+	s.mu.Unlock()
+	if playing {
+		s.Play()
+	}
+
+	s.mu.Lock()
+	s.suppressStateNotify = false
+	s.mu.Unlock()
+}
+
 // CurrentTime returns the current position and total duration for the active preview mode.
 func (s *PreviewState) CurrentTime() (pos, total time.Duration) {
 	s.mu.Lock()
@@ -474,6 +572,7 @@ func (s *PreviewState) EnterAssetMode(assetID string) {
 		return
 	}
 	s.pauseLocked()
+	s.pendingAutoPlay = false
 	s.closeStandbyLocked()
 	s.clearScrubDisplayLocked()
 	s.playerSyncDirty = false
@@ -490,7 +589,11 @@ func (s *PreviewState) EnterAssetMode(assetID string) {
 	startPos := s.resolveAssetInitialPosLocked(assetID)
 	s.assetPos = startPos
 	s.syncAssetToTimeLocked(startPos)
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 }
 
@@ -525,12 +628,17 @@ func (s *PreviewState) EnterTrackMode() {
 		s.mu.Unlock()
 		return
 	}
+	s.pendingAutoPlay = false
 	wasAsset := s.mode == PreviewModeAsset
 	if wasAsset {
 		s.pauseLocked()
 		s.closeStandbyLocked()
+	} else if s.playing {
+		s.mode = PreviewModeTrack
+		s.playErr = ""
+		s.mu.Unlock()
+		return
 	}
-	s.clearScrubDisplayLocked()
 	s.playerSyncDirty = false
 	s.mode = PreviewModeTrack
 	s.playErr = ""
@@ -542,7 +650,11 @@ func (s *PreviewState) EnterTrackMode() {
 	if s.timeline != nil {
 		s.syncTrackToTimeLocked(s.timeline.Playhead())
 	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 }
 
@@ -567,6 +679,7 @@ func (s *PreviewState) Play() {
 	}
 	s.playErr = ""
 	s.cancelScrubLocked()
+	s.stopAudioScrubLocked()
 
 	if s.mode == PreviewModeAsset {
 		dur := s.assetDurationLocked(s.assetID)
@@ -589,13 +702,18 @@ func (s *PreviewState) Play() {
 			return
 		}
 		s.playing = true
+		s.pendingAutoPlay = false
 		if !s.active.hasPendingSeek {
 			s.active.player.Play()
 			if s.active.player.Ready() {
 				s.showingScrubFrame = false
 			}
 		}
+		notify := s.playbackNotifyLocked()
 		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		s.invalidate()
 		return
 	}
@@ -637,6 +755,7 @@ func (s *PreviewState) Play() {
 		return
 	}
 	s.playing = true
+	s.pendingAutoPlay = false
 	if !s.active.hasPendingSeek {
 		s.active.player.Play()
 		if s.active.player.Ready() {
@@ -644,9 +763,13 @@ func (s *PreviewState) Play() {
 		}
 	}
 	onResume := s.onResumeAutoFollow
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
 	if onResume != nil {
 		onResume()
+	}
+	if notify != nil {
+		notify()
 	}
 	s.invalidate()
 }
@@ -660,8 +783,11 @@ func (s *PreviewState) Pause() {
 	}
 	wasTrack := s.mode == PreviewModeTrack
 	wasPlaying := s.playing
+	s.pendingAutoPlay = false
 	s.pauseLocked()
+	s.stopAudioScrubLocked()
 	onSettled := s.onPlayheadSettled
+	notify := s.playbackNotifyLocked()
 	var playhead time.Duration
 	if wasTrack && wasPlaying && s.timeline != nil {
 		playhead = s.timeline.Playhead()
@@ -669,6 +795,9 @@ func (s *PreviewState) Pause() {
 	s.mu.Unlock()
 	if wasTrack && wasPlaying && onSettled != nil {
 		onSettled(playhead)
+	}
+	if wasPlaying && notify != nil {
+		notify()
 	}
 	s.invalidate()
 }
@@ -680,10 +809,12 @@ func (s *PreviewState) Reset() {
 		s.mu.Unlock()
 		return
 	}
+	s.pendingAutoPlay = false
 	s.pauseLocked()
 	s.closeStandbyLocked()
 	s.closeActiveLocked()
 	s.clearScrubDisplayLocked()
+	s.stopAudioScrubLocked()
 	clear(s.scrubFailedPaths)
 	s.playerSyncDirty = false
 	s.mode = PreviewModeTrack
@@ -733,7 +864,12 @@ func (s *PreviewState) StepFrame(dir int) {
 			s.preparePlayerFallbackLocked()
 			s.syncAssetToTimeLocked(next)
 		}
+		s.requestAssetAudioScrubLocked(next)
+		notify := s.playbackNotifyLocked()
 		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		s.invalidate()
 		return
 	}
@@ -753,9 +889,11 @@ func (s *PreviewState) StepFrame(dir int) {
 		s.preparePlayerFallbackLocked()
 		s.syncTrackToTimeLocked(next)
 	}
+	s.requestTrackAudioScrubLocked(next)
 	onResume := s.onResumeAutoFollow
 	onTick := s.onTrackPlaybackTick
 	onSettled := s.onPlayheadSettled
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
 	if onResume != nil {
 		onResume()
@@ -765,6 +903,9 @@ func (s *PreviewState) StepFrame(dir int) {
 	}
 	if onSettled != nil {
 		onSettled(next)
+	}
+	if notify != nil {
+		notify()
 	}
 	s.invalidate()
 }
@@ -795,8 +936,13 @@ func (s *PreviewState) Jump(delta time.Duration) {
 			s.pauseLocked()
 			wasPlaying = false
 		}
+		s.requestAssetAudioScrubLocked(next)
 		if !wasPlaying && s.requestAssetScrubExactLocked(next) {
+			notify := s.playbackNotifyLocked()
 			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
 			s.invalidate()
 			return
 		}
@@ -806,7 +952,11 @@ func (s *PreviewState) Jump(delta time.Duration) {
 		if wasPlaying && s.active != nil && !s.active.hasPendingSeek {
 			s.active.player.Play()
 		}
+		notify := s.playbackNotifyLocked()
 		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		s.invalidate()
 		return
 	}
@@ -821,10 +971,12 @@ func (s *PreviewState) Jump(delta time.Duration) {
 		s.pauseLocked()
 		wasPlaying = false
 	}
+	s.requestTrackAudioScrubLocked(next)
 	if !wasPlaying && s.requestTrackScrubExactLocked(next) {
 		onResume := s.onResumeAutoFollow
 		onTick := s.onTrackPlaybackTick
 		onSettled := s.onPlayheadSettled
+		notify := s.playbackNotifyLocked()
 		s.mu.Unlock()
 		if onResume != nil {
 			onResume()
@@ -834,6 +986,9 @@ func (s *PreviewState) Jump(delta time.Duration) {
 		}
 		if onSettled != nil {
 			onSettled(next)
+		}
+		if notify != nil {
+			notify()
 		}
 		s.invalidate()
 		return
@@ -847,6 +1002,7 @@ func (s *PreviewState) Jump(delta time.Duration) {
 	onResume := s.onResumeAutoFollow
 	onTick := s.onTrackPlaybackTick
 	onSettled := s.onPlayheadSettled
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
 	if onResume != nil {
 		onResume()
@@ -856,6 +1012,9 @@ func (s *PreviewState) Jump(delta time.Duration) {
 	}
 	if onSettled != nil {
 		onSettled(next)
+	}
+	if notify != nil {
+		notify()
 	}
 	s.invalidate()
 }
@@ -873,7 +1032,14 @@ func (s *PreviewState) SetVolume(v float64) {
 		s.muted = false
 	}
 	s.applyVolumeLocked()
+	if s.effectiveVolumeLocked() <= 0 {
+		s.stopAudioScrubLocked()
+	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 }
 
@@ -896,7 +1062,14 @@ func (s *PreviewState) StepVolume(delta float64) float64 {
 		s.volume = 0
 	}
 	s.applyVolumeLocked()
+	if s.effectiveVolumeLocked() <= 0 {
+		s.stopAudioScrubLocked()
+	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 	return next
 }
@@ -921,7 +1094,14 @@ func (s *PreviewState) SetMuted(m bool) {
 		s.volume = 0.5
 	}
 	s.applyVolumeLocked()
+	if s.effectiveVolumeLocked() <= 0 {
+		s.stopAudioScrubLocked()
+	}
+	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	s.invalidate()
 }
 
@@ -932,7 +1112,9 @@ func (s *PreviewState) BeginTrackScrub(t time.Duration, now time.Time) {
 		s.mu.Unlock()
 		return
 	}
-	s.pauseLocked()
+	if s.active != nil {
+		s.active.player.Pause()
+	}
 	s.closeStandbyLocked()
 	s.mode = PreviewModeTrack
 	s.playErr = ""
@@ -947,6 +1129,7 @@ func (s *PreviewState) BeginTrackScrub(t time.Duration, now time.Time) {
 		s.preparePlayerFallbackLocked()
 		s.syncTrackToTimeLocked(t)
 	}
+	s.requestTrackAudioScrubLocked(t)
 	s.mu.Unlock()
 	s.invalidate()
 }
@@ -965,6 +1148,7 @@ func (s *PreviewState) UpdateTrackScrub(t time.Duration, now time.Time) {
 	}
 	s.mode = PreviewModeTrack
 	s.scrubTarget = t
+	s.requestTrackAudioScrubLocked(t)
 	if s.requestTrackScrubFastLocked(t, now) {
 		s.scrubDeferred = false
 		s.lastScrubSeekAt = now
@@ -987,19 +1171,49 @@ func (s *PreviewState) UpdateTrackScrub(t time.Duration, now time.Time) {
 	s.invalidate()
 }
 
-// EndTrackScrub completes a timeline scrub gesture with an unconditional exact seek to t.
+// EndTrackScrub completes a timeline scrub gesture with an unconditional exact seek to t,
+// resuming active playback if the timeline was playing prior to the scrub.
 func (s *PreviewState) EndTrackScrub(t time.Duration, now time.Time) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return
 	}
+	wasPlaying := s.playing
 	s.mode = PreviewModeTrack
 	s.scrubbing = false
 	s.scrubDeferred = false
 	s.scrubSettlePending = false
 	s.lastScrubSeekAt = now
 	s.scrubTarget = t
+	if wasPlaying {
+		s.stopAudioScrubLocked()
+		if s.timeline == nil || s.timeline.ClipCount() == 0 {
+			s.pauseLocked()
+		} else {
+			total := s.timeline.TotalDuration()
+			clamped := s.timeline.SetPlayheadQuiet(t)
+			if total <= 0 || clamped >= total {
+				s.pauseLocked()
+				s.syncTrackToTimeLocked(total)
+			} else {
+				s.clearScrubDisplayLocked()
+				s.playerSyncDirty = false
+				s.syncTrackToTimeLocked(clamped)
+				if s.active != nil && !s.active.hasPendingSeek {
+					s.active.player.Play()
+				}
+			}
+		}
+		notify := s.playbackNotifyLocked()
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		s.invalidate()
+		return
+	}
+	s.requestTrackAudioScrubLocked(t)
 	if !s.requestTrackScrubExactLocked(t) {
 		s.preparePlayerFallbackLocked()
 		s.syncTrackToTimeLocked(t)
@@ -1116,29 +1330,56 @@ func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
 		return
 	}
 	t = min(max(t, 0), dur)
-	if s.playing {
-		s.pauseLocked()
+	if s.active != nil {
+		s.active.player.Pause()
 	}
 	s.assetPos = t
 	s.assetScrubTarget = t
 
 	if final {
+		wasPlaying := s.playing
 		s.assetScrubbing = false
 		s.assetScrubDeferred = false
 		s.scrubSettlePending = false
 		s.lastAssetScrubAt = now
+		if wasPlaying {
+			s.stopAudioScrubLocked()
+			if t >= dur {
+				s.pauseLocked()
+				s.syncAssetToTimeLocked(dur)
+			} else {
+				s.clearScrubDisplayLocked()
+				s.playerSyncDirty = false
+				s.syncAssetToTimeLocked(t)
+				if s.active != nil && !s.active.hasPendingSeek {
+					s.active.player.Play()
+				}
+			}
+			notify := s.playbackNotifyLocked()
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			s.invalidate()
+			return
+		}
+		s.requestAssetAudioScrubLocked(t)
 		if !s.requestAssetScrubExactLocked(t) {
 			s.preparePlayerFallbackLocked()
 			s.syncAssetToTimeLocked(t)
 		}
+		notify := s.playbackNotifyLocked()
 		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		s.invalidate()
 		return
 	}
 
 	s.assetScrubbing = true
+	s.requestAssetAudioScrubLocked(t)
 	if s.requestAssetScrubFastLocked(t, now) {
-		s.assetScrubDeferred = false
 		s.lastAssetScrubAt = now
 		s.mu.Unlock()
 		s.invalidate()
@@ -1160,7 +1401,20 @@ func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
 // OnTimelineChanged reconciles active/standby preview players after clips are added or removed.
 func (s *PreviewState) OnTimelineChanged() {
 	s.mu.Lock()
-	if s.closed || s.mode != PreviewModeTrack {
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.mode == PreviewModeAsset {
+		if s.pendingAutoPlay && !s.playing && s.assetDurationLocked(s.assetID) > 0 {
+			s.mu.Unlock()
+			s.Play()
+			return
+		}
+		s.mu.Unlock()
+		return
+	}
+	if s.mode != PreviewModeTrack {
 		s.mu.Unlock()
 		return
 	}
@@ -1200,6 +1454,11 @@ func (s *PreviewState) OnTimelineChanged() {
 		s.playerSyncDirty = false
 		s.mu.Unlock()
 		s.invalidate()
+		return
+	}
+	if s.pendingAutoPlay && !wasPlaying {
+		s.mu.Unlock()
+		s.Play()
 		return
 	}
 	if !wasPlaying && s.requestTrackScrubExactLocked(playhead) {
@@ -1243,6 +1502,16 @@ func (s *PreviewState) OnAssetsRemoved(assetIDs []string) {
 			}
 		}
 	}
+	if s.audioWorker != nil && s.pool != nil {
+		for id := range drop {
+			if a, ok := s.pool.AssetByID(id); ok {
+				s.audioWorker.Evict(a.Path)
+				if a.PreprocessedPath != "" {
+					s.audioWorker.Evict(a.PreprocessedPath)
+				}
+			}
+		}
+	}
 	if s.mode == PreviewModeAsset {
 		if _, removed := drop[s.assetID]; removed {
 			s.pauseLocked()
@@ -1278,6 +1547,12 @@ func (s *PreviewState) OnSourceReplaced(assetID, effectivePath string) {
 			s.scrubWorker.Evict(s.active.path)
 		}
 		s.scrubWorker.Evict(effectivePath)
+	}
+	if s.audioWorker != nil {
+		if s.active != nil && s.active.assetID == assetID && s.active.path != "" {
+			s.audioWorker.Evict(s.active.path)
+		}
+		s.audioWorker.Evict(effectivePath)
 	}
 	delete(s.scrubFailedPaths, media.NormalizePathKey(effectivePath))
 	if s.standby != nil && s.standby.assetID == assetID {
@@ -1319,10 +1594,10 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 	if s.scrubSettlePending {
 		if !now.Before(s.scrubSettleAt) {
 			s.scrubSettlePending = false
-			if s.scrubWorker != nil && s.scrubSettlePath != "" && !s.playing {
+			if s.scrubWorker != nil && s.scrubSettlePath != "" && (!s.playing || s.scrubbing || s.assetScrubbing) {
 				s.scrubWorker.Request(s.scrubSettlePath, s.scrubSettleTarget, media.ScrubExact)
 			}
-		} else if !s.playing {
+		} else if !s.playing || s.scrubbing || s.assetScrubbing {
 			wait := s.scrubSettleAt.Sub(now)
 			s.mu.Unlock()
 			return true, wait
@@ -1431,16 +1706,23 @@ func (s *PreviewState) Close() {
 	s.hasPendingScrubFrame = false
 	s.pendingScrubFrame = media.ScrubFrame{}
 	worker := s.scrubWorker
+	audioWorker := s.audioWorker
 	s.closeStandbyLocked()
 	s.closeActiveLocked()
 	s.mu.Unlock()
 	if worker != nil {
 		worker.Close()
 	}
+	if audioWorker != nil {
+		audioWorker.Close()
+	}
 }
 
 func (s *PreviewState) tickAssetLocked() (bool, time.Duration) {
 	dur := s.assetDurationLocked(s.assetID)
+	if s.assetScrubbing {
+		return true, previewTickInterval
+	}
 	if dur <= 0 {
 		s.pauseLocked()
 		return false, 0
@@ -1487,6 +1769,9 @@ func (s *PreviewState) tickAssetLocked() (bool, time.Duration) {
 }
 
 func (s *PreviewState) tickTrackLocked() (bool, time.Duration) {
+	if s.scrubbing {
+		return true, previewTickInterval
+	}
 	if s.timeline == nil {
 		s.pauseLocked()
 		return false, 0
@@ -2003,9 +2288,55 @@ func (s *PreviewState) preparePlayerFallbackLocked() {
 	s.playerSyncDirty = false
 }
 
+func (s *PreviewState) stopAudioScrubLocked() {
+	if s.audioWorker != nil {
+		s.audioWorker.Stop()
+	}
+}
+
+func (s *PreviewState) requestTrackAudioScrubLocked(t time.Duration) {
+	if s.audioWorker == nil || s.timeline == nil {
+		return
+	}
+	vol := s.effectiveVolumeLocked()
+	if vol <= 0 {
+		s.audioWorker.Stop()
+		return
+	}
+	clamped := min(max(t, 0), s.timeline.TotalDuration())
+	loc, ok := s.timeline.MapTimelineToClip(clamped)
+	if !ok {
+		s.audioWorker.Stop()
+		return
+	}
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.audioWorker.Stop()
+		return
+	}
+	s.audioWorker.Request(effPath, max(loc.SourceTime, 0), vol)
+}
+
+func (s *PreviewState) requestAssetAudioScrubLocked(t time.Duration) {
+	if s.audioWorker == nil {
+		return
+	}
+	vol := s.effectiveVolumeLocked()
+	if vol <= 0 {
+		s.audioWorker.Stop()
+		return
+	}
+	effPath, ok := s.effectiveAssetPath(s.assetID)
+	if !ok {
+		s.audioWorker.Stop()
+		return
+	}
+	s.audioWorker.Request(effPath, max(t, 0), vol)
+}
+
 func (s *PreviewState) onScrubFrameReady(frame media.ScrubFrame, gen uint64) {
 	s.mu.Lock()
-	if s.closed || s.playing || s.scrubWorker == nil || gen != s.scrubWorker.Generation() {
+	if s.closed || (s.playing && !s.scrubbing && !s.assetScrubbing) || s.scrubWorker == nil || gen != s.scrubWorker.Generation() {
 		worker := s.scrubWorker
 		s.mu.Unlock()
 		if worker != nil {
@@ -2133,6 +2464,13 @@ func (s *PreviewState) invalidate() {
 	if s.onInvalidate != nil {
 		s.onInvalidate()
 	}
+}
+
+func (s *PreviewState) playbackNotifyLocked() func() {
+	if s.closed || s.suppressStateNotify {
+		return nil
+	}
+	return s.onPlaybackStateChanged
 }
 
 func absDuration(d time.Duration) time.Duration {

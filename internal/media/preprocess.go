@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"tiny-cut/internal/applog"
@@ -467,7 +466,7 @@ func runFFmpegToCache(
 
 	args := buildArgs(tmpPath)
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

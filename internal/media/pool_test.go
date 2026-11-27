@@ -101,8 +101,8 @@ func TestPool_ConcurrentImport50Videos(t *testing.T) {
 	if len(snap) != 50 {
 		t.Fatalf("expected 50 assets in snapshot, got %d", len(snap))
 	}
-	if snap[0].Name != "1.mp4" || snap[1].Name != "2.mp4" || snap[9].Name != "10.mp4" || snap[49].Name != "50.mp4" {
-		t.Fatalf("expected natural filename order, got first=%q second=%q tenth=%q last=%q",
+	if snap[0].Name != "50.mp4" || snap[1].Name != "49.mp4" || snap[9].Name != "41.mp4" || snap[49].Name != "1.mp4" {
+		t.Fatalf("expected input drag order [50.mp4..1.mp4], got first=%q second=%q tenth=%q last=%q",
 			snap[0].Name, snap[1].Name, snap[9].Name, snap[49].Name)
 	}
 
@@ -195,7 +195,7 @@ func TestPool_DedupSpecMismatchErrorAndRefs(t *testing.T) {
 		t.Fatal("expected HasSpecMismatch() to clear after removing differing asset")
 	}
 
-	// Cross-batch natural order: adding 2.mp4 after 10.mp4 merges in natural order.
+	// Cross-batch newest-first drag order: adding 2.mp4 after 10.mp4 places newest 2.mp4 at the front.
 	p10 := filepath.Join(srcDir, "10.mp4")
 	p2 := filepath.Join(srcDir, "2.mp4")
 	for _, p := range []string{p10, p2} {
@@ -211,7 +211,7 @@ func TestPool_DedupSpecMismatchErrorAndRefs(t *testing.T) {
 	}
 	merged := pool.Snapshot()
 	if len(merged) != 2 || merged[0].Name != "2.mp4" || merged[1].Name != "10.mp4" {
-		t.Fatalf("expected cross-batch natural order [2.mp4, 10.mp4], got %+v", merged)
+		t.Fatalf("expected cross-batch newest-first order [2.mp4, 10.mp4], got %+v", merged)
 	}
 }
 
@@ -244,8 +244,8 @@ func TestPool_RemoveReturningAndRestore(t *testing.T) {
 	}
 
 	before := pool.Snapshot()
-	if len(before) != 2 || before[0].Name != "1.mp4" || before[1].Name != "10.mp4" {
-		t.Fatalf("unexpected initial snapshot: %+v", before)
+	if len(before) != 2 || before[0].Name != "10.mp4" || before[1].Name != "1.mp4" {
+		t.Fatalf("unexpected initial drag snapshot: %+v", before)
 	}
 	removed := pool.RemoveReturning([]string{before[0].ID})
 	if len(removed) != 1 || removed[0].ID != before[0].ID || removed[0].Probe.Width != 1920 {
@@ -277,7 +277,7 @@ func TestPool_RemoveReturningAndRestore(t *testing.T) {
 
 	restored := pool2.Snapshot()
 	if len(restored) != 2 || restored[0].ID != before[0].ID || restored[1].ID != before[1].ID {
-		t.Fatalf("expected restored natural order [1.mp4, 10.mp4] with preserved IDs, got %+v", restored)
+		t.Fatalf("expected restored import order [10.mp4, 1.mp4] with preserved IDs, got %+v", restored)
 	}
 	if restored[0].PreprocessedPath != filepath.Join(srcDir, "cached.mp4") || restored[0].PreprocessState != PreprocessIdle {
 		t.Fatalf("expected preserved PreprocessedPath and sanitized PreprocessIdle, got %+v", restored[0])

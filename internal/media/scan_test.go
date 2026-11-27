@@ -86,3 +86,22 @@ func TestCollectVideoFiles_RecursiveNaturalSortFilterAndDedup(t *testing.T) {
 		t.Fatalf("unexpected collected order: got %v, want %v", gotNames, wantNames)
 	}
 }
+
+func TestCollectVideoFiles_PreservesExplicitInputOrder(t *testing.T) {
+	dir := t.TempDir()
+	zPath := filepath.Join(dir, "z_last.mp4")
+	aPath := filepath.Join(dir, "a_first.mp4")
+	mPath := filepath.Join(dir, "m_mid.mp4")
+	for _, p := range []string{zPath, aPath, mPath} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, _, _ := CollectVideoFiles([]string{zPath, aPath, mPath})
+	got := []string{filepath.Base(files[0]), filepath.Base(files[1]), filepath.Base(files[2])}
+	want := []string{"z_last.mp4", "a_first.mp4", "m_mid.mp4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected explicit drag order %v, got %v", want, got)
+	}
+}

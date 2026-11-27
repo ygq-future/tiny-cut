@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -1876,5 +1877,309 @@ func TestTimelineUI_PlayheadScrubReusesCachedWaveformPathsAndInvalidatesOnZoom(t
 	tester.Frame()
 	if got := shell.Timeline().waveformPathRebuilds(); got <= rebuildsAfterInit {
 		t.Fatalf("expected waveform path rebuild after zoom change, stayed at %d", got)
+	}
+}
+
+func TestTimelineUI_FilmstripLoadingShimmerAndFadeIn(t *testing.T) {
+	srcDir := t.TempDir()
+	pClip := filepath.Join(srcDir, "shimmer.mp4")
+	if err := os.WriteFile(pClip, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jpegBytes := makeTestJPEGBytes(t, media.FilmstripFrameWidth*4, media.FilmstripFrameHeight)
+
+	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:        t.TempDir(),
+		CacheDir:        t.TempDir(),
+		Initial:         settings.Default(),
+		InitialBins:     media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:            pool,
+		DetectEncoder:   stubDetectEncoder,
+		WaveformExtract: stubWaveformExtract,
+		OpenVideo:       stubPreviewOpener,
+		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+				return "", err
+			}
+			return destPath, nil
+		},
+	})
+	defer shell.Close()
+	defer closeGateOnce.Do(func() { close(gate) })
+
+	shell.MediaBin().ImportPaths([]string{pClip}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !shell.Timeline().AppendAsset(pool.Snapshot()[0].ID) {
+		t.Fatal("failed to append clip")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+
+	// While filmstrip extraction is pending, loading shimmer animation keeps frames pending.
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected FramePending() == true while filmstrip loading shimmer is animating")
+	}
+
+	// Unblock extraction and wait until JPEG is decoded into stripBitmaps.
+	closeGateOnce.Do(func() { close(gate) })
+	waitForCondition(t, "filmstrip decoded into bitmap", func() bool {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+		paths := shell.Timeline().ActiveFilmstripPaths()
+		if len(paths) == 0 {
+			return false
+		}
+		shell.Timeline().mu.Lock()
+		_, ok := shell.Timeline().stripBitmaps[paths[0]]
+		shell.Timeline().mu.Unlock()
+		return ok
+	})
+
+	// Advance past fade-in duration so animation settles cleanly and static caching resumes.
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+	if tester.FramePending() {
+		t.Fatal("expected FramePending() == false once filmstrip fade-in completes")
+	}
+}
+
+func TestTimelineUI_ScrubNearRightEdgeAutoSmoothScrolls(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"long.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 120 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"long.mp4": 120 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	id := assetIDByBaseName(pool, "long.mp4")
+	if !shell.Timeline().AppendAsset(id) {
+		t.Fatal("failed to append long.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Zoom in so horizontal scrollbar is active and ScrollX starts at 0.
+	shell.Timeline().ZoomByCenter(6.0, tester.Now(), false)
+	shell.Timeline().SetScrollX(0)
+	tester.Frame()
+
+	vp := shell.Timeline().DisplayViewport()
+	if vp.MaxScrollX(shell.Timeline().TotalDuration()) <= 200 {
+		t.Fatalf("expected large horizontal overflow for auto-scroll test, maxScroll=%v", vp.MaxScrollX(shell.Timeline().TotalDuration()))
+	}
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	rulerY := fitRect.Y + fitRect.H + theme.Spacing.TimelineRulerHeight*0.5
+
+	// Press inside ruler and drag near the right edge WITHOUT releasing.
+	tester.Press(canvasLeftX+200, rulerY)
+	rightEdgeX := canvasLeftX + float32(vp.Width) - 8
+	tester.Move(rightEdgeX, rulerY)
+	tester.Frame()
+
+	scroll0 := shell.Timeline().DisplayViewport().ScrollX
+	playhead0 := shell.Timeline().Playhead()
+
+	// Hold pointer stationary near right edge across multiple frames -> auto smooth-scroll advances both ScrollX and Playhead.
+	for range 10 {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+	}
+	scroll1 := shell.Timeline().DisplayViewport().ScrollX
+	playhead1 := shell.Timeline().Playhead()
+	if scroll1 <= scroll0+20 {
+		t.Fatalf("expected automatic smooth scroll right while holding near right edge: scroll0=%v scroll1=%v", scroll0, scroll1)
+	}
+	if playhead1 <= playhead0 {
+		t.Fatalf("expected playhead to advance alongside right-edge auto-scroll: %v -> %v", playhead0, playhead1)
+	}
+
+	// Drag near left edge without releasing -> auto smooth-scroll returns left.
+	leftEdgeX := canvasLeftX + 8
+	tester.Move(leftEdgeX, rulerY)
+	tester.Frame()
+	for range 10 {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+	}
+	scroll2 := shell.Timeline().DisplayViewport().ScrollX
+	if scroll2 >= scroll1-10 {
+		t.Fatalf("expected automatic smooth scroll left while holding near left edge: scroll1=%v scroll2=%v", scroll1, scroll2)
+	}
+
+	tester.Release(leftEdgeX, rulerY)
+	tester.Frame()
+}
+
+func TestTimelineUI_ManyClipsFilmstripLoadingPreservesWaveformCache(t *testing.T) {
+	srcDir := t.TempDir()
+	jpegBytes := makeTestJPEGBytes(t, media.FilmstripFrameWidth*4, media.FilmstripFrameHeight)
+	filePaths := make([]string, 0, 12)
+	for i := range 12 {
+		p := filepath.Join(srcDir, fmt.Sprintf("clip_%02d.mp4", i))
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		filePaths = append(filePaths, p)
+	}
+
+	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     2,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+				HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:      t.TempDir(),
+		CacheDir:      t.TempDir(),
+		Initial:       settings.Default(),
+		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:          pool,
+		DetectEncoder: stubDetectEncoder,
+		OpenVideo:     stubPreviewOpener,
+		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
+			wf := media.Waveform{
+				Path:     destPath,
+				HasAudio: true,
+				Peaks:    []uint8{40, 120, 200, 140, 80, 160, 220, 90},
+			}
+			if err := media.SaveWaveformCache(destPath, wf); err != nil {
+				return media.Waveform{}, err
+			}
+			return wf, nil
+		},
+		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+				return "", err
+			}
+			return destPath, nil
+		},
+	})
+	defer shell.Close()
+	defer closeGateOnce.Do(func() { close(gate) })
+
+	shell.MediaBin().ImportPaths(filePaths, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range pool.Snapshot() {
+		if !shell.Timeline().AppendAsset(a.ID) {
+			t.Fatalf("failed to append %s", a.ID)
+		}
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	shell.Timeline().ToggleFitToWindow(tester.Now(), false)
+	tester.Frame()
+
+	// Wait until all 12 waveforms are built once.
+	waitForCondition(t, "waveforms built", func() bool {
+		tester.Frame()
+		return len(shell.Timeline().ActiveWaveformPaths()) == 12
+	})
+	tester.Frame()
+	rebuildsBeforeFilmstrips := shell.Timeline().waveformPathRebuilds()
+	if rebuildsBeforeFilmstrips == 0 {
+		t.Fatal("expected initial waveform paths built")
+	}
+
+	// Release all 12 filmstrips and wait until every bitmap decodes.
+	closeGateOnce.Do(func() { close(gate) })
+	waitForCondition(t, "all 12 filmstrips decoded", func() bool {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+		paths := shell.Timeline().ActiveFilmstripPaths()
+		if len(paths) < 12 {
+			return false
+		}
+		shell.Timeline().mu.Lock()
+		n := len(shell.Timeline().stripBitmaps)
+		shell.Timeline().mu.Unlock()
+		return n == 12
+	})
+
+	// Filmstrip completion must NOT wipe wavePathCache and force waveform rebuilds.
+	if got := shell.Timeline().waveformPathRebuilds(); got != rebuildsBeforeFilmstrips {
+		t.Fatalf("expected filmstrip loads not to invalidate waveform path cache: before=%d after=%d",
+			rebuildsBeforeFilmstrips, got)
 	}
 }

@@ -250,3 +250,10 @@ func rotateCoord(x, y, w, h, rot int) (dx, dy int) {
 		return x, y
 	}
 }
+
+func absScrubDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}

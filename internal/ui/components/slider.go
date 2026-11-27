@@ -221,8 +221,16 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 		}
 
 		thumbRad := sliderThumbRadius + (sliderThumbHoverRad-sliderThumbRadius)*hoverAnim
-		thumbCX := trackX + fillW
-		thumbCY := r.Y + r.H*0.5
+		thumbCX := float32(math.Round(float64(trackX + fillW)))
+		thumbCY := float32(math.Round(float64(r.Y + r.H*0.5)))
+		cutoutRad := thumbRad + 1.5
+		p.Fill(mygoui.Rect{
+			X: thumbCX - cutoutRad,
+			Y: thumbCY - cutoutRad,
+			W: cutoutRad * 2,
+			H: cutoutRad * 2,
+		}, pal.Surface, cutoutRad)
+
 		thumbRect := mygoui.Rect{
 			X: thumbCX - thumbRad,
 			Y: thumbCY - thumbRad,
@@ -234,7 +242,6 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 			thumbColor = pal.TextMuted
 		}
 		p.Fill(thumbRect, thumbColor, thumbRad)
-		p.Stroke(thumbRect, pal.Background, thumbRad, 1)
 	})
 
 	return el

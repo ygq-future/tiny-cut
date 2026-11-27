@@ -760,10 +760,3 @@ func (r *mfScrubReader) extractNV12Frame(
 		backing:   backing,
 	}, nil
 }
-
-func absScrubDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
-}

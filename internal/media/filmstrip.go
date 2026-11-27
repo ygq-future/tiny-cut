@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -184,7 +183,7 @@ func ExtractFilmstrip(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -228,6 +227,15 @@ const (
 	stripPending filmstripEntryState = iota
 	stripReady
 	stripFailed
+)
+
+// FilmstripStatus describes the background extraction readiness for a requested filmstrip.
+type FilmstripStatus uint8
+
+const (
+	FilmstripPending FilmstripStatus = iota
+	FilmstripReady
+	FilmstripFailed
 )
 
 type filmstripEntry struct {
@@ -287,29 +295,38 @@ func NewFilmstripManager(opts FilmstripManagerOptions) *FilmstripManager {
 	return m
 }
 
-// Request returns a ready Filmstrip immediately if cached in memory; otherwise it enqueues
-// background extraction once and returns false without blocking.
-func (m *FilmstripManager) Request(videoPath string, duration time.Duration) (Filmstrip, bool) {
+// RequestStatus returns the current filmstrip status (ready, pending extraction, or failed/unavailable),
+// enqueuing background extraction once when needed without blocking the UI thread.
+func (m *FilmstripManager) RequestStatus(videoPath string, duration time.Duration) (Filmstrip, FilmstripStatus) {
 	if strings.TrimSpace(videoPath) == "" || duration <= 0 || m.opts.CacheDir == "" {
-		return Filmstrip{}, false
+		return Filmstrip{}, FilmstripFailed
 	}
 	count := FilmstripFrameCount(duration)
 	if count <= 0 {
-		return Filmstrip{}, false
+		return Filmstrip{}, FilmstripFailed
 	}
 	key := NormalizePathKey(videoPath)
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return Filmstrip{}, false
+		return Filmstrip{}, FilmstripFailed
 	}
 	if entry, exists := m.entries[key]; exists {
 		m.mu.Unlock()
-		if entry.state == stripReady {
-			return entry.strip, true
+		switch entry.state {
+		case stripReady:
+			return entry.strip, FilmstripReady
+		case stripFailed:
+			return Filmstrip{}, FilmstripFailed
+		default:
+			return Filmstrip{}, FilmstripPending
 		}
-		return Filmstrip{}, false
+	}
+
+	if m.opts.GetBinaries != nil && strings.TrimSpace(m.opts.GetBinaries().FFmpeg) == "" {
+		m.mu.Unlock()
+		return Filmstrip{}, FilmstripFailed
 	}
 
 	epoch := m.epoch
@@ -325,7 +342,14 @@ func (m *FilmstripManager) Request(videoPath string, duration time.Duration) (Fi
 	})
 	m.cond.Signal()
 	m.mu.Unlock()
-	return Filmstrip{}, false
+	return Filmstrip{}, FilmstripPending
+}
+
+// Request returns a ready Filmstrip immediately if cached in memory; otherwise it enqueues
+// background extraction once and returns false without blocking.
+func (m *FilmstripManager) Request(videoPath string, duration time.Duration) (Filmstrip, bool) {
+	strip, status := m.RequestStatus(videoPath, duration)
+	return strip, status == FilmstripReady
 }
 
 // ActiveCachePaths returns all generated filmstrip cache file paths currently known in memory.

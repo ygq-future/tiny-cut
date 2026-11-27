@@ -271,3 +271,52 @@ func TestCheckAssetFilesRelocateAndRemove(t *testing.T) {
 		t.Fatalf("unexpected RemoveAsset result: asset=%v clips=%d doc=%+v", removedAsset, removedClips, doc)
 	}
 }
+
+func TestProjectFile_PlaybackSettingsRoundTripAndLegacyDefaults(t *testing.T) {
+	dir := t.TempDir()
+	clipA := filepath.Join(dir, "a.mp4")
+
+	// Explicit zero volume (0.0) must round-trip distinct from omitted field.
+	zeroVol := 0.0
+	doc := Document{
+		PlayheadNS:    int64(2 * time.Second),
+		Volume:        &zeroVol,
+		Muted:         true,
+		PlaybackRate:  1.5,
+		Playing:       true,
+		PreviewMode:   "asset",
+		ActiveAssetID: "asset-1",
+		AssetPosNS:    int64(1200 * time.Millisecond),
+		Assets: []AssetRef{
+			{ID: "asset-1", Path: clipA, Name: "a.mp4", DurationNS: int64(5 * time.Second)},
+		},
+	}
+
+	p := filepath.Join(dir, "state.tinycut.json")
+	if err := SaveProjectFile(p, doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Volume == nil || *loaded.Volume != 0.0 || !loaded.Muted || loaded.PlaybackRate != 1.5 ||
+		!loaded.Playing || loaded.PreviewMode != "asset" || loaded.ActiveAssetID != "asset-1" ||
+		loaded.AssetPosNS != int64(1200*time.Millisecond) {
+		t.Fatalf("playback state round-trip mismatch: %+v", loaded)
+	}
+
+	// Legacy JSON without volume/rate/playing keeps Volume == nil so UI defaults cleanly to 100%.
+	legacyPath := filepath.Join(dir, "legacy.tinycut.json")
+	legacyJSON := `{"version":1,"playhead_ns":1000000000,"assets":[],"clips":[]}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyDoc, err := Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyDoc.Volume != nil || legacyDoc.Muted || legacyDoc.PlaybackRate != 0 || legacyDoc.Playing {
+		t.Fatalf("unexpected legacy defaults: %+v", legacyDoc)
+	}
+}

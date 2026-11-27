@@ -178,7 +178,7 @@ func (a *Autosaver) Close(flush bool) error {
 }
 
 func (a *Autosaver) persist(doc Document) error {
-	if !doc.HasContent() {
+	if !doc.ShouldAutosave() {
 		if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

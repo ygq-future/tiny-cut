@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -352,7 +351,7 @@ func ProbeFile(ctx context.Context, ffprobePath, filePath string) (ProbeResult, 
 		absPath,
 	}
 	cmd := exec.CommandContext(runCtx, ffprobePath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCmdWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

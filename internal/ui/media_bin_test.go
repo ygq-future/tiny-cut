@@ -1110,3 +1110,79 @@ func TestMediaBinUI_ReimportPreprocessedCacheSkipsConvertPrompt(t *testing.T) {
 		t.Fatalf("did not expect Convert All banner when cached file was auto-reused; texts=%v", tester.Texts())
 	}
 }
+
+func TestMediaBinUI_DragOrderNewestFirst(t *testing.T) {
+	srcDir := t.TempDir()
+	pA := filepath.Join(srcDir, "alpha.mp4")
+	pZ := filepath.Join(srcDir, "zeta.mp4")
+	pB := filepath.Join(srcDir, "beta.mp4")
+	for _, p := range []string{pA, pZ, pB} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 5 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths([]string{pA}, mygoui.Services{})
+	shell.MediaBin().ImportPaths([]string{pZ}, mygoui.Services{})
+	shell.MediaBin().ImportPaths([]string{pB}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := pool.Snapshot()
+	if len(snap) != 3 || snap[0].Name != "beta.mp4" || snap[1].Name != "zeta.mp4" || snap[2].Name != "alpha.mp4" {
+		t.Fatalf("expected newest-first drag order [beta.mp4, zeta.mp4, alpha.mp4], got %+v", snap)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	rBeta, okB := tester.Find("beta.mp4")
+	rZeta, okZ := tester.Find("zeta.mp4")
+	rAlpha, okA := tester.Find("alpha.mp4")
+	if !okB || !okZ || !okA {
+		t.Fatalf("expected all 3 media cards rendered; found=%v/%v/%v", okB, okZ, okA)
+	}
+	if !(rBeta.Y < rZeta.Y && rZeta.Y < rAlpha.Y) {
+		t.Fatalf("expected vertical UI order beta < zeta < alpha, got Y=(%v, %v, %v)", rBeta.Y, rZeta.Y, rAlpha.Y)
+	}
+}

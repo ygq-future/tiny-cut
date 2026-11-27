@@ -485,3 +485,28 @@ func TestTooltipDelayShortcutAndDisabledHover(t *testing.T) {
 		t.Fatalf("expected disabled Split button to show tooltip and shortcut, got texts %q", tester.Texts())
 	}
 }
+
+func TestSlider_LightAndDarkThemeRender(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		mode := theme.ModeLight
+		if dark {
+			mode = theme.ModeDark
+		}
+		pal := theme.Resolve(mode, dark)
+		v := 0.5
+		tester := mygoui.NewTester(func(c *mygoui.Context) {
+			mygoui.Row(c).Background(pal.Surface).Padding(theme.Spacing.SM).Children(func() {
+				Slider(c, pal, &v, 0, 1, SliderOptions{
+					Width:        100,
+					Height:       theme.Spacing.SliderHeight,
+					Label:        "ThemeSlider",
+					NonFocusable: true,
+				})
+			})
+		}, 160, 48)
+		tester.Frame()
+		if _, ok := tester.Find("ThemeSlider"); !ok {
+			t.Fatalf("expected ThemeSlider rendered for dark=%v", dark)
+		}
+	}
+}
