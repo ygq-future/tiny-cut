@@ -20,6 +20,8 @@ type SliderOptions struct {
 	Height       float32
 	Step         float64
 	Label        string
+	Tooltip      string
+	Shortcut     string
 	Disabled     bool
 	FillWidth    bool
 	NonFocusable bool
@@ -45,36 +47,56 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 	}
 
 	var el mygoui.Element
-	if opts.NonFocusable {
-		el = mygoui.Box(c).
-			Height(height).
-			Padding(0, padX).
-			Role(mygoui.RoleSlider).
-			Range(lo, hi, curVal).
-			Disabled(opts.Disabled)
-	} else {
-		el = mygoui.SliderBase(c, value, lo, hi).
-			Height(height).
-			Padding(0, padX).
-			Disabled(opts.Disabled)
-		if opts.Step > 0 {
-			el = el.Step(opts.Step)
+	buildSlider := func() mygoui.Element {
+		var s mygoui.Element
+		if opts.NonFocusable {
+			s = mygoui.Box(c).
+				Height(height).
+				Padding(0, padX).
+				Role(mygoui.RoleSlider).
+				Range(lo, hi, curVal).
+				Disabled(opts.Disabled)
+		} else {
+			s = mygoui.SliderBase(c, value, lo, hi).
+				Height(height).
+				Padding(0, padX).
+				Disabled(opts.Disabled)
+			if opts.Step > 0 {
+				s = s.Step(opts.Step)
+			}
+			if s.Changed() && opts.OnChange != nil && value != nil {
+				opts.OnChange(*value, !s.Pressed())
+			}
 		}
-		if el.Changed() && opts.OnChange != nil && value != nil {
-			opts.OnChange(*value, !el.Pressed())
+
+		if opts.FillWidth {
+			s = s.FillWidth()
+		} else if opts.Width > 0 {
+			s = s.Width(opts.Width)
 		}
+		if opts.Label != "" {
+			s = s.Label(opts.Label)
+		}
+		if !opts.Disabled {
+			s = s.Cursor(mygoui.CursorPointer)
+		}
+		return s
 	}
 
-	if opts.FillWidth {
-		el = el.FillWidth()
-	} else if opts.Width > 0 {
-		el = el.Width(opts.Width)
-	}
-	if opts.Label != "" {
-		el = el.Label(opts.Label)
-	}
-	if !opts.Disabled {
-		el = el.Cursor(mygoui.CursorPointer)
+	hasTooltip := opts.Tooltip != "" || opts.Shortcut != ""
+	var wrap mygoui.Element
+	if hasTooltip {
+		wrap = mygoui.Box(c).Shrink(0)
+		if opts.FillWidth {
+			wrap = wrap.FillWidth()
+		} else if opts.Width > 0 {
+			wrap = wrap.Width(opts.Width)
+		}
+		wrap.Children(func() {
+			el = buildSlider()
+		})
+	} else {
+		el = buildSlider()
 	}
 
 	if opts.NonFocusable && !opts.Disabled && value != nil && hi > lo {
@@ -146,6 +168,19 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 
 	hovered := !opts.Disabled && el.Hovered()
 	pressed := !opts.Disabled && el.Pressed()
+	hoverTarget := float32(0)
+	if hovered || pressed {
+		hoverTarget = 1
+	}
+	hoverAnim := el.Animate("slider-thumb-hover", hoverTarget, theme.Motion.Hover)
+
+	if hasTooltip {
+		if opts.Disabled {
+			Tooltip(c, pal, wrap, opts.Tooltip, opts.Shortcut)
+		} else {
+			Tooltip(c, pal, el, opts.Tooltip, opts.Shortcut)
+		}
+	}
 
 	el.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 		trackW := r.W - 2*padX
@@ -185,10 +220,7 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 			}, fillColor, sliderTrackHeight*0.5)
 		}
 
-		thumbRad := sliderThumbRadius
-		if hovered || pressed {
-			thumbRad = sliderThumbHoverRad
-		}
+		thumbRad := sliderThumbRadius + (sliderThumbHoverRad-sliderThumbRadius)*hoverAnim
 		thumbCX := trackX + fillW
 		thumbCY := r.Y + r.H*0.5
 		thumbRect := mygoui.Rect{

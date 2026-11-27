@@ -70,6 +70,11 @@ type Palette struct {
 	SliderTrack                 mygoui.Color
 	SliderFill                  mygoui.Color
 	SliderThumb                 mygoui.Color
+	TooltipBg                   mygoui.Color
+	TooltipBorder               mygoui.Color
+	TooltipText                 mygoui.Color
+	TooltipKbdBg                mygoui.Color
+	TooltipKbdText              mygoui.Color
 }
 
 // TypographyTokens defines centralized font families, sizes, weights, and features.
@@ -96,6 +101,11 @@ type SpacingTokens struct {
 	LG                              float32
 	XL                              float32
 	TitleBarHeight                  float32
+	TooltipOffset                   float32
+	TooltipPadY                     float32
+	TooltipPadX                     float32
+	KbdPadY                         float32
+	KbdPadX                         float32
 	ModalMaxWidth                   float32
 	CardMaxWidth                    float32
 	SidebarDefaultWidth             float32
@@ -162,6 +172,9 @@ type MotionTokens struct {
 	Fast                   time.Duration
 	Standard               time.Duration
 	Smooth                 time.Duration
+	Hover                  time.Duration
+	Press                  time.Duration
+	TooltipDelay           time.Duration
 	ProgressSpringDuration time.Duration
 }
 
@@ -189,6 +202,11 @@ var Spacing = SpacingTokens{
 	LG:                              16,
 	XL:                              24,
 	TitleBarHeight:                  36,
+	TooltipOffset:                   6,
+	TooltipPadY:                     4,
+	TooltipPadX:                     8,
+	KbdPadY:                         1,
+	KbdPadX:                         5,
 	ModalMaxWidth:                   540,
 	CardMaxWidth:                    480,
 	SidebarDefaultWidth:             320,
@@ -255,6 +273,9 @@ var Motion = MotionTokens{
 	Fast:                   120 * time.Millisecond,
 	Standard:               150 * time.Millisecond,
 	Smooth:                 180 * time.Millisecond,
+	Hover:                  120 * time.Millisecond,
+	Press:                  60 * time.Millisecond,
+	TooltipDelay:           420 * time.Millisecond,
 	ProgressSpringDuration: 320 * time.Millisecond,
 }
 
@@ -306,6 +327,11 @@ var darkPalette = Palette{
 	SliderTrack:                 mygoui.Hex("#27272a"),
 	SliderFill:                  mygoui.Hex("#fafafa"),
 	SliderThumb:                 mygoui.Hex("#fafafa"),
+	TooltipBg:                   mygoui.Hex("#1c1c20"),
+	TooltipBorder:               mygoui.Hex("#3a3a42"),
+	TooltipText:                 mygoui.Hex("#fafafa"),
+	TooltipKbdBg:                mygoui.Hex("#2a2a30"),
+	TooltipKbdText:              mygoui.Hex("#d4d4d8"),
 }
 
 var lightPalette = Palette{
@@ -356,6 +382,11 @@ var lightPalette = Palette{
 	SliderTrack:                 mygoui.Hex("#e4e4e7"),
 	SliderFill:                  mygoui.Hex("#18181b"),
 	SliderThumb:                 mygoui.Hex("#18181b"),
+	TooltipBg:                   mygoui.Hex("#18181b"),
+	TooltipBorder:               mygoui.Hex("#27272a"),
+	TooltipText:                 mygoui.Hex("#fafafa"),
+	TooltipKbdBg:                mygoui.Hex("#2e2e34"),
+	TooltipKbdText:              mygoui.Hex("#e4e4e7"),
 }
 
 // ParseMode converts a raw string into a valid Mode, falling back to ModeDark.
@@ -429,9 +460,12 @@ func ToMyGoTheme(p Palette) *mygoui.Theme {
 	t.Danger = p.Danger
 	t.Warning = p.Warning
 	t.Success = p.Success
+	t.Inverse = p.TooltipBg
+	t.InverseText = p.TooltipText
 	t.Radius = Radius.MD
 	t.Spacing = Spacing.XS
 	t.FontSize = Typography.SizeBase
 	t.Font = Typography.SansFamily
+	t.TooltipDelay = Motion.TooltipDelay
 	return &t
 }

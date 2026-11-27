@@ -1549,3 +1549,34 @@ func TestTimelineUI_FitToggleAndDoubleClickFocusNarrowClip(t *testing.T) {
 		t.Fatalf("expected double-click focused clip centered at ~%.1fpx, got %.1fpx", focusedVP.Width*0.5, focusedMidX)
 	}
 }
+
+func TestTimeline_ToolbarDisabledTooltipAndShortcuts(t *testing.T) {
+	shell := NewShellState(ShellConfig{
+		DataRoot:     t.TempDir(),
+		CacheDir:     t.TempDir(),
+		SettingsPath: settings.FilePath(t.TempDir()),
+		Initial:      settings.Default(),
+		InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		OpenVideo:    stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	splitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineSplit))
+	if !ok {
+		t.Fatal("expected timeline Split button")
+	}
+	tester.Move(splitRect.X+splitRect.W*0.5, splitRect.Y+splitRect.H*0.5)
+	tester.Advance(theme.Motion.TooltipDelay + 40*time.Millisecond)
+
+	wantTip := i18n.T(i18n.LangZhCN, i18n.KeyTooltipTimelineSplit)
+	if !tester.HasText(wantTip) || !tester.HasText("S") {
+		t.Fatalf("expected disabled Split button tooltip %q + S, got texts %q", wantTip, tester.Texts())
+	}
+}

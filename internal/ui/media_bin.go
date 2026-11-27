@@ -908,8 +908,11 @@ func renderMediaBinHeader(
 					removeLabel = i18n.Tf(lang, i18n.KeyMediaBinRemoveCount, selectedCount)
 				}
 				if components.Button(c, pal, removeLabel, components.ButtonOptions{
-					Variant: components.ButtonGhost,
-					Size:    components.ButtonSizeXS,
+					Key:      "mb-remove",
+					Variant:  components.ButtonGhost,
+					Size:     components.ButtonSizeXS,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipMediaRemove),
+					Shortcut: "Del",
 				}).Clicked() {
 					s.RequestRemoveSelected()
 				}
@@ -917,8 +920,10 @@ func renderMediaBinHeader(
 
 			if unusedCount > 0 {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinClearUnused), components.ButtonOptions{
+					Key:     "mb-clear-unused",
 					Variant: components.ButtonGhost,
 					Size:    components.ButtonSizeXS,
+					Tooltip: i18n.T(lang, i18n.KeyTooltipMediaClearUnused),
 				}).Clicked() {
 					s.RequestClearUnused()
 				}
@@ -929,8 +934,10 @@ func renderMediaBinHeader(
 				addVariant = components.ButtonPrimary
 			}
 			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinAdd), components.ButtonOptions{
+				Key:     "mb-add",
 				Variant: addVariant,
 				Size:    components.ButtonSizeXS,
+				Tooltip: i18n.T(lang, i18n.KeyTooltipMediaAdd),
 			}).Clicked() {
 				s.TriggerFilePicker(services)
 			}
@@ -1218,8 +1225,10 @@ func renderMediaCard(
 
 					if canAddToTimeline {
 						if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinAddToTimeline), components.ButtonOptions{
+							Key:     "mb-add-tl-" + asset.ID,
 							Variant: components.ButtonGhost,
 							Size:    components.ButtonSize2XS,
+							Tooltip: i18n.T(lang, i18n.KeyTooltipMediaAddToTimeline),
 						}).Clicked() {
 							childActionClicked = true
 							s.selectCard(ordered, asset.ID, 0)
@@ -1398,15 +1407,19 @@ func renderMediaCardStatusRow(
 				TextColor(pal.Danger).
 				Grow(1)
 			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaRelocate), components.ButtonOptions{
+				Key:     "mb-relocate-" + asset.ID,
 				Variant: components.ButtonDefault,
 				Size:    components.ButtonSize2XS,
+				Tooltip: i18n.T(lang, i18n.KeyTooltipMediaRelocate),
 			}).Clicked() {
 				*childActionClicked = true
 				s.triggerRelocateRequest(asset.ID)
 			}
 			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinRemove), components.ButtonOptions{
+				Key:     "mb-missing-remove-" + asset.ID,
 				Variant: components.ButtonGhost,
 				Size:    components.ButtonSize2XS,
+				Tooltip: i18n.T(lang, i18n.KeyTooltipMediaRemove),
 			}).Clicked() {
 				*childActionClicked = true
 				s.removeIDs([]string{asset.ID})
@@ -1454,8 +1467,10 @@ func renderMediaCardStatusRow(
 
 		if actionKey, ok := cardPreprocessActionKey(asset); ok {
 			if components.Button(c, pal, i18n.T(lang, actionKey), components.ButtonOptions{
+				Key:     "mb-prep-" + asset.ID,
 				Variant: components.ButtonDefault,
 				Size:    components.ButtonSize2XS,
+				Tooltip: i18n.T(lang, cardPreprocessTooltipKey(actionKey)),
 			}).Clicked() {
 				*childActionClicked = true
 				s.PreprocessAsset(asset.ID, services)
@@ -1497,6 +1512,17 @@ func cardPreprocessActionKey(asset media.Asset) (i18n.Key, bool) {
 		}
 	}
 	return "", false
+}
+
+func cardPreprocessTooltipKey(actionKey i18n.Key) i18n.Key {
+	switch actionKey {
+	case i18n.KeyMediaPreprocessActionRemux:
+		return i18n.KeyTooltipMediaPreprocessRemux
+	case i18n.KeyMediaPreprocessActionCFR:
+		return i18n.KeyTooltipMediaPreprocessCFR
+	default:
+		return i18n.KeyTooltipMediaPreprocessUnify
+	}
 }
 
 func mediaCardTransition() mygoui.ElementTransition {

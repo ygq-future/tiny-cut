@@ -491,3 +491,49 @@ func TestShellUI_SettingsLayoutOrderAndFFmpegPathRow(t *testing.T) {
 		t.Fatalf("expected OpenDir(%q), got %v", wantDir, openedDirs)
 	}
 }
+
+func TestShellUI_TitleBarVerticalCenteringAndTooltips(t *testing.T) {
+	shell := NewShellState(ShellConfig{
+		DataRoot:     t.TempDir(),
+		CacheDir:     t.TempDir(),
+		SettingsPath: settings.FilePath(t.TempDir()),
+		Initial:      settings.Default(),
+		InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		OpenVideo:    stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	wantCenterY := theme.Spacing.TitleBarHeight * 0.5
+	for _, key := range []i18n.Key{
+		i18n.KeyActionOpen,
+		i18n.KeyActionSave,
+		i18n.KeyToggleThemeLight,
+		i18n.KeyOpenSettings,
+	} {
+		label := i18n.T(i18n.LangZhCN, key)
+		rect, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("expected titlebar button %q", label)
+		}
+		centerY := rect.Y + rect.H*0.5
+		if centerY < wantCenterY-1.5 || centerY > wantCenterY+1.5 {
+			t.Fatalf("titlebar button %q centerY=%v, want near %v (±1.5)", label, centerY, wantCenterY)
+		}
+	}
+
+	saveRect, _ := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyActionSave))
+	tester.Move(saveRect.X+saveRect.W*0.5, saveRect.Y+saveRect.H*0.5)
+	tester.Advance(theme.Motion.TooltipDelay + 40*time.Millisecond)
+
+	wantTip := i18n.T(i18n.LangZhCN, i18n.KeyTooltipActionSave)
+	if !tester.HasText(wantTip) || !tester.HasText("Ctrl+S") {
+		t.Fatalf("expected Save titlebar tooltip %q + Ctrl+S, got texts %q", wantTip, tester.Texts())
+	}
+}

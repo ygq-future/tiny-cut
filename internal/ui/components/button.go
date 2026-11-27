@@ -36,11 +36,14 @@ const (
 
 // ButtonOptions configures a reusable shadcn-style monochrome Button.
 type ButtonOptions struct {
+	Key       string
 	Variant   ButtonVariant
 	Size      ButtonSize
 	Disabled  bool
 	Active    bool
 	FillWidth bool
+	Tooltip   string
+	Shortcut  string
 }
 
 // Button renders a theme-aware monochrome button built on ButtonBase.
@@ -67,84 +70,129 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 		fontSize = theme.Typography.SizeSM
 	}
 
-	btn := mygoui.ButtonBase(c).
-		Height(height).
-		Padding(0, padX).
-		Radius(radius).
-		Center().
-		Disabled(opts.Disabled)
+	buildAndStyle := func(keyed bool) mygoui.Element {
+		btnCtx := c
+		if keyed && opts.Key != "" {
+			btnCtx = c.Key(opts.Key)
+		}
+		btn := mygoui.ButtonBase(btnCtx).
+			Height(height).
+			Padding(0, padX).
+			Radius(radius).
+			Center().
+			Disabled(opts.Disabled)
 
-	if opts.FillWidth {
-		btn = btn.FillWidth()
-	}
-	if !opts.Disabled {
-		btn = btn.Cursor(mygoui.CursorPointer)
-	}
+		if opts.FillWidth {
+			btn = btn.FillWidth()
+		}
+		if !opts.Disabled {
+			btn = btn.Cursor(mygoui.CursorPointer)
+		}
 
-	hovered := !opts.Disabled && btn.Hovered()
-	pressed := !opts.Disabled && btn.Pressed()
+		hovered := !opts.Disabled && btn.Hovered()
+		pressed := !opts.Disabled && btn.Pressed()
+		anim := HoverColorAnimation(pressed)
 
-	var textColor mygoui.Color
-	switch opts.Variant {
-	case ButtonPrimary:
-		bg := pal.Accent
-		if pressed {
-			bg = pal.AccentPressed
-		} else if hovered {
-			bg = pal.AccentHover
-		}
-		btn = btn.Background(bg)
-		textColor = pal.AccentText
-	case ButtonGhost:
-		if pressed {
-			btn = btn.Background(pal.ControlPressed)
-		} else if hovered {
-			btn = btn.Background(pal.ControlHover)
-		}
-		textColor = pal.TextMuted
-		if hovered || pressed {
-			textColor = pal.Text
-		}
-	case ButtonTitleBar:
-		if pressed {
-			btn = btn.Background(pal.ControlPressed)
-		} else if hovered {
-			btn = btn.Background(pal.ControlHover)
-		}
-		textColor = pal.TitleBarButtonText
-		if opts.Disabled {
-			textColor = pal.TextMuted
-		} else if hovered || pressed {
-			textColor = pal.Text
-		}
-	default:
-		bg := pal.SurfaceElevated
-		border := pal.Border
-		switch {
-		case pressed:
-			bg = pal.ControlPressed
-			border = pal.BorderHover
-		case opts.Active:
-			bg = pal.BadgeBg
-			border = pal.BorderHover
-			if hovered {
-				bg = pal.ControlHover
+		var targetBG, targetBorder, targetFG mygoui.Color
+		hasBorder := false
+
+		switch opts.Variant {
+		case ButtonPrimary:
+			targetBG = pal.Accent
+			if pressed {
+				targetBG = pal.AccentPressed
+			} else if hovered {
+				targetBG = pal.AccentHover
 			}
-		case hovered:
-			bg = pal.ControlHover
-			border = pal.BorderHover
+			targetFG = pal.AccentText
+		case ButtonGhost:
+			targetBG = mygoui.Transparent
+			if pressed {
+				targetBG = pal.ControlPressed
+			} else if hovered {
+				targetBG = pal.ControlHover
+			}
+			targetFG = pal.TextMuted
+			if hovered || pressed {
+				targetFG = pal.Text
+			}
+		case ButtonTitleBar:
+			targetBG = mygoui.Transparent
+			if pressed {
+				targetBG = pal.ControlPressed.Alpha(0.88)
+			} else if hovered {
+				targetBG = pal.ControlHover.Alpha(0.76)
+			}
+			targetFG = pal.TitleBarButtonText
+			if opts.Disabled {
+				targetFG = pal.TextMuted
+			} else if hovered || pressed {
+				targetFG = pal.Text
+			}
+		default:
+			hasBorder = true
+			targetBG = pal.SurfaceElevated
+			targetBorder = pal.Border
+			switch {
+			case pressed:
+				targetBG = pal.ControlPressed
+				targetBorder = pal.BorderHover
+			case opts.Active:
+				targetBG = pal.BadgeBg
+				targetBorder = pal.BorderHover
+				if hovered {
+					targetBG = pal.ControlHover
+				}
+			case hovered:
+				targetBG = pal.ControlHover
+				targetBorder = pal.BorderHover
+			}
+			targetFG = pal.Text
 		}
-		btn = btn.Background(bg).Border(1, border)
-		textColor = pal.Text
+
+		animBG := btn.AnimateColor("btn-bg", targetBG, anim)
+		if animBG.A > 0 {
+			btn = btn.Background(animBG)
+		}
+		if hasBorder {
+			animBorder := btn.AnimateColor("btn-border", targetBorder, anim)
+			btn = btn.Border(1, animBorder)
+		}
+		textColor := btn.AnimateColor("btn-fg", targetFG, anim)
+
+		btn.Children(func() {
+			mygoui.Text(c, label).
+				SingleLine().
+				FontSize(fontSize).
+				FontWeight(theme.Typography.WeightMedium).
+				TextColor(textColor)
+		})
+
+		return btn
 	}
 
-	btn.Children(func() {
-		mygoui.Text(c, label).
-			SingleLine().
-			FontSize(fontSize).
-			FontWeight(theme.Typography.WeightMedium).
-			TextColor(textColor)
-	})
+	hasTooltip := opts.Tooltip != "" || opts.Shortcut != ""
+	var btn mygoui.Element
+	if hasTooltip {
+		wrapCtx := c
+		if opts.Key != "" {
+			wrapCtx = c.Key(opts.Key)
+		}
+		wrap := mygoui.Box(wrapCtx).Shrink(0)
+		if opts.FillWidth {
+			wrap = wrap.FillWidth()
+		}
+		wrap.Children(func() {
+			btn = buildAndStyle(false)
+		})
+		if opts.Disabled {
+			Tooltip(c, pal, wrap, opts.Tooltip, opts.Shortcut)
+		} else {
+			Tooltip(c, pal, btn, opts.Tooltip, opts.Shortcut)
+		}
+	} else {
+		btn = buildAndStyle(true)
+	}
 
 	return btn
 }

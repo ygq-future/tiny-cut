@@ -24,14 +24,17 @@ func Checkbox(c *mygoui.Context, pal theme.Palette, checked *bool, label string)
 	}
 	progress := cb.Animate("checked", target, theme.Motion.Fast)
 	hovered := cb.Hovered()
+	pressed := cb.Pressed()
+
+	hoverBorder := pal.Border
+	if hovered || pressed {
+		hoverBorder = pal.BorderHover
+	}
+	animBorder := cb.AnimateColor("cb-border", hoverBorder, HoverColorAnimation(pressed))
 
 	cb.Children(func() {
 		boxBg := pal.SurfaceElevated.Mix(pal.Accent, progress)
-		border := pal.Border
-		if hovered {
-			border = pal.BorderHover
-		}
-		border = border.Mix(pal.Accent, progress)
+		border := animBorder.Mix(pal.Accent, progress)
 
 		box := mygoui.Box(c).
 			Size(checkboxBoxSize, checkboxBoxSize).

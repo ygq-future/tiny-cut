@@ -1765,16 +1765,22 @@ func renderTitleBar(
 				})
 				exportRunning := s.export != nil && s.export.Running()
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
+					Key:      "tb-open",
 					Variant:  components.ButtonTitleBar,
 					Size:     components.ButtonSizeXS,
 					Disabled: exportRunning,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipActionOpen),
+					Shortcut: "Ctrl+O",
 				}).Clicked() {
 					s.TriggerOpenProject()
 				}
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionSave), components.ButtonOptions{
+					Key:      "tb-save",
 					Variant:  components.ButtonTitleBar,
 					Size:     components.ButtonSizeXS,
 					Disabled: exportRunning,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipActionSave),
+					Shortcut: "Ctrl+S",
 				}).Clicked() {
 					s.TriggerSaveProject()
 				}
@@ -1805,12 +1811,16 @@ func renderTitleBar(
 			// Right zone: compact one-click dark/light toggle, settings trigger, and embedded window controls
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 				toggleKey := i18n.KeyToggleThemeDark
+				toggleTooltipKey := i18n.KeyTooltipToggleThemeDark
 				if pal.Dark {
 					toggleKey = i18n.KeyToggleThemeLight
+					toggleTooltipKey = i18n.KeyTooltipToggleThemeLight
 				}
 				if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
+					Key:     "tb-theme",
 					Variant: components.ButtonTitleBar,
 					Size:    components.ButtonSizeXS,
+					Tooltip: i18n.T(lang, toggleTooltipKey),
 				}).Clicked() {
 					cur := s.Settings()
 					nextMode := theme.ToggleDarkLight(cur.Theme, systemDark)
@@ -1820,8 +1830,11 @@ func renderTitleBar(
 				}
 				mygoui.Box(c).Key("titlebar-settings-wrap").Shrink(0).Children(func() {
 					if components.Button(c, pal, i18n.T(lang, i18n.KeyOpenSettings), components.ButtonOptions{
-						Variant: components.ButtonTitleBar,
-						Size:    components.ButtonSizeXS,
+						Key:      "tb-settings",
+						Variant:  components.ButtonTitleBar,
+						Size:     components.ButtonSizeXS,
+						Tooltip:  i18n.T(lang, i18n.KeyTooltipOpenSettings),
+						Shortcut: "Ctrl+,",
 					}).Clicked() {
 						s.ToggleSettings()
 					}

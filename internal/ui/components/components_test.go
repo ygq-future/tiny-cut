@@ -354,3 +354,134 @@ func TestProgressBarSmoothSpringInterpolation(t *testing.T) {
 		t.Fatal("expected indeterminate ProgressBar to request animation frames")
 	}
 }
+
+func TestButtonHoverAnimationSmoothAndSettles(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Row(c).Fill().Padding(theme.Spacing.LG).Children(func() {
+			Button(c, pal, "HoverMe", ButtonOptions{
+				Key:     "hover-btn",
+				Variant: ButtonGhost,
+				Size:    ButtonSizeSM,
+			})
+		})
+	}, 400, 120)
+	tester.Frame()
+
+	rect, ok := tester.Find("HoverMe")
+	if !ok {
+		t.Fatal("expected HoverMe button to render")
+	}
+
+	// Moving pointer onto the button initiates a smooth hover color transition.
+	tester.Move(rect.X+rect.W*0.5, rect.Y+rect.H*0.5)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected hover-in color transition to keep frames pending")
+	}
+
+	tester.Advance(theme.Motion.Hover / 2)
+	if !tester.FramePending() {
+		t.Fatal("expected hover-in color transition to still be animating mid-duration")
+	}
+
+	tester.Advance(theme.Motion.Hover + 30*time.Millisecond)
+	tester.Frame()
+	if tester.FramePending() {
+		t.Fatal("expected hover-in color transition to settle after Hover duration")
+	}
+
+	// Moving pointer off the button initiates a smooth hover-out transition that also settles.
+	tester.Move(390, 110)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected hover-out color transition to keep frames pending")
+	}
+
+	tester.Advance(theme.Motion.Hover + 30*time.Millisecond)
+	tester.Frame()
+	if tester.FramePending() {
+		t.Fatal("expected hover-out color transition to settle after Hover duration")
+	}
+}
+
+func TestTooltipDelayShortcutAndDisabledHover(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		c.SetTheme(theme.ToMyGoTheme(pal))
+		mygoui.Row(c).Fill().Padding(40, 20).Gap(theme.Spacing.SM).Children(func() {
+			Button(c, pal, "Open", ButtonOptions{
+				Key:      "tip-open",
+				Variant:  ButtonGhost,
+				Size:     ButtonSizeXS,
+				Tooltip:  "Open project",
+				Shortcut: "Ctrl+O",
+			})
+			Button(c, pal, "Save", ButtonOptions{
+				Key:      "tip-save",
+				Variant:  ButtonGhost,
+				Size:     ButtonSizeXS,
+				Tooltip:  "Save project",
+				Shortcut: "Ctrl+S",
+			})
+			Button(c, pal, "Split", ButtonOptions{
+				Key:      "tip-split",
+				Variant:  ButtonGhost,
+				Size:     ButtonSizeXS,
+				Disabled: true,
+				Tooltip:  "Split clip",
+				Shortcut: "S",
+			})
+		})
+	}, 600, 200)
+	tester.Frame()
+
+	openRect, ok := tester.Find("Open")
+	if !ok {
+		t.Fatal("expected Open button")
+	}
+	saveRect, ok := tester.Find("Save")
+	if !ok {
+		t.Fatal("expected Save button")
+	}
+	splitRect, ok := tester.Find("Split")
+	if !ok {
+		t.Fatal("expected Split button")
+	}
+
+	// Tooltip stays hidden before TooltipDelay elapses.
+	tester.Move(openRect.X+openRect.W*0.5, openRect.Y+openRect.H*0.5)
+	tester.Advance(theme.Motion.TooltipDelay / 2)
+	if tester.HasText("Open project") {
+		t.Fatal("expected tooltip to stay hidden before TooltipDelay")
+	}
+
+	// Shows label and shortcut keycap once TooltipDelay elapses.
+	tester.Advance(theme.Motion.TooltipDelay/2 + 40*time.Millisecond)
+	if !tester.HasText("Open project") || !tester.HasText("Ctrl+O") {
+		t.Fatalf("expected Open tooltip and Ctrl+O shortcut after delay, got texts %q", tester.Texts())
+	}
+
+	// Warm-switching to adjacent Save button shows its tooltip without full delay.
+	tester.Move(saveRect.X+saveRect.W*0.5, saveRect.Y+saveRect.H*0.5)
+	tester.Advance(30 * time.Millisecond)
+	if !tester.HasText("Save project") || !tester.HasText("Ctrl+S") || tester.HasText("Open project") {
+		t.Fatalf("expected warm-switch to Save tooltip, got texts %q", tester.Texts())
+	}
+
+	// Escape dismisses active tooltip.
+	tester.Key(0, mygoui.KeyEscape)
+	tester.Frame()
+	if tester.HasText("Save project") {
+		t.Fatal("expected Escape to dismiss active tooltip")
+	}
+
+	// Moving away and hovering a disabled button still displays its tooltip and shortcut.
+	tester.Move(590, 190)
+	tester.Advance(theme.Motion.TooltipDelay + 40*time.Millisecond)
+	tester.Move(splitRect.X+splitRect.W*0.5, splitRect.Y+splitRect.H*0.5)
+	tester.Advance(theme.Motion.TooltipDelay + 40*time.Millisecond)
+	if !tester.HasText("Split clip") || !tester.HasText("S") {
+		t.Fatalf("expected disabled Split button to show tooltip and shortcut, got texts %q", tester.Texts())
+	}
+}

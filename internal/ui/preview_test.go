@@ -1274,3 +1274,27 @@ func TestPreview_AssetScrubBarAnimatesHeightSmoothly(t *testing.T) {
 		t.Fatal("expected asset scrub bar to unmount after collapse finishes")
 	}
 }
+
+func TestPreview_TransportButtonTooltipAndShortcut(t *testing.T) {
+	factory := newFakePlayerFactory(nil, true)
+	shell, _ := setupPreviewTestShell(t, nil, factory)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	playRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewPlay))
+	if !ok {
+		t.Fatal("expected preview Play transport button")
+	}
+	tester.Move(playRect.X+playRect.W*0.5, playRect.Y+playRect.H*0.5)
+	tester.Advance(theme.Motion.TooltipDelay + 40*time.Millisecond)
+
+	wantTip := i18n.T(i18n.LangZhCN, i18n.KeyTooltipPreviewPlay)
+	if !tester.HasText(wantTip) || !tester.HasText("Space") {
+		t.Fatalf("expected Play button tooltip %q + Space even when disabled, got texts %q", wantTip, tester.Texts())
+	}
+}

@@ -74,8 +74,11 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 				}
 				if opts.CloseLabel != "" && !opts.PreventDismiss {
 					if Button(c, pal, opts.CloseLabel, ButtonOptions{
-						Variant: ButtonGhost,
-						Size:    ButtonSizeXS,
+						Key:      "modal-close",
+						Variant:  ButtonGhost,
+						Size:     ButtonSizeXS,
+						Tooltip:  opts.CloseLabel,
+						Shortcut: "Esc",
 					}).Clicked() {
 						*open = false
 					}

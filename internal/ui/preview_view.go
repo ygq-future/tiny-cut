@@ -346,8 +346,10 @@ func renderPreviewModeBadge(
 					})
 				if hasTrack {
 					if components.Button(c, pal, i18n.T(lang, i18n.KeyPreviewBackToTrack), components.ButtonOptions{
+						Key:     "preview-back-to-track",
 						Variant: components.ButtonDefault,
 						Size:    components.ButtonSize2XS,
+						Tooltip: i18n.T(lang, i18n.KeyTooltipPreviewBackToTrack),
 					}).Clicked() {
 						s.EnterTrackMode()
 					}
@@ -488,17 +490,25 @@ func renderPreviewControlBar(
 		Children(func() {
 			// Left: step back, play/pause, step forward + tabular timecode
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
-				transportIconButton(c, pal, i18n.T(lang, i18n.KeyPreviewStepBack), false, !enabled,
+				transportIconButton(c, pal, "preview-step-back",
+					i18n.T(lang, i18n.KeyPreviewStepBack),
+					i18n.T(lang, i18n.KeyTooltipPreviewStepBack),
+					"←",
+					false, !enabled,
 					func() { s.StepFrame(-1) },
 					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 						drawStepIcon(p, r, fg, false)
 					})
 
 				playLabel := i18n.T(lang, i18n.KeyPreviewPlay)
+				playTooltip := i18n.T(lang, i18n.KeyTooltipPreviewPlay)
 				if playing {
 					playLabel = i18n.T(lang, i18n.KeyPreviewPause)
+					playTooltip = i18n.T(lang, i18n.KeyTooltipPreviewPause)
 				}
-				transportIconButton(c, pal, playLabel, true, !enabled,
+				transportIconButton(c, pal, "preview-play",
+					playLabel, playTooltip, "Space",
+					true, !enabled,
 					func() { s.TogglePlay() },
 					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 						if playing {
@@ -508,7 +518,11 @@ func renderPreviewControlBar(
 						}
 					})
 
-				transportIconButton(c, pal, i18n.T(lang, i18n.KeyPreviewStepForward), false, !enabled,
+				transportIconButton(c, pal, "preview-step-forward",
+					i18n.T(lang, i18n.KeyPreviewStepForward),
+					i18n.T(lang, i18n.KeyTooltipPreviewStepForward),
+					"→",
+					false, !enabled,
 					func() { s.StepFrame(1) },
 					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 						drawStepIcon(p, r, fg, true)
@@ -545,10 +559,14 @@ func renderPreviewControlBar(
 				renderPlaybackSpeedControl(c, s, pal, lang, rate)
 
 				muteLabel := i18n.T(lang, i18n.KeyPreviewMute)
+				muteTooltip := i18n.T(lang, i18n.KeyTooltipPreviewMute)
 				if muted || effVol == 0 {
 					muteLabel = i18n.T(lang, i18n.KeyPreviewUnmute)
+					muteTooltip = i18n.T(lang, i18n.KeyTooltipPreviewUnmute)
 				}
-				transportIconButton(c, pal, muteLabel, false, false,
+				transportIconButton(c, pal, "preview-mute",
+					muteLabel, muteTooltip, "",
+					false, false,
 					func() { s.ToggleMute() },
 					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 						drawVolumeIcon(p, r, fg, muted || effVol == 0)
@@ -563,6 +581,8 @@ func renderPreviewControlBar(
 					Height:       theme.Spacing.SliderHeight,
 					Step:         0.02,
 					Label:        i18n.T(lang, i18n.KeyPreviewVolume),
+					Tooltip:      i18n.T(lang, i18n.KeyTooltipPreviewVolume),
+					Shortcut:     "↑/↓",
 					NonFocusable: true,
 					OnChange: func(v float64, _ bool) {
 						s.SetVolume(v)
@@ -601,25 +621,38 @@ func renderPlaybackSpeedControl(
 	activeSpeed := math.Abs(rate-1.0) > 0.001
 	hovered := trigger.Hovered()
 	pressed := trigger.Pressed()
+	anim := components.HoverColorAnimation(pressed)
 
-	fg := pal.TextMuted
+	targetBG := mygoui.Transparent
+	targetBorder := mygoui.Transparent
+	targetFG := pal.TextMuted
 	switch {
 	case activeSpeed:
-		bg := pal.BadgeBg
+		targetBG = pal.BadgeBg
+		targetBorder = pal.BorderHover
 		if pressed {
-			bg = pal.ControlPressed
+			targetBG = pal.ControlPressed
 		} else if hovered || *openPtr {
-			bg = pal.ControlHover
+			targetBG = pal.ControlHover
 		}
-		trigger = trigger.Background(bg).Border(1, pal.BorderHover)
-		fg = pal.Text
+		targetFG = pal.Text
 	case pressed:
-		trigger = trigger.Background(pal.ControlPressed)
-		fg = pal.Text
+		targetBG = pal.ControlPressed
+		targetFG = pal.Text
 	case hovered || *openPtr:
-		trigger = trigger.Background(pal.ControlHover)
-		fg = pal.Text
+		targetBG = pal.ControlHover
+		targetFG = pal.Text
 	}
+	animBG := trigger.AnimateColor("speed-bg", targetBG, anim)
+	if animBG.A > 0 {
+		trigger = trigger.Background(animBG)
+	}
+	animBorder := trigger.AnimateColor("speed-border", targetBorder, anim)
+	if animBorder.A > 0 {
+		trigger = trigger.Border(1, animBorder)
+	}
+	fg := trigger.AnimateColor("speed-fg", targetFG, anim)
+	components.Tooltip(c, pal, trigger, i18n.T(lang, i18n.KeyTooltipPreviewSpeed), "Ctrl+↑/↓")
 
 	services := c.Services()
 	trigger.HandleInput(func(ev mygoui.InputEvent) bool {
@@ -694,18 +727,25 @@ func renderPlaybackSpeedControl(
 
 			itemHover := *openPtr && item.Hovered()
 			itemPress := *openPtr && item.Pressed()
-			itemFG := pal.TextMuted
+			itemAnim := components.HoverColorAnimation(itemPress)
+			targetItemBG := mygoui.Transparent
+			targetItemFG := pal.TextMuted
 			switch {
 			case selected:
-				item = item.Background(pal.Accent)
-				itemFG = pal.AccentText
+				targetItemBG = pal.Accent
+				targetItemFG = pal.AccentText
 			case itemPress:
-				item = item.Background(pal.ControlPressed)
-				itemFG = pal.Text
+				targetItemBG = pal.ControlPressed
+				targetItemFG = pal.Text
 			case itemHover:
-				item = item.Background(pal.ControlHover)
-				itemFG = pal.Text
+				targetItemBG = pal.ControlHover
+				targetItemFG = pal.Text
 			}
+			animItemBG := item.AnimateColor("speed-opt-bg", targetItemBG, itemAnim)
+			if animItemBG.A > 0 {
+				item = item.Background(animItemBG)
+			}
+			itemFG := item.AnimateColor("speed-opt-fg", targetItemFG, itemAnim)
 
 			item.HandleInput(func(ev mygoui.InputEvent) bool {
 				if *openPtr && ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
@@ -741,70 +781,114 @@ func renderPlaybackSpeedControl(
 func transportIconButton(
 	c *mygoui.Context,
 	pal theme.Palette,
+	key string,
 	label string,
+	tooltip string,
+	shortcut string,
 	primary bool,
 	disabled bool,
 	onClick func(),
 	drawIcon func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color),
 ) {
 	size := theme.Spacing.TransportBtnSize
-	btn := mygoui.Box(c).
-		Size(size, size).
-		Radius(theme.Radius.MD).
-		Center().
-		Role(mygoui.RoleButton).
-		Disabled(disabled)
-	if label != "" {
-		btn = btn.Label(label)
-	}
-	if !disabled {
-		btn = btn.Cursor(mygoui.CursorPointer)
-	}
-
-	hovered := !disabled && btn.Hovered()
-	pressed := !disabled && btn.Pressed()
-
-	var fg mygoui.Color
-	switch {
-	case primary && disabled:
-		btn = btn.Background(pal.SurfaceElevated).Border(1, pal.Border)
-		fg = pal.TextMuted
-	case primary:
-		bg := pal.Accent
-		if pressed {
-			bg = pal.AccentPressed
-		} else if hovered {
-			bg = pal.AccentHover
+	buildBtn := func(keyed bool) mygoui.Element {
+		btnCtx := c
+		if keyed && key != "" {
+			btnCtx = c.Key(key)
 		}
-		btn = btn.Background(bg)
-		fg = pal.AccentText
-	case disabled:
-		fg = pal.TextMuted
-	default:
-		if pressed {
-			btn = btn.Background(pal.ControlPressed)
-		} else if hovered {
-			btn = btn.Background(pal.ControlHover)
+		btn := mygoui.Box(btnCtx).
+			Size(size, size).
+			Radius(theme.Radius.MD).
+			Center().
+			Role(mygoui.RoleButton).
+			Disabled(disabled)
+		if label != "" {
+			btn = btn.Label(label)
 		}
-		fg = pal.TextMuted
-		if hovered || pressed {
-			fg = pal.Text
+		if !disabled {
+			btn = btn.Cursor(mygoui.CursorPointer)
 		}
-	}
 
-	if !disabled && onClick != nil {
-		btn.HandleInput(func(ev mygoui.InputEvent) bool {
-			if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
-				onClick()
-				return true
+		hovered := !disabled && btn.Hovered()
+		pressed := !disabled && btn.Pressed()
+		anim := components.HoverColorAnimation(pressed)
+
+		targetBG := mygoui.Transparent
+		targetBorder := mygoui.Transparent
+		targetFG := pal.TextMuted
+		hasBorder := false
+
+		switch {
+		case primary && disabled:
+			hasBorder = true
+			targetBG = pal.SurfaceElevated
+			targetBorder = pal.Border
+			targetFG = pal.TextMuted
+		case primary:
+			targetBG = pal.Accent
+			if pressed {
+				targetBG = pal.AccentPressed
+			} else if hovered {
+				targetBG = pal.AccentHover
 			}
-			return false
+			targetFG = pal.AccentText
+		case disabled:
+			targetFG = pal.TextMuted
+		default:
+			if pressed {
+				targetBG = pal.ControlPressed
+			} else if hovered {
+				targetBG = pal.ControlHover
+			}
+			if hovered || pressed {
+				targetFG = pal.Text
+			}
+		}
+
+		animBG := btn.AnimateColor("tbtn-bg", targetBG, anim)
+		if animBG.A > 0 {
+			btn = btn.Background(animBG)
+		}
+		if hasBorder {
+			animBorder := btn.AnimateColor("tbtn-border", targetBorder, anim)
+			btn = btn.Border(1, animBorder)
+		}
+		fg := btn.AnimateColor("tbtn-fg", targetFG, anim)
+
+		if !disabled && onClick != nil {
+			btn.HandleInput(func(ev mygoui.InputEvent) bool {
+				if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+					onClick()
+					return true
+				}
+				return false
+			})
+		}
+
+		btn.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+			drawIcon(p, r, fg)
 		})
+		return btn
 	}
 
-	btn.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-		drawIcon(p, r, fg)
-	})
+	if tooltip != "" || shortcut != "" {
+		wrapCtx := c
+		if key != "" {
+			wrapCtx = c.Key(key)
+		}
+		wrap := mygoui.Box(wrapCtx).Shrink(0)
+		var btn mygoui.Element
+		wrap.Children(func() {
+			btn = buildBtn(false)
+		})
+		if disabled {
+			components.Tooltip(c, pal, wrap, tooltip, shortcut)
+		} else {
+			components.Tooltip(c, pal, btn, tooltip, shortcut)
+		}
+		return
+	}
+	buildBtn(true)
 }
 
 func drawPlayIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {

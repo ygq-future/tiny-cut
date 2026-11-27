@@ -22,7 +22,7 @@ type WindowControlsConfig struct {
 // and close buttons matching the compact rounded title bar chrome.
 func WindowControls(c *mygoui.Context, pal theme.Palette, cfg WindowControlsConfig) {
 	mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
-		if windowControlBtn(c, pal, cfg.MinimizeLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
+		if windowControlBtn(c, pal, "win-min", cfg.MinimizeLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 			y := r.Y + r.H/2
 			p.Line(r.X+7, y, r.X+r.W-7, y, 1.25, fg)
 		}).Clicked() && cfg.OnMinimize != nil {
@@ -33,7 +33,7 @@ func WindowControls(c *mygoui.Context, pal theme.Palette, cfg WindowControlsConf
 		if cfg.IsMaximized && cfg.RestoreLabel != "" {
 			maxLabel = cfg.RestoreLabel
 		}
-		if windowControlBtn(c, pal, maxLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
+		if windowControlBtn(c, pal, "win-max", maxLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 			if cfg.IsMaximized {
 				// Overlapping restore squares
 				back := mygoui.Rect{X: r.X + 8.5, Y: r.Y + 6.5, W: 7.5, H: 7.5}
@@ -49,7 +49,7 @@ func WindowControls(c *mygoui.Context, pal theme.Palette, cfg WindowControlsConf
 			cfg.OnMaximize()
 		}
 
-		if windowControlBtn(c, pal, cfg.CloseLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
+		if windowControlBtn(c, pal, "win-close", cfg.CloseLabel, func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 			pad := float32(7.5)
 			p.StrokePolyline([][2]float32{
 				{r.X + pad, r.Y + pad},
@@ -68,10 +68,15 @@ func WindowControls(c *mygoui.Context, pal theme.Palette, cfg WindowControlsConf
 func windowControlBtn(
 	c *mygoui.Context,
 	pal theme.Palette,
+	key string,
 	label string,
 	paintIcon func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color),
 ) mygoui.Element {
-	btn := mygoui.ButtonBase(c).
+	btnCtx := c
+	if key != "" {
+		btnCtx = c.Key(key)
+	}
+	btn := mygoui.ButtonBase(btnCtx).
 		Size(24, 24).
 		Radius(theme.Radius.MD).
 		Center().
@@ -82,14 +87,26 @@ func windowControlBtn(
 
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
+	anim := HoverColorAnimation(pressed)
 
-	fg := pal.TitleBarButtonText
+	targetBG := mygoui.Transparent
+	targetFG := pal.TitleBarButtonText
 	if pressed {
-		btn = btn.Background(pal.ControlPressed)
-		fg = pal.Text
+		targetBG = pal.ControlPressed.Alpha(0.88)
+		targetFG = pal.Text
 	} else if hovered {
-		btn = btn.Background(pal.ControlHover)
-		fg = pal.Text
+		targetBG = pal.ControlHover.Alpha(0.76)
+		targetFG = pal.Text
+	}
+
+	animBG := btn.AnimateColor("wctrl-bg", targetBG, anim)
+	if animBG.A > 0 {
+		btn = btn.Background(animBG)
+	}
+	fg := btn.AnimateColor("wctrl-fg", targetFG, anim)
+
+	if label != "" {
+		Tooltip(c, pal, btn, label, "")
 	}
 
 	btn.Draw(func(p *mygoui.Painter, r mygoui.Rect) {

@@ -73,6 +73,12 @@ func TestToMyGoThemeAndTokens(t *testing.T) {
 	if Motion.ProgressSpringDuration <= 0 {
 		t.Fatalf("expected ProgressSpringDuration > 0, got %v", Motion.ProgressSpringDuration)
 	}
+	if Motion.Hover <= 0 || Motion.Press <= 0 || Motion.TooltipDelay <= 0 {
+		t.Fatalf("expected Hover/Press/TooltipDelay > 0, got %+v", Motion)
+	}
+	if dark.TooltipDelay != Motion.TooltipDelay || light.TooltipDelay != Motion.TooltipDelay {
+		t.Fatalf("expected MyGo theme TooltipDelay=%v, got dark=%v light=%v", Motion.TooltipDelay, dark.TooltipDelay, light.TooltipDelay)
+	}
 }
 
 func TestMonochromeAccentConstraint(t *testing.T) {
@@ -105,6 +111,11 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 			"SliderTrack":                 {pal.SliderTrack.R, pal.SliderTrack.G, pal.SliderTrack.B},
 			"SliderFill":                  {pal.SliderFill.R, pal.SliderFill.G, pal.SliderFill.B},
 			"SliderThumb":                 {pal.SliderThumb.R, pal.SliderThumb.G, pal.SliderThumb.B},
+			"TooltipBg":                   {pal.TooltipBg.R, pal.TooltipBg.G, pal.TooltipBg.B},
+			"TooltipBorder":               {pal.TooltipBorder.R, pal.TooltipBorder.G, pal.TooltipBorder.B},
+			"TooltipText":                 {pal.TooltipText.R, pal.TooltipText.G, pal.TooltipText.B},
+			"TooltipKbdBg":                {pal.TooltipKbdBg.R, pal.TooltipKbdBg.G, pal.TooltipKbdBg.B},
+			"TooltipKbdText":              {pal.TooltipKbdText.R, pal.TooltipKbdText.G, pal.TooltipKbdText.B},
 		} {
 			hi := max(c.r, max(c.g, c.b))
 			lo := min(c.r, min(c.g, c.b))

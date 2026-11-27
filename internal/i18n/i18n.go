@@ -311,6 +311,42 @@ const (
 	KeyUpdateBannerAvailable    Key = "update.banner_available"
 	KeyUpdateBannerAction       Key = "update.banner_action"
 	KeyUpdateBannerDismiss      Key = "update.banner_dismiss"
+
+	// Action Tooltips & Shortcut Hints
+	KeyTooltipActionOpen           Key = "tooltip.titlebar.open"
+	KeyTooltipActionSave           Key = "tooltip.titlebar.save"
+	KeyTooltipToggleThemeDark      Key = "tooltip.titlebar.theme_dark"
+	KeyTooltipToggleThemeLight     Key = "tooltip.titlebar.theme_light"
+	KeyTooltipOpenSettings         Key = "tooltip.titlebar.settings"
+	KeyTooltipMediaAdd             Key = "tooltip.media_bin.add"
+	KeyTooltipMediaRemove          Key = "tooltip.media_bin.remove"
+	KeyTooltipMediaClearUnused     Key = "tooltip.media_bin.clear_unused"
+	KeyTooltipMediaAddToTimeline   Key = "tooltip.media_bin.add_to_timeline"
+	KeyTooltipMediaPreprocessRemux Key = "tooltip.media_bin.preprocess_remux"
+	KeyTooltipMediaPreprocessCFR   Key = "tooltip.media_bin.preprocess_cfr"
+	KeyTooltipMediaPreprocessUnify Key = "tooltip.media_bin.preprocess_unify"
+	KeyTooltipMediaRelocate        Key = "tooltip.media_bin.relocate"
+	KeyTooltipPreviewBackToTrack   Key = "tooltip.preview.back_to_track"
+	KeyTooltipPreviewPlay          Key = "tooltip.preview.play"
+	KeyTooltipPreviewPause         Key = "tooltip.preview.pause"
+	KeyTooltipPreviewStepBack      Key = "tooltip.preview.step_back"
+	KeyTooltipPreviewStepForward   Key = "tooltip.preview.step_forward"
+	KeyTooltipPreviewSpeed         Key = "tooltip.preview.speed"
+	KeyTooltipPreviewMute          Key = "tooltip.preview.mute"
+	KeyTooltipPreviewUnmute        Key = "tooltip.preview.unmute"
+	KeyTooltipPreviewVolume        Key = "tooltip.preview.volume"
+	KeyTooltipTimelineSplit        Key = "tooltip.timeline.split"
+	KeyTooltipTimelineRippleLeft   Key = "tooltip.timeline.ripple_left"
+	KeyTooltipTimelineRippleRight  Key = "tooltip.timeline.ripple_right"
+	KeyTooltipTimelineDelete       Key = "tooltip.timeline.delete"
+	KeyTooltipTimelineUndo         Key = "tooltip.timeline.undo"
+	KeyTooltipTimelineRedo         Key = "tooltip.timeline.redo"
+	KeyTooltipTimelineZoomOut      Key = "tooltip.timeline.zoom_out"
+	KeyTooltipTimelineZoomIn       Key = "tooltip.timeline.zoom_in"
+	KeyTooltipTimelineFitWindow    Key = "tooltip.timeline.fit_window"
+	KeyTooltipTargetFPS            Key = "tooltip.timeline.target_fps"
+	KeyTooltipTimelineExport       Key = "tooltip.timeline.export"
+	KeyShortcutCtrlWheel           Key = "shortcut.ctrl_wheel"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -467,7 +503,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineClipCountOne:   "1 片段",
 		KeyTimelineZoomIn:         "+",
 		KeyTimelineZoomOut:        "−",
-		KeyTimelineFitWindow:      "适应 (F)",
+		KeyTimelineFitWindow:      "适应",
 		KeyPreviewTrackClip:       "轨道预览: %s",
 
 		KeyPreviewAssetMode:     "预览素材: %s",
@@ -595,6 +631,41 @@ var catalogs = map[Language]map[Key]string{
 		KeyUpdateBannerAvailable:    "发现新版本 TinyCut v%s",
 		KeyUpdateBannerAction:       "查看更新",
 		KeyUpdateBannerDismiss:      "稍后",
+
+		KeyTooltipActionOpen:           "打开工程文件",
+		KeyTooltipActionSave:           "保存工程文件",
+		KeyTooltipToggleThemeDark:      "切换深色主题",
+		KeyTooltipToggleThemeLight:     "切换浅色主题",
+		KeyTooltipOpenSettings:         "打开设置",
+		KeyTooltipMediaAdd:             "导入视频文件",
+		KeyTooltipMediaRemove:          "从素材池移除所选素材",
+		KeyTooltipMediaClearUnused:     "清空未在轨道中使用的素材",
+		KeyTooltipMediaAddToTimeline:   "追加到时间轴末尾",
+		KeyTooltipMediaPreprocessRemux: "无损转封装为标准 MP4",
+		KeyTooltipMediaPreprocessCFR:   "转换为恒定帧率 (CFR)",
+		KeyTooltipMediaPreprocessUnify: "转换为统一工程规格",
+		KeyTooltipMediaRelocate:        "重新定位缺失的视频文件",
+		KeyTooltipPreviewBackToTrack:   "返回时间轴轨道预览",
+		KeyTooltipPreviewPlay:          "播放",
+		KeyTooltipPreviewPause:         "暂停",
+		KeyTooltipPreviewStepBack:      "后退 1 帧",
+		KeyTooltipPreviewStepForward:   "前进 1 帧",
+		KeyTooltipPreviewSpeed:         "调整播放倍速",
+		KeyTooltipPreviewMute:          "静音",
+		KeyTooltipPreviewUnmute:        "取消静音",
+		KeyTooltipPreviewVolume:        "调整预览音量",
+		KeyTooltipTimelineSplit:        "在播放头处切分片段",
+		KeyTooltipTimelineRippleLeft:   "波纹裁剪片段左侧",
+		KeyTooltipTimelineRippleRight:  "波纹裁剪片段右侧",
+		KeyTooltipTimelineDelete:       "删除选中片段",
+		KeyTooltipTimelineUndo:         "撤销上一步操作",
+		KeyTooltipTimelineRedo:         "重做",
+		KeyTooltipTimelineZoomOut:      "缩小时间轴",
+		KeyTooltipTimelineZoomIn:       "放大时间轴",
+		KeyTooltipTimelineFitWindow:    "适应窗口全览 / 恢复局部缩放",
+		KeyTooltipTargetFPS:            "设置工程统一目标帧率",
+		KeyTooltipTimelineExport:       "导出合并后的视频",
+		KeyShortcutCtrlWheel:           "Ctrl+滚轮",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -749,7 +820,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineClipCountOne:   "1 clip",
 		KeyTimelineZoomIn:         "+",
 		KeyTimelineZoomOut:        "−",
-		KeyTimelineFitWindow:      "Fit (F)",
+		KeyTimelineFitWindow:      "Fit",
 		KeyPreviewTrackClip:       "Timeline: %s",
 
 		KeyPreviewAssetMode:     "Previewing media: %s",
@@ -877,6 +948,41 @@ var catalogs = map[Language]map[Key]string{
 		KeyUpdateBannerAvailable:    "TinyCut v%s is available",
 		KeyUpdateBannerAction:       "View Update",
 		KeyUpdateBannerDismiss:      "Later",
+
+		KeyTooltipActionOpen:           "Open project",
+		KeyTooltipActionSave:           "Save project",
+		KeyTooltipToggleThemeDark:      "Switch to dark theme",
+		KeyTooltipToggleThemeLight:     "Switch to light theme",
+		KeyTooltipOpenSettings:         "Open settings",
+		KeyTooltipMediaAdd:             "Import video files",
+		KeyTooltipMediaRemove:          "Remove selected media from pool",
+		KeyTooltipMediaClearUnused:     "Clear unused media from pool",
+		KeyTooltipMediaAddToTimeline:   "Append to end of timeline",
+		KeyTooltipMediaPreprocessRemux: "Losslessly remux to MP4",
+		KeyTooltipMediaPreprocessCFR:   "Convert to constant frame rate",
+		KeyTooltipMediaPreprocessUnify: "Unify to project spec",
+		KeyTooltipMediaRelocate:        "Relocate missing video file",
+		KeyTooltipPreviewBackToTrack:   "Return to timeline preview",
+		KeyTooltipPreviewPlay:          "Play",
+		KeyTooltipPreviewPause:         "Pause",
+		KeyTooltipPreviewStepBack:      "Step back 1 frame",
+		KeyTooltipPreviewStepForward:   "Step forward 1 frame",
+		KeyTooltipPreviewSpeed:         "Playback speed",
+		KeyTooltipPreviewMute:          "Mute",
+		KeyTooltipPreviewUnmute:        "Unmute",
+		KeyTooltipPreviewVolume:        "Preview volume",
+		KeyTooltipTimelineSplit:        "Split clip at playhead",
+		KeyTooltipTimelineRippleLeft:   "Ripple trim clip start to playhead",
+		KeyTooltipTimelineRippleRight:  "Ripple trim clip end to playhead",
+		KeyTooltipTimelineDelete:       "Delete selected clips",
+		KeyTooltipTimelineUndo:         "Undo",
+		KeyTooltipTimelineRedo:         "Redo",
+		KeyTooltipTimelineZoomOut:      "Zoom out timeline",
+		KeyTooltipTimelineZoomIn:       "Zoom in timeline",
+		KeyTooltipTimelineFitWindow:    "Fit timeline to window / restore zoom",
+		KeyTooltipTargetFPS:            "Set project target frame rate",
+		KeyTooltipTimelineExport:       "Export timeline video",
+		KeyShortcutCtrlWheel:           "Ctrl+Wheel",
 	},
 }
 

@@ -47,17 +47,25 @@ func RadioGroup[T comparable](
 			activeAnim := item.Animate("radio-active", activeTarget, theme.Motion.Standard)
 
 			hovered := item.Hovered()
+			pressed := item.Pressed()
+			hoverBG := mygoui.Transparent
+			if !active && hovered {
+				hoverBG = pal.SurfaceHover
+			}
+			animBG := item.AnimateColor("radio-hover-bg", hoverBG, HoverColorAnimation(pressed))
+
 			if active && ib.W == 0 {
 				// First-frame fallback before LayoutBounds is populated.
 				item = item.Background(pal.Accent)
-			} else if !active && hovered {
-				item = item.Background(pal.SurfaceHover)
+			} else if !active && animBG.A > 0 {
+				item = item.Background(animBG)
 			}
 
-			idleText := pal.TextMuted
+			idleTarget := pal.TextMuted
 			if !active && hovered {
-				idleText = pal.Text
+				idleTarget = pal.Text
 			}
+			idleText := item.AnimateColor("radio-idle-fg", idleTarget, HoverColorAnimation(pressed))
 			textColor := idleText.Mix(pal.AccentText, activeAnim)
 
 			item.Children(func() {

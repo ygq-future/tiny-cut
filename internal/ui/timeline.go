@@ -1520,33 +1520,45 @@ func renderTimelineToolbar(
 			mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineSplit), components.ButtonOptions{
+					Key:      "tl-split",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: !s.track.CanSplitAt(playhead),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineSplit),
+					Shortcut: "S",
 				}).Clicked() {
 					s.SplitAtPlayhead(c.Now(), !c.Instant())
 				}
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRippleLeft), components.ButtonOptions{
+					Key:      "tl-ripple-left",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: !s.track.CanRippleTrimLeftAt(playhead),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineRippleLeft),
+					Shortcut: "Q",
 				}).Clicked() {
 					s.RippleTrimLeftAtPlayhead(c.Now(), !c.Instant())
 				}
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRippleRight), components.ButtonOptions{
+					Key:      "tl-ripple-right",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: !s.track.CanRippleTrimRightAt(playhead),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineRippleRight),
+					Shortcut: "W",
 				}).Clicked() {
 					s.RippleTrimRightAtPlayhead(c.Now(), !c.Instant())
 				}
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineDelete), components.ButtonOptions{
+					Key:      "tl-delete",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: len(s.track.SelectedClipIDs()) == 0,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineDelete),
+					Shortcut: "Del",
 				}).Clicked() {
 					s.DeleteSelected(c.Now(), !c.Instant())
 				}
@@ -1554,17 +1566,23 @@ func renderTimelineToolbar(
 				mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineUndo), components.ButtonOptions{
+					Key:      "tl-undo",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: !s.CanUndo(),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineUndo),
+					Shortcut: "Ctrl+Z",
 				}).Clicked() {
 					s.Undo(c.Now(), !c.Instant())
 				}
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRedo), components.ButtonOptions{
+					Key:      "tl-redo",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: !s.CanRedo(),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineRedo),
+					Shortcut: "Ctrl+Shift+Z",
 				}).Clicked() {
 					s.Redo(c.Now(), !c.Instant())
 				}
@@ -1572,10 +1590,14 @@ func renderTimelineToolbar(
 
 			// Right: zoom controls + fit-to-window button
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+				ctrlWheel := i18n.T(lang, i18n.KeyShortcutCtrlWheel)
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineZoomOut), components.ButtonOptions{
+					Key:      "tl-zoom-out",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: clipCount == 0,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineZoomOut),
+					Shortcut: ctrlWheel,
 				}).Clicked() {
 					s.ZoomByCenter(1/timelineZoomButtonFactor, c.Now(), !c.Instant())
 				}
@@ -1588,18 +1610,24 @@ func renderTimelineToolbar(
 					TextColor(pal.TextMuted)
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineZoomIn), components.ButtonOptions{
+					Key:      "tl-zoom-in",
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSize2XS,
 					Disabled: clipCount == 0,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineZoomIn),
+					Shortcut: ctrlWheel,
 				}).Clicked() {
 					s.ZoomByCenter(timelineZoomButtonFactor, c.Now(), !c.Instant())
 				}
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineFitWindow), components.ButtonOptions{
+					Key:      "tl-fit",
 					Variant:  components.ButtonDefault,
 					Size:     components.ButtonSize2XS,
 					Disabled: clipCount == 0,
 					Active:   s.IsFitToggleActive(),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineFitWindow),
+					Shortcut: "F",
 				}).Clicked() {
 					s.ToggleFitToWindow(c.Now(), !c.Instant())
 				}
@@ -1609,9 +1637,12 @@ func renderTimelineToolbar(
 				renderTargetFPSControl(c, s, pal, lang)
 
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineExport), components.ButtonOptions{
+					Key:      "tl-export",
 					Variant:  components.ButtonPrimary,
 					Size:     components.ButtonSize2XS,
 					Disabled: clipCount == 0,
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineExport),
+					Shortcut: "Ctrl+E",
 				}).Clicked() {
 					if s.onOpenExport != nil {
 						s.onOpenExport()
@@ -1652,25 +1683,38 @@ func renderTargetFPSControl(
 	activeOverride := curFPS != media.TargetFPSAuto
 	hovered := trigger.Hovered()
 	pressed := trigger.Pressed()
+	anim := components.HoverColorAnimation(pressed)
 
-	fg := pal.TextMuted
+	targetBG := mygoui.Transparent
+	targetBorder := mygoui.Transparent
+	targetFG := pal.TextMuted
 	switch {
 	case activeOverride:
-		bg := pal.BadgeBg
+		targetBG = pal.BadgeBg
+		targetBorder = pal.BorderHover
 		if pressed {
-			bg = pal.ControlPressed
+			targetBG = pal.ControlPressed
 		} else if hovered || *openPtr {
-			bg = pal.ControlHover
+			targetBG = pal.ControlHover
 		}
-		trigger = trigger.Background(bg).Border(1, pal.BorderHover)
-		fg = pal.Text
+		targetFG = pal.Text
 	case pressed:
-		trigger = trigger.Background(pal.ControlPressed)
-		fg = pal.Text
+		targetBG = pal.ControlPressed
+		targetFG = pal.Text
 	case hovered || *openPtr:
-		trigger = trigger.Background(pal.ControlHover)
-		fg = pal.Text
+		targetBG = pal.ControlHover
+		targetFG = pal.Text
 	}
+	animBG := trigger.AnimateColor("fps-bg", targetBG, anim)
+	if animBG.A > 0 {
+		trigger = trigger.Background(animBG)
+	}
+	animBorder := trigger.AnimateColor("fps-border", targetBorder, anim)
+	if animBorder.A > 0 {
+		trigger = trigger.Border(1, animBorder)
+	}
+	fg := trigger.AnimateColor("fps-fg", targetFG, anim)
+	components.Tooltip(c, pal, trigger, i18n.T(lang, i18n.KeyTooltipTargetFPS), "")
 
 	services := c.Services()
 	trigger.HandleInput(func(ev mygoui.InputEvent) bool {
@@ -1748,18 +1792,25 @@ func renderTargetFPSControl(
 
 			itemHover := *openPtr && item.Hovered()
 			itemPress := *openPtr && item.Pressed()
-			itemFG := pal.TextMuted
+			itemAnim := components.HoverColorAnimation(itemPress)
+			targetItemBG := mygoui.Transparent
+			targetItemFG := pal.TextMuted
 			switch {
 			case selected:
-				item = item.Background(pal.Accent)
-				itemFG = pal.AccentText
+				targetItemBG = pal.Accent
+				targetItemFG = pal.AccentText
 			case itemPress:
-				item = item.Background(pal.ControlPressed)
-				itemFG = pal.Text
+				targetItemBG = pal.ControlPressed
+				targetItemFG = pal.Text
 			case itemHover:
-				item = item.Background(pal.ControlHover)
-				itemFG = pal.Text
+				targetItemBG = pal.ControlHover
+				targetItemFG = pal.Text
 			}
+			animItemBG := item.AnimateColor("fps-opt-bg", targetItemBG, itemAnim)
+			if animItemBG.A > 0 {
+				item = item.Background(animItemBG)
+			}
+			itemFG := item.AnimateColor("fps-opt-fg", targetItemFG, itemAnim)
 
 			item.HandleInput(func(ev mygoui.InputEvent) bool {
 				if *openPtr && ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
@@ -3087,6 +3138,12 @@ func renderTimelineScrollbar(
 	dragging := s.scrollbarDragging
 	s.mu.Unlock()
 
+	targetThumb := pal.TimelineScrollbarThumb
+	if hovered || dragging {
+		targetThumb = pal.TimelineScrollbarThumbHover
+	}
+	thumbColor := bar.AnimateColor("tl-scrollbar-thumb", targetThumb, components.HoverColorAnimation(dragging))
+
 	bar.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 		if r.W <= 0 || contentW <= float64(r.W) {
 			return
@@ -3100,10 +3157,6 @@ func renderTimelineScrollbar(
 		maxScroll := max(contentW-trackW, 1)
 		thumbX := min(max((vp.ScrollX/maxScroll)*maxThumbX, 0), maxThumbX)
 
-		thumbColor := pal.TimelineScrollbarThumb
-		if hovered || dragging {
-			thumbColor = pal.TimelineScrollbarThumbHover
-		}
 		p.Fill(mygoui.Rect{
 			X: r.X + float32(thumbX),
 			Y: r.Y + 2,
