@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"tiny-cut/internal/applog"
 )
 
 // Asset represents an imported video item in the media pool.
@@ -1172,6 +1174,7 @@ func (p *Pool) Close() {
 
 func (p *Pool) workerLoop() {
 	defer p.wg.Done()
+	defer applog.Recover("media.probe_worker")
 
 	for {
 		p.mu.Lock()
@@ -1201,6 +1204,7 @@ func (p *Pool) workerLoop() {
 
 func (p *Pool) preprocessLoop() {
 	defer p.prepWg.Done()
+	defer applog.Recover("media.preprocess_worker")
 
 	for {
 		p.mu.Lock()
@@ -1255,6 +1259,12 @@ func (p *Pool) processJob(job poolJob) {
 			if pErr.RawLog != "" {
 				rawLog = pErr.RawLog
 			}
+		}
+
+		if kind == ProbeErrFileNotFound {
+			applog.Warn("media file missing during probe", "path", job.filePath)
+		} else {
+			applog.Error("media probe failed", "path", job.filePath, "err_kind", string(kind), "err", probeErr, "raw_log", applog.TruncateTail(rawLog, 1024))
 		}
 
 		var probedCopy Asset
@@ -1640,11 +1650,22 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 
 	if err != nil {
 		rawLog := err.Error()
-		if pErr, ok := errors.AsType[*PreprocessError](err); ok && pErr.RawLog != "" {
-			rawLog = pErr.RawLog
+		usedEnc := ""
+		if pErr, ok := errors.AsType[*PreprocessError](err); ok {
+			usedEnc = pErr.Encoder
+			if pErr.RawLog != "" {
+				rawLog = pErr.RawLog
+			}
 		} else if prErr, ok := errors.AsType[*ProbeError](err); ok && prErr.RawLog != "" {
 			rawLog = prErr.RawLog
 		}
+		applog.Error("media preprocess failed",
+			"path", job.inputPath,
+			"mode", string(job.mode),
+			"encoder", usedEnc,
+			"err", err,
+			"raw_log", applog.TruncateTail(rawLog, 1024),
+		)
 
 		p.mu.Lock()
 		curEntry, stillActive := p.prepCancels[job.assetID]

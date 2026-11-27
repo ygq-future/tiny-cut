@@ -12,6 +12,7 @@ const (
 	portableDataDir    = "data"
 	cacheSubdir        = "cache"
 	binSubdir          = "bin"
+	logsSubdir         = "logs"
 )
 
 // DataPaths holds the resolved runtime directories for tiny-cut.
@@ -19,6 +20,7 @@ type DataPaths struct {
 	Root     string
 	CacheDir string
 	BinDir   string
+	LogsDir  string
 	ExeDir   string
 	Portable bool
 }
@@ -55,6 +57,7 @@ func ResolveDataPaths(exePath, localAppData string) (DataPaths, error) {
 		Root:     root,
 		CacheDir: filepath.Join(root, cacheSubdir),
 		BinDir:   filepath.Join(root, binSubdir),
+		LogsDir:  filepath.Join(root, logsSubdir),
 		ExeDir:   exeDir,
 		Portable: portable,
 	}, nil
@@ -69,9 +72,9 @@ func ResolveCurrentDataPaths() (DataPaths, error) {
 	return ResolveDataPaths(exePath, os.Getenv("LOCALAPPDATA"))
 }
 
-// EnsureDirs creates Root, CacheDir, and BinDir if they do not already exist.
+// EnsureDirs creates Root, CacheDir, BinDir, and LogsDir if they do not already exist.
 func (p DataPaths) EnsureDirs() error {
-	for _, dir := range []string{p.Root, p.CacheDir, p.BinDir} {
+	for _, dir := range []string{p.Root, p.CacheDir, p.BinDir, p.LogsDir} {
 		if dir == "" {
 			continue
 		}

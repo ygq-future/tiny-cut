@@ -8,10 +8,11 @@ import (
 
 // ModalOptions configures a single-layer shadcn-style Modal dialog.
 type ModalOptions struct {
-	Title          string
-	CloseLabel     string
-	MaxWidth       float32
-	PreventDismiss bool
+	Title           string
+	CloseLabel      string
+	MaxWidth        float32
+	ScrollMaxHeight float32
+	PreventDismiss  bool
 }
 
 // Modal renders a clean single-layer dialog with smooth enter/exit transitions
@@ -43,7 +44,6 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 		panel.
 			MaxWidth(maxW).
 			FillWidth().
-			Padding(theme.Spacing.LG).
 			Gap(theme.Spacing.MD).
 			Background(pal.Surface).
 			Border(1, pal.Border).
@@ -53,8 +53,18 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 			Scale(scale, scale).
 			Translate(0, liftY)
 
+		if opts.ScrollMaxHeight > 0 {
+			panel.Padding(theme.Spacing.LG, 0, 0, 0)
+		} else {
+			panel.Padding(theme.Spacing.LG)
+		}
+
 		if opts.Title != "" || (opts.CloseLabel != "" && !opts.PreventDismiss) {
-			mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
+			header := mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM)
+			if opts.ScrollMaxHeight > 0 {
+				header = header.Padding(0, theme.Spacing.LG)
+			}
+			header.Children(func() {
 				if opts.Title != "" {
 					mygoui.Text(c, opts.Title).
 						FontSize(theme.Typography.SizeLG).
@@ -74,7 +84,16 @@ func Modal(c *mygoui.Context, pal theme.Palette, open *bool, opts ModalOptions, 
 		}
 
 		if content != nil {
-			content()
+			if opts.ScrollMaxHeight > 0 {
+				mygoui.Scroll(c).
+					FillWidth().
+					MaxHeight(opts.ScrollMaxHeight).
+					Padding(0, theme.Spacing.LG, theme.Spacing.LG, theme.Spacing.LG).
+					Gap(theme.Spacing.SM).
+					Children(content)
+			} else {
+				content()
+			}
 		}
 	})
 

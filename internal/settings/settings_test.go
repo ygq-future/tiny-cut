@@ -29,6 +29,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 		Language:         i18n.LangEnUS,
 		ClearCacheOnExit: true,
 		CloseToTray:      true,
+		AutoCheckUpdates: false,
 		DefaultExportDir: ExportDirLast,
 		AfterExport:      AfterExportPlay,
 		LastExportDir:    `D:\Exports\tiny-cut`,
@@ -81,6 +82,9 @@ func TestLoadCorruptAndInvalidFieldsFallback(t *testing.T) {
 	}
 	if got != Default() {
 		t.Fatalf("expected invalid enums normalized to Default(), got %+v", got)
+	}
+	if !got.AutoCheckUpdates {
+		t.Fatal("expected legacy JSON omitting auto_check_updates to default to true")
 	}
 }
 

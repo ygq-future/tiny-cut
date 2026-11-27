@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/applog"
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/project"
@@ -17,6 +21,7 @@ import (
 	appUI "tiny-cut/internal/ui"
 	"tiny-cut/internal/ui/assets"
 	"tiny-cut/internal/ui/theme"
+	"tiny-cut/internal/updater"
 )
 
 // Name is the canonical application slug for directories, binaries, and CLI version output.
@@ -24,6 +29,14 @@ const Name = "tiny-cut"
 
 // DisplayName is the canonical user-facing application name shown in window titles, UI, and tray.
 const DisplayName = "TinyCut"
+
+// Repository identity constants for GitHub Releases and About links.
+const (
+	RepoOwner = "ygq-future"
+	RepoName  = "tiny-cut"
+	RepoSlug  = RepoOwner + "/" + RepoName
+	RepoURL   = "https://github.com/" + RepoSlug
+)
 
 // Version is the application semantic version, overridden at build time via -ldflags.
 var Version = "0.1.0"
@@ -33,6 +46,7 @@ type Metadata struct {
 	Name        string
 	DisplayName string
 	Version     string
+	RepoURL     string
 }
 
 // NewMetadata returns the current application identity metadata.
@@ -41,6 +55,7 @@ func NewMetadata() Metadata {
 		Name:        Name,
 		DisplayName: DisplayName,
 		Version:     Version,
+		RepoURL:     RepoURL,
 	}
 }
 
@@ -127,8 +142,25 @@ func Run() error {
 		return fmt.Errorf("prepare data directories: %w", err)
 	}
 
+	logSession, logErr := applog.Init(applog.Options{
+		LogsDir:    paths.LogsDir,
+		AppVersion: meta.Version,
+		Portable:   paths.Portable,
+	})
+	if logErr != nil {
+		fmt.Fprintf(os.Stderr, "%s: init logger: %v\n", Name, logErr)
+	} else {
+		defer func() {
+			_ = logSession.Close()
+		}()
+	}
+	defer applog.RecoverAndRethrow("app.Run")
+
 	settingsPath := settings.FilePath(paths.Root)
-	loadedSettings, _ := settings.Load(settingsPath)
+	loadedSettings, loadErr := settings.Load(settingsPath)
+	if loadErr != nil {
+		applog.Warn("failed to load settings, using defaults", "path", settingsPath, "err", loadErr)
+	}
 
 	discover := func() media.Binaries {
 		return media.DiscoverBinaries(media.DiscoverOptions{
@@ -166,6 +198,8 @@ func Run() error {
 
 	initialBins := discover()
 	var shell *appUI.ShellState
+	var forceClosing atomic.Bool
+	var mainWin *mygo.Window
 
 	var setupState *appUI.FFmpegSetupState
 	if !initialBins.Ready() {
@@ -187,10 +221,57 @@ func Run() error {
 		})
 	}
 
+	exePath, _ := os.Executable()
+	updaterState := appUI.NewUpdateState(appUI.UpdateConfig{
+		CurrentVersion: meta.Version,
+		CheckFunc: func(ctx context.Context) (updater.CheckResult, error) {
+			return updater.CheckLatest(ctx, updater.CheckOptions{
+				Owner:          RepoOwner,
+				Repo:           RepoName,
+				CurrentVersion: meta.Version,
+			})
+		},
+		StageFunc: func(ctx context.Context, rel updater.ReleaseInfo, onProgress func(updater.DownloadProgress)) (string, error) {
+			return updater.StageUpdate(ctx, updater.StageOptions{
+				Release:       rel,
+				TargetExePath: exePath,
+				OnProgress:    onProgress,
+			})
+		},
+		ApplyFunc: func(stagedPath string) error {
+			return updater.ApplyAndRelaunch(exePath, stagedPath, updater.ApplyOptions{})
+		},
+		CanApply: func() bool {
+			return shell == nil || shell.Export() == nil || !shell.Export().Running()
+		},
+		OnBeforeRestart: func() {
+			if shell != nil {
+				shell.PrepareUpdateRestart()
+			}
+		},
+		OnRestartExit: func() {
+			mygo.RunOnMain(func() {
+				forceClosing.Store(true)
+				if mainWin != nil {
+					mainWin.Close()
+					return
+				}
+				mygo.App.Quit()
+			})
+		},
+		OnInvalidate: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+
 	shell = appUI.NewShellState(appUI.ShellConfig{
 		AppVersion:   meta.Version,
 		DataRoot:     paths.Root,
 		CacheDir:     paths.CacheDir,
+		LogsDir:      paths.LogsDir,
+		RepoURL:      meta.RepoURL,
 		Portable:     paths.Portable,
 		SystemLocale: i18n.DetectSystemLocale(),
 		SettingsPath: settingsPath,
@@ -198,18 +279,44 @@ func Run() error {
 		Initial:      loadedSettings,
 		InitialBins:  initialBins,
 		Setup:        setupState,
+		Updater:      updaterState,
 		Discover:     discover,
 		OpenDir:      openDir,
+		OpenURL:      mygo.Shell.OpenExternal,
 		RevealFile:   revealFile,
 		PlayFile:     playFile,
 	})
 
-	var mainWin *mygo.Window
+	applog.Info("application started",
+		"version", meta.Version,
+		"go", runtime.Version(),
+		"os", runtime.GOOS,
+		"arch", runtime.GOARCH,
+		"cpus", runtime.NumCPU(),
+		"portable", paths.Portable,
+		"data_root", paths.Root,
+		"logs_dir", paths.LogsDir,
+		"ffmpeg", initialBins.FFmpeg,
+		"ffprobe", initialBins.FFprobe,
+		"ffmpeg_source", string(initialBins.FFmpegSource),
+		"encoder", shell.PreferredEncoder(),
+	)
+
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
 		if mainWin != nil {
 			presentWindow(mainWin)
 		}
 	})
+
+	var watchdog *applog.Watchdog
+	startupDone := make(chan struct{})
+	var closeStartupOnce sync.Once
+	cancelStartup := func() {
+		closeStartupOnce.Do(func() {
+			close(startupDone)
+		})
+	}
+	defer cancelStartup()
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
@@ -218,7 +325,9 @@ func Run() error {
 			mainWin = nil
 		})
 		applyProcessWindowIcons()
-		var forceClosing atomic.Bool
+		watchdog = applog.StartWatchdog(applog.WatchdogOptions{
+			Dispatch: mygo.RunOnMain,
+		})
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if forceClosing.Load() {
 				return
@@ -233,6 +342,8 @@ func Run() error {
 			win.Close()
 		})
 		shell.SetPickFiles(func() ([]string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			return mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:   win,
@@ -247,6 +358,8 @@ func Run() error {
 			})
 		})
 		shell.SetPickSavePath(func(defaultPath string) (string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			return mygo.Dialog.Save(mygo.SaveDialogOptions{
 				Parent:            win,
@@ -262,6 +375,8 @@ func Run() error {
 			})
 		})
 		shell.SetPickOpenProject(func(defaultDir string) (string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:      win,
@@ -281,6 +396,8 @@ func Run() error {
 			return paths[0], nil
 		})
 		shell.SetPickSaveProject(func(defaultPath string) (string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			return mygo.Dialog.Save(mygo.SaveDialogOptions{
 				Parent:            win,
@@ -296,6 +413,8 @@ func Run() error {
 			})
 		})
 		shell.SetPickRelocateFile(func(defaultDir string) (string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
 			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:      win,
@@ -359,25 +478,50 @@ func Run() error {
 			presentWindow(win)
 		}
 		trayMenu := buildTrayMenu(trayLang, onShow, onSettings, onQuit)
-		tray, _ := mygo.NewTray(mygo.TrayOptions{
+		tray, trayErr := mygo.NewTray(mygo.TrayOptions{
 			ID:             meta.Name,
 			Icon:           assets.TrayIconPNG(),
 			IconIsTemplate: true,
 			ToolTip:        meta.DisplayName,
 			Menu:           trayMenu,
 		})
+		if trayErr != nil {
+			applog.Warn("failed to initialize system tray", "err", trayErr)
+		}
 		if tray != nil {
 			tray.OnClick(onShow)
 			shell.SetOnLanguageChanged(func(lang i18n.Language) {
 				tray.SetMenu(buildTrayMenu(lang, onShow, onSettings, onQuit))
 			})
 		}
+
+		if loadedSettings.AutoCheckUpdates {
+			go func() {
+				timer := time.NewTimer(2 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-startupDone:
+					return
+				case <-timer.C:
+					updaterState.CheckAsync(false)
+				}
+			}()
+		}
 	})
 
 	runErr := mygo.App.Run()
+	cancelStartup()
+	if watchdog != nil {
+		watchdog.Stop()
+	}
 	shell.Close()
 	if shell.Settings().ClearCacheOnExit {
 		_ = settings.ClearDir(paths.CacheDir)
+	}
+	if runErr != nil {
+		applog.Error("application exited with error", "err", runErr)
+	} else {
+		applog.Info("application shutting down")
 	}
 	return runErr
 }

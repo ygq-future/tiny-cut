@@ -2,8 +2,11 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -88,5 +91,34 @@ func TestBuildLDFlags(t *testing.T) {
 	}
 	if got, want := buildLDFlags("0.1.0", "linux"), "-X tiny-cut/internal/app.Version=0.1.0"; got != want {
 		t.Errorf("linux ldflags = %q, want %q", got, want)
+	}
+}
+
+func TestWriteSHA256Sums(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "tiny-cut-v0.1.0-windows-amd64.exe")
+	bPath := filepath.Join(dir, "tiny-cut-v0.1.0-windows-amd64-portable.zip")
+	if err := os.WriteFile(aPath, []byte("exe-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bPath, []byte("zip-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sumsPath := filepath.Join(dir, "SHA256SUMS.txt")
+	if err := writeSHA256Sums(sumsPath, aPath, bPath); err != nil {
+		t.Fatalf("writeSHA256Sums failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(sumsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumA := sha256.Sum256([]byte("exe-payload"))
+	sumB := sha256.Sum256([]byte("zip-payload"))
+	want := hex.EncodeToString(sumA[:]) + "  tiny-cut-v0.1.0-windows-amd64.exe\n" +
+		hex.EncodeToString(sumB[:]) + "  tiny-cut-v0.1.0-windows-amd64-portable.zip\n"
+	if strings.ReplaceAll(string(raw), "\r\n", "\n") != want {
+		t.Fatalf("SHA256SUMS.txt mismatch:\ngot:\n%s\nwant:\n%s", string(raw), want)
 	}
 }

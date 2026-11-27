@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"tiny-cut/internal/applog"
 )
 
 // ExportMode selects the export pipeline strategy.
@@ -490,9 +492,20 @@ func RunExport(
 	totalDur := TotalExportDuration(req.Clips)
 	target := normalizeExportTarget(req.Clips, req.Target)
 
+	applog.Info("export started",
+		"mode", string(mode),
+		"clips", len(req.Clips),
+		"duration", totalDur.String(),
+		"width", target.Width,
+		"height", target.Height,
+		"fps", target.FPS,
+		"output", absOutput,
+	)
+
 	if mode == ExportModeLossless {
 		elig := CheckLosslessEligibility(req.Clips)
 		if !elig.Eligible {
+			applog.Warn("lossless export ineligible", "reason", string(elig.Reason))
 			return ExportResult{}, &ExportError{
 				Mode:    ExportModeLossless,
 				Encoder: "copy",
@@ -502,6 +515,7 @@ func RunExport(
 
 		concatFile, err := os.CreateTemp(outDir, ".tinycut-concat-*.txt")
 		if err != nil {
+			applog.Error("create export concat manifest failed", "err", err)
 			return ExportResult{}, fmt.Errorf("create concat list file: %w", err)
 		}
 		concatPath := concatFile.Name()
@@ -509,15 +523,17 @@ func RunExport(
 		if _, err := concatFile.WriteString(manifest); err != nil {
 			_ = concatFile.Close()
 			removeFileWithRetry(concatPath)
+			applog.Error("write export concat manifest failed", "err", err)
 			return ExportResult{}, fmt.Errorf("write concat list file: %w", err)
 		}
 		if err := concatFile.Close(); err != nil {
 			removeFileWithRetry(concatPath)
+			applog.Error("close export concat manifest failed", "err", err)
 			return ExportResult{}, fmt.Errorf("close concat list file: %w", err)
 		}
 		defer removeFileWithRetry(concatPath)
 
-		return runExportAttempt(
+		res, err := runExportAttempt(
 			ctx,
 			req.FFmpegPath,
 			absOutput,
@@ -530,6 +546,8 @@ func RunExport(
 			},
 			onProgress,
 		)
+		logExportOutcome(res, err)
+		return res, err
 	}
 
 	filterGraph, videoOut, audioOut := BuildExportFilterComplex(req.Clips, target)
@@ -575,15 +593,41 @@ func RunExport(
 			onProgress,
 		)
 		if err == nil {
+			logExportOutcome(res, nil)
 			return res, nil
 		}
 		lastErr = err
 		if ctx.Err() != nil || enc == "libx264" {
+			logExportOutcome(ExportResult{}, err)
 			return ExportResult{}, err
 		}
+		applog.Warn("hardware export encoder failed, falling back", "failed_encoder", enc, "err", err)
 	}
 
+	logExportOutcome(ExportResult{}, lastErr)
 	return ExportResult{}, lastErr
+}
+
+func logExportOutcome(res ExportResult, err error) {
+	if err == nil {
+		applog.Info("export completed",
+			"mode", string(res.Mode),
+			"encoder", res.Encoder,
+			"elapsed", res.Elapsed.Round(time.Millisecond).String(),
+			"bytes", res.FileSize,
+			"output", res.OutputPath,
+		)
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		applog.Warn("export canceled")
+		return
+	}
+	rawLog := ""
+	if eErr, ok := errors.AsType[*ExportError](err); ok {
+		rawLog = applog.TruncateTail(eErr.RawLog, 1024)
+	}
+	applog.Error("export failed", "err", err, "raw_log", rawLog)
 }
 
 func runExportAttempt(

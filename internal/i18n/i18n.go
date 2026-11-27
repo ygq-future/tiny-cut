@@ -78,6 +78,8 @@ const (
 	KeyRunModeStandard          Key = "settings.run_mode.standard"
 	KeySettingsDataDir          Key = "settings.data_dir"
 	KeySettingsOpenDataDir      Key = "settings.open_data_dir"
+	KeySettingsLogsDir          Key = "settings.logs_dir"
+	KeySettingsOpenLogsDir      Key = "settings.open_logs_dir"
 	KeySettingsCacheSize        Key = "settings.cache_size"
 	KeySettingsClearCache       Key = "settings.clear_cache"
 	KeySettingsCacheCleared     Key = "settings.cache_cleared"
@@ -281,6 +283,34 @@ const (
 	KeyTrayShow                 Key = "tray.show"
 	KeyTraySettings             Key = "tray.settings"
 	KeyTrayQuit                 Key = "tray.quit"
+
+	// About, Self-Update & Update Banner
+	KeySettingsAboutUpdates     Key = "settings.about_updates"
+	KeySettingsVersion          Key = "settings.version"
+	KeySettingsOpenGitHub       Key = "settings.open_github"
+	KeySettingsAutoCheckUpdates Key = "settings.auto_check_updates"
+	KeyUpdateCheck              Key = "update.check"
+	KeyUpdateChecking           Key = "update.checking"
+	KeyUpdateUpToDate           Key = "update.up_to_date"
+	KeyUpdateAvailable          Key = "update.available"
+	KeyUpdateDownloadInstall    Key = "update.download_install"
+	KeyUpdateViewRelease        Key = "update.view_release"
+	KeyUpdateDownloadManual     Key = "update.download_manual"
+	KeyUpdateCancel             Key = "update.cancel"
+	KeyUpdateRetry              Key = "update.retry"
+	KeyUpdateDownloadingPct     Key = "update.downloading_pct"
+	KeyUpdateDownloadingMB      Key = "update.downloading_mb"
+	KeyUpdateVerifying          Key = "update.verifying"
+	KeyUpdateApplying           Key = "update.applying"
+	KeyUpdateErrNoRelease       Key = "update.err_no_release"
+	KeyUpdateErrRateLimited     Key = "update.err_rate_limited"
+	KeyUpdateErrPermission      Key = "update.err_permission"
+	KeyUpdateErrVerify          Key = "update.err_verify"
+	KeyUpdateErrExportRunning   Key = "update.err_export_running"
+	KeyUpdateErrGeneric         Key = "update.err_generic"
+	KeyUpdateBannerAvailable    Key = "update.banner_available"
+	KeyUpdateBannerAction       Key = "update.banner_action"
+	KeyUpdateBannerDismiss      Key = "update.banner_dismiss"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -341,6 +371,8 @@ var catalogs = map[Language]map[Key]string{
 		KeyRunModeStandard:          "标准模式",
 		KeySettingsDataDir:          "数据目录",
 		KeySettingsOpenDataDir:      "打开目录",
+		KeySettingsLogsDir:          "日志目录",
+		KeySettingsOpenLogsDir:      "打开目录",
 		KeySettingsCacheSize:        "缓存占用",
 		KeySettingsClearCache:       "清理缓存",
 		KeySettingsCacheCleared:     "缓存已清理",
@@ -536,6 +568,33 @@ var catalogs = map[Language]map[Key]string{
 		KeyTrayShow:                 "打开 TinyCut",
 		KeyTraySettings:             "设置",
 		KeyTrayQuit:                 "退出",
+
+		KeySettingsAboutUpdates:     "关于与更新",
+		KeySettingsVersion:          "当前版本",
+		KeySettingsOpenGitHub:       "GitHub",
+		KeySettingsAutoCheckUpdates: "启动时自动检查更新",
+		KeyUpdateCheck:              "检查更新",
+		KeyUpdateChecking:           "正在检查更新...",
+		KeyUpdateUpToDate:           "当前已是最新版本",
+		KeyUpdateAvailable:          "发现新版本 v%s",
+		KeyUpdateDownloadInstall:    "更新并重启",
+		KeyUpdateViewRelease:        "查看发布页",
+		KeyUpdateDownloadManual:     "手动下载",
+		KeyUpdateCancel:             "取消",
+		KeyUpdateRetry:              "重试",
+		KeyUpdateDownloadingPct:     "下载更新 %5.1f%% · %.2f MB/s",
+		KeyUpdateDownloadingMB:      "下载更新 %.1f MB · %.2f MB/s",
+		KeyUpdateVerifying:          "正在校验安装包...",
+		KeyUpdateApplying:           "正在替换并重启...",
+		KeyUpdateErrNoRelease:       "暂无已发布的 GitHub Release 版本",
+		KeyUpdateErrRateLimited:     "GitHub API 请求过于频繁，请稍后重试",
+		KeyUpdateErrPermission:      "当前安装目录无写入权限，请手动下载替换",
+		KeyUpdateErrVerify:          "更新包校验失败，已自动清理临时文件",
+		KeyUpdateErrExportRunning:   "请等待当前导出完成后再更新",
+		KeyUpdateErrGeneric:         "检查或更新失败：%s",
+		KeyUpdateBannerAvailable:    "发现新版本 TinyCut v%s",
+		KeyUpdateBannerAction:       "查看更新",
+		KeyUpdateBannerDismiss:      "稍后",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -594,6 +653,8 @@ var catalogs = map[Language]map[Key]string{
 		KeyRunModeStandard:          "Standard",
 		KeySettingsDataDir:          "Data Directory",
 		KeySettingsOpenDataDir:      "Open Folder",
+		KeySettingsLogsDir:          "Logs Directory",
+		KeySettingsOpenLogsDir:      "Open Folder",
 		KeySettingsCacheSize:        "Cache Size",
 		KeySettingsClearCache:       "Clear Cache",
 		KeySettingsCacheCleared:     "Cache cleared",
@@ -789,6 +850,33 @@ var catalogs = map[Language]map[Key]string{
 		KeyTrayShow:                 "Show TinyCut",
 		KeyTraySettings:             "Settings",
 		KeyTrayQuit:                 "Quit",
+
+		KeySettingsAboutUpdates:     "About & Updates",
+		KeySettingsVersion:          "Version",
+		KeySettingsOpenGitHub:       "GitHub",
+		KeySettingsAutoCheckUpdates: "Check for updates on startup",
+		KeyUpdateCheck:              "Check for Updates",
+		KeyUpdateChecking:           "Checking for updates...",
+		KeyUpdateUpToDate:           "You are up to date",
+		KeyUpdateAvailable:          "Update available: v%s",
+		KeyUpdateDownloadInstall:    "Update & Restart",
+		KeyUpdateViewRelease:        "Release Page",
+		KeyUpdateDownloadManual:     "Download Manually",
+		KeyUpdateCancel:             "Cancel",
+		KeyUpdateRetry:              "Retry",
+		KeyUpdateDownloadingPct:     "Downloading %5.1f%% · %.2f MB/s",
+		KeyUpdateDownloadingMB:      "Downloading %.1f MB · %.2f MB/s",
+		KeyUpdateVerifying:          "Verifying update package...",
+		KeyUpdateApplying:           "Applying update and restarting...",
+		KeyUpdateErrNoRelease:       "No published GitHub releases yet",
+		KeyUpdateErrRateLimited:     "GitHub API rate limit reached; try again later",
+		KeyUpdateErrPermission:      "No write permission in install folder; download manually",
+		KeyUpdateErrVerify:          "Update verification failed; temporary files cleaned up",
+		KeyUpdateErrExportRunning:   "Wait for the active export to finish before updating",
+		KeyUpdateErrGeneric:         "Update failed: %s",
+		KeyUpdateBannerAvailable:    "TinyCut v%s is available",
+		KeyUpdateBannerAction:       "View Update",
+		KeyUpdateBannerDismiss:      "Later",
 	},
 }
 

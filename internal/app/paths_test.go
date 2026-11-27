@@ -36,11 +36,17 @@ func TestResolveDataPaths_StandardMode(t *testing.T) {
 	if paths.BinDir != filepath.Join(wantRoot, "bin") {
 		t.Fatalf("unexpected BinDir %q", paths.BinDir)
 	}
+	if paths.LogsDir != filepath.Join(wantRoot, "logs") {
+		t.Fatalf("unexpected LogsDir %q", paths.LogsDir)
+	}
+	if paths.LogsDir != filepath.Join(wantRoot, "logs") {
+		t.Fatalf("unexpected LogsDir %q", paths.LogsDir)
+	}
 
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs failed: %v", err)
 	}
-	for _, dir := range []string{paths.Root, paths.CacheDir, paths.BinDir} {
+	for _, dir := range []string{paths.Root, paths.CacheDir, paths.BinDir, paths.LogsDir} {
 		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist", dir)
 		}
@@ -75,6 +81,9 @@ func TestResolveDataPaths_PortableModeDoesNotTouchLocalAppData(t *testing.T) {
 	}
 	if paths.BinDir != filepath.Join(wantRoot, "bin") {
 		t.Fatalf("unexpected BinDir %q", paths.BinDir)
+	}
+	if paths.LogsDir != filepath.Join(wantRoot, "logs") {
+		t.Fatalf("unexpected LogsDir %q", paths.LogsDir)
 	}
 
 	if err := paths.EnsureDirs(); err != nil {

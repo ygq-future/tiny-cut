@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -242,5 +243,27 @@ func TestBuildTrayMenuIncludesSettings(t *testing.T) {
 			t.Fatalf("lang=%q unexpected click counts after settings click: show=%d settings=%d quit=%d",
 				lang, showCalls, settingsCalls, quitCalls)
 		}
+	}
+}
+
+func TestHandleUpdateHandoff_WaitsAndRemovesBackup(t *testing.T) {
+	dir := t.TempDir()
+	backupPath := filepath.Join(dir, "tiny-cut.exe.old")
+	if err := os.WriteFile(backupPath, []byte("old-exe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Spawn a short-lived helper process that exits cleanly, then verify HandleUpdateHandoff
+	// waits for it and removes the .old backup file.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSingleInstanceHelperProcess$")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	pid := cmd.Process.Pid
+	HandleUpdateHandoff(pid, backupPath)
+	_ = cmd.Wait()
+
+	if _, err := os.Stat(backupPath); !os.IsNotExist(err) {
+		t.Fatalf("expected backup file %q to be removed by HandleUpdateHandoff, got err=%v", backupPath, err)
 	}
 }

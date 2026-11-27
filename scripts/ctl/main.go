@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -439,8 +441,40 @@ func cmdPack(root string) error {
 		return err
 	}
 
-	fmt.Printf("Packaged %s\nPackaged %s\n", standalonePath, portablePath)
+	sumsPath := filepath.Join(distDir, "SHA256SUMS.txt")
+	if err := writeSHA256Sums(sumsPath, standalonePath, portablePath); err != nil {
+		return err
+	}
+
+	fmt.Printf("Packaged %s\nPackaged %s\nPackaged %s\n", standalonePath, portablePath, sumsPath)
 	return nil
+}
+
+func writeSHA256Sums(destPath string, files ...string) error {
+	var b strings.Builder
+	for _, f := range files {
+		sum, err := fileSHA256Hex(f)
+		if err != nil {
+			return fmt.Errorf("hash %q: %w", f, err)
+		}
+		fmt.Fprintf(&b, "%s  %s\n", sum, filepath.Base(f))
+	}
+	return os.WriteFile(destPath, []byte(b.String()), 0o644)
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func copyFile(src, dst string) error {

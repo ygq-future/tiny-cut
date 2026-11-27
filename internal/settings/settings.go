@@ -38,6 +38,7 @@ type Settings struct {
 	Language         i18n.Language     `json:"language"`
 	ClearCacheOnExit bool              `json:"clear_cache_on_exit"`
 	CloseToTray      bool              `json:"close_to_tray"`
+	AutoCheckUpdates bool              `json:"auto_check_updates"`
 	DefaultExportDir ExportDirPolicy   `json:"default_export_dir"`
 	AfterExport      AfterExportAction `json:"after_export"`
 	LastExportDir    string            `json:"last_export_dir,omitempty"`
@@ -50,6 +51,7 @@ func Default() Settings {
 		Language:         i18n.LangAuto,
 		ClearCacheOnExit: false,
 		CloseToTray:      false,
+		AutoCheckUpdates: true,
 		DefaultExportDir: ExportDirSource,
 		AfterExport:      AfterExportReveal,
 	}

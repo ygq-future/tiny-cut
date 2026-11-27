@@ -10,6 +10,7 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
+	"tiny-cut/internal/applog"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/timeline"
 )
@@ -163,9 +164,10 @@ type PreviewState struct {
 	muted   bool
 	rate    float64
 
-	active  *playerSlot
-	standby *playerSlot
-	playErr string
+	active        *playerSlot
+	standby       *playerSlot
+	playErr       string
+	lastLoggedErr string
 
 	scrubbing          bool
 	lastScrubSeekAt    time.Time
@@ -1104,7 +1106,7 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 	if !s.playing {
 		if s.active != nil {
 			if err := s.active.player.Err(); err != nil && s.playErr == "" {
-				s.playErr = err.Error()
+				s.recordPlaybackErrorLocked(s.active.path, err)
 			}
 			if s.active.hasPendingSeek {
 				if s.flushPendingSeekLocked(s.active) {
@@ -1187,7 +1189,7 @@ func (s *PreviewState) tickAssetLocked() (bool, time.Duration) {
 		return true, previewTickInterval
 	}
 	if err := s.active.player.Err(); err != nil {
-		s.playErr = err.Error()
+		s.recordPlaybackErrorLocked(s.active.path, err)
 		s.pauseLocked()
 		return false, 0
 	}
@@ -1250,7 +1252,7 @@ func (s *PreviewState) tickTrackLocked() (bool, time.Duration) {
 	}
 
 	if err := s.active.player.Err(); err != nil {
-		s.playErr = err.Error()
+		s.recordPlaybackErrorLocked(s.active.path, err)
 		s.pauseLocked()
 		return false, 0
 	}
@@ -1492,7 +1494,7 @@ func (s *PreviewState) syncTrimPreviewLocked(assetID string, sourceTime time.Dur
 func (s *PreviewState) openSlotLocked(path, clipID, assetID string) (*playerSlot, bool) {
 	p, err := s.opener(path)
 	if err != nil {
-		s.playErr = err.Error()
+		s.recordPlaybackErrorLocked(path, err)
 		return nil, false
 	}
 	p.Pause()
@@ -1628,6 +1630,19 @@ func (s *PreviewState) activeVideoSnapshot() (vp *mygoui.VideoPlayer, ready bool
 	}
 	vp = s.active.player.VideoPlayer()
 	return vp, ready, playing, playErr
+}
+
+func (s *PreviewState) recordPlaybackErrorLocked(path string, err error) {
+	if err == nil {
+		return
+	}
+	msg := err.Error()
+	s.playErr = msg
+	dedupKey := path + "|" + msg
+	if s.lastLoggedErr != dedupKey {
+		s.lastLoggedErr = dedupKey
+		applog.Error("preview playback failed", "path", path, "err", err)
+	}
 }
 
 func (s *PreviewState) invalidate() {

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"tiny-cut/internal/applog"
 )
 
 // PreprocessMode selects the preprocessing strategy for an asset.
@@ -432,6 +434,7 @@ func RunPreprocess(
 		if ctx.Err() != nil || enc == "libx264" {
 			return PreprocessResult{}, err
 		}
+		applog.Warn("hardware preprocess encoder failed, falling back", "failed_encoder", enc, "path", req.InputPath, "err", err)
 	}
 
 	return PreprocessResult{}, lastErr

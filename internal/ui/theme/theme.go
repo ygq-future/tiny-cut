@@ -143,6 +143,9 @@ type SpacingTokens struct {
 	SpeedBtnHeight                  float32
 	SpeedPopoverWidth               float32
 	SpeedOptionHeight               float32
+	UpdateNotesMaxHeight            float32
+	SettingsModalChromeReserve      float32
+	SettingsModalMinBodyHeight      float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -233,6 +236,9 @@ var Spacing = SpacingTokens{
 	SpeedBtnHeight:                  20,
 	SpeedPopoverWidth:               60,
 	SpeedOptionHeight:               22,
+	UpdateNotesMaxHeight:            96,
+	SettingsModalChromeReserve:      96,
+	SettingsModalMinBodyHeight:      240,
 }
 
 // Radius is the single source of truth for corner radii.

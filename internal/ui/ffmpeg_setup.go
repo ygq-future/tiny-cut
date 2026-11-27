@@ -8,6 +8,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/applog"
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/ui/components"
@@ -135,6 +136,11 @@ func (s *FFmpegSetupState) StartDownload(services mygoui.Services) {
 		s.downloading = false
 		s.cancelFn = nil
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				applog.Info("ffmpeg essentials download canceled")
+			} else {
+				applog.Error("ffmpeg essentials download failed", "err", err)
+			}
 			s.errMsg = classifyDownloadError(err)
 			s.mu.Unlock()
 			services.Invalidate()
@@ -143,6 +149,7 @@ func (s *FFmpegSetupState) StartDownload(services mygoui.Services) {
 		s.mu.Unlock()
 
 		if !s.Redetect(services) {
+			applog.Error("ffmpeg essentials verification failed after download", "bin_dir", s.cfg.BinDir)
 			s.mu.Lock()
 			s.errMsg = localizedMsg{key: i18n.KeyFFmpegVerifyFailed}
 			s.mu.Unlock()

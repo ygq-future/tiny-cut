@@ -11,6 +11,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/applog"
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/project"
@@ -26,6 +27,8 @@ type ShellConfig struct {
 	AppVersion        string
 	DataRoot          string
 	CacheDir          string
+	LogsDir           string
+	RepoURL           string
 	Portable          bool
 	SystemLocale      string
 	SettingsPath      string
@@ -34,6 +37,7 @@ type ShellConfig struct {
 	Initial           settings.Settings
 	InitialBins       media.Binaries
 	Setup             *FFmpegSetupState
+	Updater           *UpdateState
 	Discover          func() media.Binaries
 	DetectEncoder     func(ctx context.Context, ffmpegPath string) string
 	Pool              *media.Pool
@@ -42,6 +46,7 @@ type ShellConfig struct {
 	PickSaveProject   func(defaultPath string) (string, error)
 	PickRelocateFile  func(defaultDir string) (string, error)
 	OpenDir           func(dir string) error
+	OpenURL           func(url string) error
 	SaveSettings      func(path string, s settings.Settings) error
 	CalcCacheSize     func(dir string) (int64, error)
 	ClearCache        func(dir string) error
@@ -95,6 +100,7 @@ type ShellState struct {
 	projectPath             string
 	projectDirty            bool
 	suppressAutosave        bool
+	preserveAutosaveOnClose bool
 	recoveredBannerOpen     bool
 	recoveredMissing        int
 	projectNotice           localizedMsg
@@ -360,7 +366,14 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	})
 	if autosavePath != "" {
 		if doc, err := project.Load(autosavePath); err == nil && doc.HasContent() {
-			s.applyProjectDocument(doc, doc.ProjectPath, doc.Dirty || doc.ProjectPath == "", true)
+			missing := s.applyProjectDocument(doc, doc.ProjectPath, doc.Dirty || doc.ProjectPath == "", true)
+			applog.Info("recovered autosave session",
+				"assets", len(doc.Assets),
+				"clips", len(doc.Clips),
+				"missing", missing,
+			)
+		} else if err != nil {
+			applog.Warn("failed to load autosave session", "path", autosavePath, "err", err)
 		}
 	}
 	return s
@@ -708,6 +721,7 @@ func (s *ShellState) SaveProjectToPath(path string) error {
 	}
 	doc := s.BuildProjectDocument()
 	if err := project.SaveProjectFile(target, doc); err != nil {
+		applog.Error("save project failed", "path", target, "err", err)
 		s.mu.Lock()
 		s.projectNotice = localizedMsg{key: i18n.KeyProjectErrSave, args: []any{err.Error()}}
 		s.projectNoticeDanger = true
@@ -740,6 +754,7 @@ func (s *ShellState) OpenProjectFile(path string) error {
 	}
 	doc, err := project.Load(path)
 	if err != nil {
+		applog.Error("open project failed", "path", path, "err", err)
 		msg := localizedMsg{key: i18n.KeyProjectErrOpen, args: []any{err.Error()}}
 		switch {
 		case errors.Is(err, project.ErrUnsupportedVersion):
@@ -786,6 +801,7 @@ func (s *ShellState) RelocateAsset(assetID, newPath string) error {
 	}
 	updated, err := s.pool.RelocateAsset(assetID, newPath)
 	if err != nil {
+		applog.Error("relocate asset failed", "asset_id", assetID, "new_path", newPath, "err", err)
 		msg := localizedMsg{key: i18n.KeyMediaRelocateFailed, args: []any{err.Error()}}
 		if errors.Is(err, media.ErrDuplicateAssetPath) {
 			msg = localizedMsg{key: i18n.KeyMediaRelocateDuplicate}
@@ -1135,18 +1151,43 @@ func (s *ShellState) handleDroppedFiles(dropped []string, services mygoui.Servic
 	s.mediaBin.ImportPathsAsync(dropped, services)
 }
 
+// PrepareUpdateRestart flushes any active workspace session to autosave.json and instructs
+// Close() to preserve the autosave file across the self-update relaunch.
+func (s *ShellState) PrepareUpdateRestart() {
+	s.mu.Lock()
+	saver := s.autosaver
+	s.preserveAutosaveOnClose = true
+	s.mu.Unlock()
+
+	if saver != nil {
+		doc := s.BuildProjectDocument()
+		if doc.HasContent() {
+			saver.Schedule(doc)
+			_ = saver.Flush()
+		}
+	}
+}
+
 // Close shuts down active exports, preview players, background timeline, media pool workers, and clears autosave.
 func (s *ShellState) Close() {
 	s.mu.Lock()
 	saver := s.autosaver
+	preserve := s.preserveAutosaveOnClose
 	s.suppressAutosave = true
 	s.mu.Unlock()
 
 	if saver != nil {
-		_ = saver.Clear()
-		_ = saver.Close(false)
+		if preserve {
+			_ = saver.Close(true)
+		} else {
+			_ = saver.Clear()
+			_ = saver.Close(false)
+		}
 	}
 
+	if s.cfg.Updater != nil {
+		s.cfg.Updater.Close()
+	}
 	if s.export != nil {
 		s.export.Close()
 	}
@@ -1258,6 +1299,7 @@ func (s *ShellState) updateSettings(mut func(*settings.Settings)) {
 
 	if s.cfg.SettingsPath != "" && s.cfg.SaveSettings != nil {
 		if err := s.cfg.SaveSettings(s.cfg.SettingsPath, next); err != nil {
+			applog.Error("save settings failed", "path", s.cfg.SettingsPath, "err", err)
 			s.mu.Lock()
 			s.saveErr = err.Error()
 			s.mu.Unlock()
@@ -1282,6 +1324,7 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 	var notice localizedMsg
 	if s.cfg.ClearCache != nil {
 		if err := s.cfg.ClearCache(s.cfg.CacheDir); err != nil {
+			applog.Error("clear cache failed", "dir", s.cfg.CacheDir, "err", err)
 			s.mu.Lock()
 			s.cacheNotice = localizedMsg{key: i18n.KeySettingsClearCacheFailed, args: []any{err.Error()}}
 			s.mu.Unlock()
@@ -1299,6 +1342,7 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 		}
 		res, err := media.CleanUnusedCache(s.cfg.CacheDir, active)
 		if err != nil {
+			applog.Error("clean unused cache failed", "dir", s.cfg.CacheDir, "err", err)
 			s.mu.Lock()
 			s.cacheNotice = localizedMsg{key: i18n.KeySettingsClearCacheFailed, args: []any{err.Error()}}
 			s.mu.Unlock()
@@ -1368,6 +1412,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 
 		body.Children(func() {
 			renderProjectBanner(c, s, pal, lang)
+			renderUpdateBanner(c, s, pal, lang)
 			renderWorkspace(c, s, pal, lang, dragOver)
 		})
 	})
@@ -1773,12 +1818,24 @@ func renderTitleBar(
 						st.Theme = nextMode
 					})
 				}
-				if components.Button(c, pal, i18n.T(lang, i18n.KeyOpenSettings), components.ButtonOptions{
-					Variant: components.ButtonTitleBar,
-					Size:    components.ButtonSizeXS,
-				}).Clicked() {
-					s.ToggleSettings()
-				}
+				mygoui.Box(c).Key("titlebar-settings-wrap").Shrink(0).Children(func() {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeyOpenSettings), components.ButtonOptions{
+						Variant: components.ButtonTitleBar,
+						Size:    components.ButtonSizeXS,
+					}).Clicked() {
+						s.ToggleSettings()
+					}
+					if s.cfg.Updater != nil && s.cfg.Updater.HasAvailableUpdate() {
+						mygoui.Box(c).
+							Absolute().
+							Top(2).
+							Right(2).
+							Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).
+							Radius(theme.Radius.Pill).
+							Background(pal.Success).
+							IgnoreInput(true)
+					}
+				})
 
 				s.mu.Lock()
 				onMin := s.onMinimize
@@ -1825,10 +1882,14 @@ func renderSettingsModal(
 	s.mu.Unlock()
 
 	services := c.Services()
+	_, winH := c.Size()
+	maxBodyH := max(winH-theme.Spacing.SettingsModalChromeReserve, theme.Spacing.SettingsModalMinBodyHeight)
+
 	components.Modal(c, pal, &open, components.ModalOptions{
-		Title:      i18n.T(lang, i18n.KeySettingsTitle),
-		CloseLabel: i18n.T(lang, i18n.KeySettingsClose),
-		MaxWidth:   theme.Spacing.ModalMaxWidth,
+		Title:           i18n.T(lang, i18n.KeySettingsTitle),
+		CloseLabel:      i18n.T(lang, i18n.KeySettingsClose),
+		MaxWidth:        theme.Spacing.ModalMaxWidth,
+		ScrollMaxHeight: maxBodyH,
 	}, func() {
 		// Group 1: Appearance
 		renderSettingsSection(c, pal, i18n.T(lang, i18n.KeySettingsAppearance), func() {
@@ -1965,10 +2026,28 @@ func renderSettingsModal(
 				i18n.T(lang, i18n.KeySettingsOpenDataDir),
 				func() {
 					if s.cfg.OpenDir != nil {
-						_ = s.cfg.OpenDir(s.cfg.DataRoot)
+						if err := s.cfg.OpenDir(s.cfg.DataRoot); err != nil {
+							applog.Error("open data directory failed", "dir", s.cfg.DataRoot, "err", err)
+						}
 					}
 				},
 			)
+
+			if strings.TrimSpace(s.cfg.LogsDir) != "" {
+				renderSettingPathRow(
+					c, pal, "settings-open-logs-dir",
+					i18n.T(lang, i18n.KeySettingsLogsDir),
+					s.cfg.LogsDir,
+					i18n.T(lang, i18n.KeySettingsOpenLogsDir),
+					func() {
+						if s.cfg.OpenDir != nil {
+							if err := s.cfg.OpenDir(s.cfg.LogsDir); err != nil {
+								applog.Error("open logs directory failed", "dir", s.cfg.LogsDir, "err", err)
+							}
+						}
+					},
+				)
+			}
 
 			if bins.FFmpeg != "" {
 				renderSettingPathRow(
@@ -1978,11 +2057,48 @@ func renderSettingsModal(
 					i18n.T(lang, i18n.KeySettingsOpenFFmpegDir),
 					func() {
 						if s.cfg.OpenDir != nil {
-							_ = s.cfg.OpenDir(filepath.Dir(bins.FFmpeg))
+							ffmpegDir := filepath.Dir(bins.FFmpeg)
+							if err := s.cfg.OpenDir(ffmpegDir); err != nil {
+								applog.Error("open ffmpeg directory failed", "dir", ffmpegDir, "err", err)
+							}
 						}
 					},
 				)
 			}
+		})
+
+		// Group 4: About & Updates (short switch first, version second, bottom check/update row)
+		renderSettingsSection(c, pal, i18n.T(lang, i18n.KeySettingsAboutUpdates), func() {
+			autoCheck := cur.AutoCheckUpdates
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsAutoCheckUpdates), func() {
+				if components.Switch(c, pal, &autoCheck, i18n.T(lang, i18n.KeySettingsAutoCheckUpdates)).Changed() {
+					s.updateSettings(func(st *settings.Settings) {
+						st.AutoCheckUpdates = autoCheck
+					})
+				}
+			})
+
+			verLabel := strings.TrimPrefix(strings.TrimSpace(s.cfg.AppVersion), "v")
+			if verLabel == "" {
+				verLabel = "0.1.0"
+			}
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsVersion), func() {
+				mygoui.Text(c, fmt.Sprintf("%s v%s", i18n.T(lang, i18n.KeyAppName), verLabel)).
+					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
+					FontSize(theme.Typography.SizeSM).
+					TextColor(pal.TextMuted)
+				if strings.TrimSpace(s.cfg.RepoURL) != "" {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeySettingsOpenGitHub), components.ButtonOptions{
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSizeSM,
+					}).Clicked() {
+						s.openExternalURL(s.cfg.RepoURL)
+					}
+				}
+			})
+
+			renderAboutUpdateControls(c, s, pal, lang)
 		})
 
 		if saveErr != "" {
@@ -2001,7 +2117,7 @@ func renderSettingsSection(c *mygoui.Context, pal theme.Palette, title string, c
 	mygoui.Column(c).
 		FillWidth().
 		Gap(theme.Spacing.SM).
-		Padding(theme.Spacing.MD, 0, 0, 0).
+		Padding(theme.Spacing.SM, 0, 0, 0).
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(pal.Border).
 		Children(func() {
@@ -2375,6 +2491,243 @@ func renderProjectBanner(
 				Size:    components.ButtonSize2XS,
 			}).Clicked() && visible {
 				s.DismissProjectNotice()
+			}
+		})
+	})
+}
+
+func (s *ShellState) openExternalURL(rawURL string) {
+	if strings.TrimSpace(rawURL) == "" || s.cfg.OpenURL == nil {
+		return
+	}
+	if err := s.cfg.OpenURL(rawURL); err != nil {
+		applog.Error("open external url failed", "url", rawURL, "err", err)
+	}
+}
+
+func renderAboutUpdateControls(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	upd := s.cfg.Updater
+	if upd == nil {
+		return
+	}
+	snap := upd.Snapshot()
+	releaseURL := updateReleasePageURL(snap.Release, s.cfg.RepoURL)
+	manualURL := updateManualDownloadURL(snap.Release, s.cfg.RepoURL)
+
+	switch snap.Status {
+	case UpdateChecking:
+		mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+			label := i18n.T(lang, i18n.KeyUpdateChecking)
+			components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, label, true)
+			mygoui.Text(c, label).
+				FontSize(theme.Typography.SizeSM).
+				TextColor(pal.TextMuted)
+		})
+
+	case UpdateDownloading, UpdateVerifying, UpdateApplying:
+		mygoui.Column(c).FillWidth().Gap(theme.Spacing.XS).Children(func() {
+			frac := -1.0
+			var label string
+			switch snap.Status {
+			case UpdateVerifying:
+				label = i18n.T(lang, i18n.KeyUpdateVerifying)
+			case UpdateApplying:
+				label = i18n.T(lang, i18n.KeyUpdateApplying)
+			default:
+				pct := snap.Progress.Percent()
+				if pct >= 0 {
+					frac = pct / 100
+					label = i18n.Tf(lang, i18n.KeyUpdateDownloadingPct, pct, snap.Progress.BytesPerSec/(1024*1024))
+				} else {
+					label = i18n.Tf(lang, i18n.KeyUpdateDownloadingMB, float64(snap.Progress.Downloaded)/(1024*1024), snap.Progress.BytesPerSec/(1024*1024))
+				}
+			}
+			components.ProgressBar(c, pal, "self-update-progress", frac, theme.Spacing.ProgressBarHeight)
+			mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+				mygoui.Text(c, label).
+					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.TextMuted).
+					Grow(1)
+				if snap.Status == UpdateDownloading {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateCancel), components.ButtonOptions{
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSizeSM,
+					}).Clicked() {
+						upd.CancelInstall()
+					}
+				}
+			})
+		})
+
+	case UpdateAvailable:
+		mygoui.Column(c).FillWidth().Gap(theme.Spacing.XS).Children(func() {
+			mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+				mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Success)
+				mygoui.Text(c, i18n.Tf(lang, i18n.KeyUpdateAvailable, snap.Release.Version)).
+					FontSize(theme.Typography.SizeSM).
+					FontWeight(theme.Typography.WeightMedium).
+					TextColor(pal.Success).
+					Grow(1)
+				if releaseURL != "" {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateViewRelease), components.ButtonOptions{
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSizeSM,
+					}).Clicked() {
+						s.openExternalURL(releaseURL)
+					}
+				}
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateDownloadInstall), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					upd.StartInstall()
+				}
+			})
+			if strings.TrimSpace(snap.Release.Body) != "" {
+				mygoui.Scroll(c).
+					FillWidth().
+					MaxHeight(theme.Spacing.UpdateNotesMaxHeight).
+					Padding(theme.Spacing.XS).
+					Background(pal.Background).
+					Border(1, pal.Border).
+					Radius(theme.Radius.SM).
+					Children(func() {
+						mygoui.Text(c, strings.TrimSpace(snap.Release.Body)).
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted)
+					})
+			}
+		})
+
+	case UpdateError:
+		mygoui.Column(c).FillWidth().Gap(theme.Spacing.XS).Children(func() {
+			mygoui.Text(c, snap.ErrMsg.render(lang)).
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.Danger)
+			mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+				mygoui.Box(c).Grow(1)
+				if manualURL != "" {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateDownloadManual), components.ButtonOptions{
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSizeSM,
+					}).Clicked() {
+						s.openExternalURL(manualURL)
+					}
+				}
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateRetry), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					if snap.Release.AssetURL != "" {
+						upd.StartInstall()
+					} else {
+						upd.CheckAsync(true)
+					}
+				}
+			})
+		})
+
+	default:
+		mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+			if snap.Status == UpdateUpToDate {
+				mygoui.Text(c, i18n.T(lang, i18n.KeyUpdateUpToDate)).
+					FontSize(theme.Typography.SizeSM).
+					TextColor(pal.TextMuted).
+					Grow(1)
+			} else {
+				mygoui.Box(c).Grow(1)
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateCheck), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				upd.CheckAsync(true)
+			}
+		})
+	}
+}
+
+func renderUpdateBanner(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	upd := s.cfg.Updater
+	if upd == nil {
+		return
+	}
+	snap := upd.Snapshot()
+	visible := snap.BannerVisible && snap.Release.Version != "" && !s.RecoveredBannerOpen()
+
+	wrap := mygoui.Box(c).
+		Key("update-banner-wrap").
+		FillWidth().
+		Shrink(0).
+		Clip()
+
+	lastVer := mygoui.Local(wrap, "last-update-ver", func() string { return "" })
+	if visible {
+		*lastVer = snap.Release.Version
+	}
+
+	target := float32(0)
+	dur := theme.Motion.Fast
+	if visible {
+		target = 1
+		dur = theme.Motion.Standard
+	}
+	progress := wrap.Animate("update-banner-presence", target, dur)
+	if !visible && progress <= 0.001 {
+		wrap.Height(0)
+		return
+	}
+	if *lastVer == "" {
+		wrap.Height(0)
+		return
+	}
+
+	bannerH := theme.Spacing.ProjectBannerHeight
+	wrap.Height(bannerH * progress).Opacity(progress).Children(func() {
+		row := mygoui.Row(c).
+			Key("update-available-banner").
+			FillWidth().
+			Height(bannerH).
+			Padding(0, theme.Spacing.MD).
+			Gap(theme.Spacing.SM).
+			AlignItems(mygoui.Center).
+			Background(pal.SurfaceElevated).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Border)
+		if !visible {
+			row = row.IgnoreInput(true)
+		}
+		row.Children(func() {
+			mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Success)
+			mygoui.Text(c, i18n.Tf(lang, i18n.KeyUpdateBannerAvailable, *lastVer)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				FontWeight(theme.Typography.WeightMedium).
+				TextColor(pal.Text).
+				Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateBannerAction), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() && visible {
+				s.OpenSettings()
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyUpdateBannerDismiss), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() && visible {
+				upd.DismissBanner()
 			}
 		})
 	})
