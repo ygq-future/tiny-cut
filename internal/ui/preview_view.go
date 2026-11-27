@@ -104,8 +104,8 @@ func RenderPreview(
 				}
 			}
 		}
-	} else if s.timeline != nil && s.timeline.ClipCount() > 0 {
-		if loc, ok := s.timeline.MapTimelineToClip(pos); ok {
+	} else if s.track != nil && s.track.ClipCount() > 0 {
+		if loc, ok := s.track.MapTimelineToClip(pos); ok {
 			trackClipID = loc.Clip.ID
 			if s.pool != nil {
 				if a, aOK := s.pool.AssetByID(loc.Clip.AssetID); aOK {
@@ -131,7 +131,7 @@ func RenderPreview(
 			hasMissing, missingAsset,
 		)
 		showScrub := mode == PreviewModeAsset && hasPlayableSource && total > 0
-		showBackToTrack := showBackToTrackInBar && mode == PreviewModeAsset && s.timeline != nil && s.timeline.ClipCount() > 0
+		showBackToTrack := showBackToTrackInBar && mode == PreviewModeAsset && s.track != nil && s.track.ClipCount() > 0
 		renderPreviewControlBar(
 			c, s, pal, lang,
 			playing, hasPlayableSource, showScrub, showBackToTrack, volumeShortcutTriggered,

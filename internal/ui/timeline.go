@@ -370,15 +370,14 @@ func (s *TimelineState) DragInsertPreview() (bool, timeline.InsertSlot) {
 	return s.dragInsertActive, s.dragInsertSlot
 }
 
+// Track returns the underlying domain timeline model shared with preview playback.
+func (s *TimelineState) Track() *timeline.Timeline {
+	return s.track
+}
+
 // Snapshot returns a point-in-time copy of timeline clips, selection, and playhead.
 func (s *TimelineState) Snapshot() timeline.Snapshot {
 	return s.track.Snapshot()
-}
-
-// PreferredClipForAsset returns the first selected clip matching assetID if any,
-// otherwise the first clip matching assetID.
-func (s *TimelineState) PreferredClipForAsset(assetID string) (timeline.Clip, bool) {
-	return s.track.PreferredClipForAsset(assetID)
 }
 
 // SetDeleteEnabled controls whether Delete/Backspace shortcuts act on timeline selection.
@@ -1184,17 +1183,6 @@ func (s *TimelineState) RemoveClipByID(clipID string, now time.Time, animate boo
 
 	s.notifyClipsChanged()
 	return true
-}
-
-// SetPlayheadQuiet updates the playhead without triggering an extra invalidation
-// (used inside frame ticks that already drive frame pacing via Context.After).
-func (s *TimelineState) SetPlayheadQuiet(t time.Duration) time.Duration {
-	return s.track.SetPlayhead(t)
-}
-
-// StepPlayhead moves the playhead by delta without triggering an extra invalidation.
-func (s *TimelineState) StepPlayhead(delta time.Duration) time.Duration {
-	return s.track.StepPlayhead(delta)
 }
 
 // ScrubToX updates the playhead to the timeline timestamp corresponding to localX.

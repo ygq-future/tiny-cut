@@ -300,7 +300,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	})
 	s.preview = NewPreviewState(PreviewConfig{
 		Pool:             pool,
-		Timeline:         s.timeline,
+		Track:            s.timeline.Track(),
 		OpenVideo:        cfg.OpenVideo,
 		NewScrubDecoder:  cfg.NewScrubDecoder,
 		NewAudioScrubber: cfg.NewAudioScrubber,

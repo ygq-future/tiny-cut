@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -149,7 +151,7 @@ func setupFastScrubTestShell(
 	old := shell.preview
 	shell.preview = NewPreviewState(PreviewConfig{
 		Pool:            pool,
-		Timeline:        shell.timeline,
+		Track:           shell.timeline.Track(),
 		OpenVideo:       factory.open,
 		NewScrubDecoder: func() media.ScrubDecoder { return dec },
 		OnInvalidate:    shell.Invalidate,
@@ -454,7 +456,7 @@ func TestPreview_ScrubAudioAndKeepPlayingDuringTimelineDrag(t *testing.T) {
 	old := shell.preview
 	shell.preview = NewPreviewState(PreviewConfig{
 		Pool:             pool,
-		Timeline:         shell.timeline,
+		Track:            shell.timeline.Track(),
 		OpenVideo:        factory.open,
 		NewScrubDecoder:  func() media.ScrubDecoder { return dec },
 		NewAudioScrubber: func() media.AudioScrubber { return aud },
@@ -556,7 +558,7 @@ func TestPreview_StepJumpAudioScrubAndPlayAfterScrub(t *testing.T) {
 	old := shell.preview
 	shell.preview = NewPreviewState(PreviewConfig{
 		Pool:             pool,
-		Timeline:         shell.timeline,
+		Track:            shell.timeline.Track(),
 		OpenVideo:        factory.open,
 		NewScrubDecoder:  func() media.ScrubDecoder { return dec },
 		NewAudioScrubber: func() media.AudioScrubber { return aud },
@@ -779,4 +781,162 @@ func TestPreview_FastForward4xUsesSequentialScrubAndPreservesSmoothPacing(t *tes
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("expected fallback to native IMFMediaEngine playback when scrub decoder errors during 4x")
+}
+
+func setupStandalonePreview(
+	t *testing.T,
+	specs map[string]media.ProbeResult,
+	factory *fakePlayerFactory,
+	dec *fakeScrubDecoder,
+) (*PreviewState, *media.Pool, *timeline.Timeline, string) {
+	t.Helper()
+	srcDir := t.TempDir()
+	allPaths := make([]string, 0, len(specs))
+	for name := range specs {
+		p := filepath.Join(srcDir, name)
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		allPaths = append(allPaths, p)
+	}
+
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     2,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			if spec, ok := specs[filepath.Base(filePath)]; ok {
+				return spec, nil
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+	})
+	t.Cleanup(pool.Close)
+
+	pool.AddPaths(allPaths)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle failed: %v", err)
+	}
+
+	tl := timeline.New()
+	pv := NewPreviewState(PreviewConfig{
+		Pool:            pool,
+		Track:           tl,
+		OpenVideo:       factory.open,
+		NewScrubDecoder: func() media.ScrubDecoder { return dec },
+	})
+	t.Cleanup(pv.Close)
+	return pv, pool, tl, srcDir
+}
+
+func TestPreview_StandaloneTrackPlaybackAndScrub(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"solo.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"solo.mp4": 10 * time.Second}, true)
+	dec := newFakeScrubDecoder()
+
+	pv, pool, tl, _ := setupStandalonePreview(t, specs, factory, dec)
+	id := assetIDByBaseName(pool, "solo.mp4")
+	tl.Append(timeline.ClipInput{AssetID: id, Name: "solo.mp4", SourceDuration: 10 * time.Second})
+
+	t0 := time.Unix(9000, 0)
+	pv.BeginTrackScrub(3*time.Second, t0)
+	c := dec.waitCall(t)
+	if c.base != "solo.mp4" || c.mode != media.ScrubFast || c.target != 3*time.Second {
+		t.Fatalf("expected ScrubFast at solo.mp4@3s, got %+v", c)
+	}
+	pv.EndTrackScrub(4*time.Second, t0.Add(30*time.Millisecond))
+	cEnd := dec.waitCall(t)
+	if cEnd.base != "solo.mp4" || cEnd.mode != media.ScrubExact || cEnd.target != 4*time.Second {
+		t.Fatalf("expected ScrubExact at solo.mp4@4s, got %+v", cEnd)
+	}
+	waitForCondition(t, "standalone scrub frame ready", pv.ShowingScrubFrame)
+
+	pv.Play()
+	if !pv.Playing() {
+		t.Fatal("expected standalone PreviewState to enter Playing state")
+	}
+	players := factory.openedByBase("solo.mp4")
+	if len(players) == 0 {
+		t.Fatal("expected native player opened for solo.mp4")
+	}
+	players[len(players)-1].setPosition(6 * time.Second)
+	pv.Tick(t0.Add(60 * time.Millisecond))
+	if got := tl.Playhead(); got != 6*time.Second {
+		t.Fatalf("expected domain timeline playhead updated to 6s, got %v", got)
+	}
+}
+
+func TestPreview_SourceReplacedDuringFastForwardNoDeadlock(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"orig.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"orig.mp4":     10 * time.Second,
+		"replaced.mp4": 10 * time.Second,
+	}, true)
+	dec := newFakeScrubDecoder()
+
+	pv, pool, tl, srcDir := setupStandalonePreview(t, specs, factory, dec)
+	id := assetIDByBaseName(pool, "orig.mp4")
+	tl.Append(timeline.ClipInput{AssetID: id, Name: "orig.mp4", SourceDuration: 10 * time.Second})
+
+	replacedPath := filepath.Join(srcDir, "replaced.mp4")
+	if err := os.WriteFile(replacedPath, []byte("stub-cfr"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Unix(10000, 0)
+	pv.SetRate(4.0)
+	pv.Play()
+	_ = dec.waitCall(t)
+
+	// 1. Track Mode 4x fast-forward replacement must release PreviewState.mu and switch decode path.
+	done := make(chan struct{})
+	go func() {
+		pv.OnSourceReplaced(id, replacedPath)
+		_ = pv.Playing()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnSourceReplaced deadlocked during Track Mode fast-forward")
+	}
+	trackCall := dec.waitCall(t)
+	if trackCall.base != "replaced.mp4" || trackCall.mode != media.ScrubExact {
+		t.Fatalf("expected Track Mode fast-forward switched to replaced.mp4 ScrubExact, got %+v", trackCall)
+	}
+
+	// 2. Asset Mode 4x fast-forward replacement must also release PreviewState.mu cleanly.
+	pv.EnterAssetMode(id)
+	for len(dec.decodedCh) > 0 {
+		<-dec.decodedCh
+	}
+	pv.SetRate(4.0)
+	pv.Play()
+	_ = dec.waitCall(t)
+
+	assetDone := make(chan struct{})
+	go func() {
+		pv.OnSourceReplaced(id, replacedPath)
+		_, _ = pv.Tick(t0.Add(40 * time.Millisecond))
+		close(assetDone)
+	}()
+	select {
+	case <-assetDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnSourceReplaced deadlocked during Asset Mode fast-forward")
+	}
+	assetCall := dec.waitCall(t)
+	if assetCall.base != "replaced.mp4" {
+		t.Fatalf("expected Asset Mode fast-forward switched to replaced.mp4, got %+v", assetCall)
+	}
 }
