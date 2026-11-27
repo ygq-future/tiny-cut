@@ -2187,11 +2187,10 @@ func renderRecentProjectsControl(
 		panel.
 			Margin(theme.Spacing.XS, 0, 0, 0).
 			Width(theme.Spacing.RecentPopoverWidth).
-			Padding(theme.Spacing.SM).
-			Gap(theme.Spacing.XS).
+			Padding(theme.Spacing.XS).
 			Background(pal.SurfaceElevated).
 			Border(1, pal.Border).
-			Radius(theme.Radius.LG).
+			Radius(theme.Radius.MD).
 			Shadow(0, 8, 20, 0, mygoui.RGBA(0, 0, 0, shadowAlpha*progress)).
 			Opacity(progress).
 			Scale(scale, scale).
@@ -2218,7 +2217,7 @@ func renderRecentProjectsControl(
 		mygoui.Scroll(c).
 			FillWidth().
 			MaxHeight(theme.Spacing.RecentPopoverMaxHeight).
-			Gap(2).
+			Gap(1).
 			Children(func() {
 				for i, itemPath := range recents {
 					p := itemPath
@@ -2229,10 +2228,10 @@ func renderRecentProjectsControl(
 					row := mygoui.Row(c).
 						Key(fmt.Sprintf("recent-row-%d", i)).
 						FillWidth().
-						Padding(6, theme.Spacing.SM).
-						Gap(theme.Spacing.SM).
+						Padding(theme.Spacing.XS, theme.Spacing.SM).
+						Gap(theme.Spacing.XS).
 						AlignItems(mygoui.Center).
-						Radius(theme.Radius.MD)
+						Radius(theme.Radius.SM)
 
 					rowHover := *openPtr && row.Hovered()
 					rowAnim := components.HoverColorAnimation(false)
@@ -2249,16 +2248,6 @@ func renderRecentProjectsControl(
 					}
 
 					row.Children(func() {
-						indicatorColor := mygoui.Transparent
-						if isActive {
-							indicatorColor = pal.Accent
-						}
-						mygoui.Box(c).
-							Size(2.5, 18).
-							Radius(theme.Radius.Pill).
-							Background(indicatorColor).
-							Shrink(0)
-
 						openItem := mygoui.ButtonBase(c).
 							Key(fmt.Sprintf("recent-item-%d", i)).
 							Grow(1).
@@ -2273,11 +2262,11 @@ func renderRecentProjectsControl(
 						}
 
 						openItem.Children(func() {
-							mygoui.Column(c).FillWidth().Gap(2).Children(func() {
+							mygoui.Column(c).FillWidth().Gap(1).Children(func() {
 								mygoui.Text(c, name).
 									SingleLine().
 									TruncateMiddle().
-									FontSize(theme.Typography.SizeSM).
+									FontSize(theme.Typography.SizeBase).
 									FontWeight(theme.Typography.WeightMedium).
 									TextColor(pal.Text).
 									FillWidth().
@@ -2285,7 +2274,6 @@ func renderRecentProjectsControl(
 								mygoui.Text(c, dir).
 									SingleLine().
 									TruncateMiddle().
-									Font(theme.Typography.MonoFamily).
 									FontSize(theme.Typography.SizeXS).
 									TextColor(pal.TextMuted).
 									FillWidth().
@@ -2295,7 +2283,7 @@ func renderRecentProjectsControl(
 
 						rmBtn := mygoui.ButtonBase(c).
 							Key(fmt.Sprintf("recent-remove-%d", i)).
-							Size(24, 24).
+							Size(18, 18).
 							Radius(theme.Radius.SM).
 							Shrink(0).
 							Center().
@@ -2327,15 +2315,15 @@ func renderRecentProjectsControl(
 						rmBtn.Draw(func(painter *mygoui.Painter, r mygoui.Rect) {
 							cx := r.X + r.W*0.5
 							cy := r.Y + r.H*0.5
-							const half = float32(3.8)
+							const half = float32(3)
 							painter.StrokePolyline([][2]float32{
 								{cx - half, cy - half},
 								{cx + half, cy + half},
-							}, 1.35, rmFG)
+							}, 1.2, rmFG)
 							painter.StrokePolyline([][2]float32{
 								{cx + half, cy - half},
 								{cx - half, cy + half},
-							}, 1.35, rmFG)
+							}, 1.2, rmFG)
 						})
 					})
 				}

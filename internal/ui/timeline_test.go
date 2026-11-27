@@ -759,7 +759,7 @@ func TestTimelineUI_AutoFollowAndManualScrollPause(t *testing.T) {
 		}
 	}
 
-	// Window width 1080 -> timeline canvas ~800px (SidebarDefaultWidth=280), PPS=40 -> 20s visible.
+	// Window width 1080 minus SidebarDefaultWidth leaves a ~780px timeline canvas; PPS=40 -> ~19.5s visible.
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
 	}, 1080, 760)
@@ -1610,6 +1610,21 @@ func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
 		}
 		if laneTop+clipH > h {
 			t.Fatalf("h=%v: clip lane bottom (%v) exceeded canvas height (%v)", h, laneTop+clipH, h)
+		}
+	}
+
+	// Under the non-interactive waveform the clip lane keeps a tight top pad, while
+	// the gap down to the scrollbar keeps the full bottom pad.
+	{
+		pads := theme.Spacing.TimelineTrackPadTop + theme.Spacing.TimelineTrackPadBottom
+		h := theme.Spacing.TimelineRulerHeight + theme.Spacing.TimelineWaveformHeight +
+			theme.Spacing.TimelineScrollbarHeight + pads + 80
+		_, waveTop, waveH, laneTop, clipH := computeTrackLaneGeometry(mygoui.Rect{W: 960, H: h})
+		gapAbove := laneTop - (waveTop + waveH)
+		gapBelow := h - theme.Spacing.TimelineScrollbarHeight - (laneTop + clipH)
+		if clipH != 80 || gapAbove != theme.Spacing.TimelineTrackPadTop || gapBelow != theme.Spacing.TimelineTrackPadBottom {
+			t.Fatalf("expected clipH=80, gapAbove=%v, gapBelow=%v; got clipH=%v, gapAbove=%v, gapBelow=%v",
+				theme.Spacing.TimelineTrackPadTop, theme.Spacing.TimelineTrackPadBottom, clipH, gapAbove, gapBelow)
 		}
 	}
 

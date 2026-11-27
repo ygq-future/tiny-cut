@@ -2495,15 +2495,18 @@ func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, waveTop, waveH, laneTop, c
 	waveH = min(theme.Spacing.TimelineWaveformHeight, max(r.H-rulerH-40, 0))
 	scrollReserve := theme.Spacing.TimelineScrollbarHeight
 	trackAvail := max(r.H-rulerH-waveH-scrollReserve, 0)
+	padTop := theme.Spacing.TimelineTrackPadTop
+	padBottom := theme.Spacing.TimelineTrackPadBottom
 	clipH = clampFloat32(
-		trackAvail-2*theme.Spacing.TimelineTrackPadY,
+		trackAvail-padTop-padBottom,
 		theme.Spacing.TimelineClipMinHeight,
 		theme.Spacing.TimelineClipMaxHeight,
 	)
 	if trackAvail < clipH+8 {
 		clipH = max(trackAvail-8, 20)
 	}
-	laneTop = waveTop + waveH + max((trackAvail-clipH)*0.5, 4)
+	slack := trackAvail - clipH - padTop - padBottom
+	laneTop = waveTop + waveH + max(padTop+slack*0.5, min(padTop, (trackAvail-clipH)*0.5))
 	return rulerH, waveTop, waveH, laneTop, clipH
 }
 

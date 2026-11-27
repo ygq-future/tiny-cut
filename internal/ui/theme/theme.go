@@ -97,43 +97,46 @@ type TypographyTokens struct {
 
 // SpacingTokens defines centralized layout spacing and chrome dimensions in DIPs.
 type SpacingTokens struct {
-	XS                              float32
-	SM                              float32
-	MD                              float32
-	LG                              float32
-	XL                              float32
-	TitleBarHeight                  float32
-	TooltipOffset                   float32
-	TooltipPadY                     float32
-	TooltipPadX                     float32
-	KbdPadY                         float32
-	KbdPadX                         float32
-	ModalMaxWidth                   float32
-	CardMaxWidth                    float32
-	SidebarDefaultWidth             float32
-	SidebarMinWidth                 float32
-	SidebarMaxWidth                 float32
-	ConfirmListMaxHeight            float32
-	TimelineDefaultHeight           float32
-	TimelineMinHeight               float32
-	PreviewMinHeight                float32
-	SplitHandleGrip                 float32
-	ThumbWidth                      float32
-	ThumbHeight                     float32
-	StatusDotSize                   float32
-	EmptyIconSize                   float32
-	ThumbIconSize                   float32
-	CardInfoGap                     float32
-	BadgePadY                       float32
-	BadgePadX                       float32
-	CountBadgePadY                  float32
-	CountBadgePadX                  float32
-	SpinnerSizeSM                   float32
-	SpinnerSizeMD                   float32
-	ProgressBarHeight               float32
-	TimelineToolbarHeight           float32
-	TimelineRulerHeight             float32
-	TimelineTrackPadY               float32
+	XS                    float32
+	SM                    float32
+	MD                    float32
+	LG                    float32
+	XL                    float32
+	TitleBarHeight        float32
+	TooltipOffset         float32
+	TooltipPadY           float32
+	TooltipPadX           float32
+	KbdPadY               float32
+	KbdPadX               float32
+	ModalMaxWidth         float32
+	CardMaxWidth          float32
+	SidebarDefaultWidth   float32
+	SidebarMinWidth       float32
+	SidebarMaxWidth       float32
+	ConfirmListMaxHeight  float32
+	TimelineDefaultHeight float32
+	TimelineMinHeight     float32
+	PreviewMinHeight      float32
+	SplitHandleGrip       float32
+	ThumbWidth            float32
+	ThumbHeight           float32
+	StatusDotSize         float32
+	EmptyIconSize         float32
+	ThumbIconSize         float32
+	CardInfoGap           float32
+	BadgePadY             float32
+	BadgePadX             float32
+	CountBadgePadY        float32
+	CountBadgePadX        float32
+	SpinnerSizeSM         float32
+	SpinnerSizeMD         float32
+	ProgressBarHeight     float32
+	TimelineToolbarHeight float32
+	TimelineRulerHeight   float32
+	// TimelineTrackPadTop is tighter than TimelineTrackPadBottom because the
+	// waveform above the clip lane is non-interactive and visually light.
+	TimelineTrackPadTop             float32
+	TimelineTrackPadBottom          float32
 	TimelineClipMinHeight           float32
 	TimelineClipMaxHeight           float32
 	TimelineWaveformHeight          float32
@@ -214,12 +217,12 @@ var Spacing = SpacingTokens{
 	KbdPadX:                         5,
 	ModalMaxWidth:                   540,
 	CardMaxWidth:                    480,
-	SidebarDefaultWidth:             320,
-	SidebarMinWidth:                 280,
+	SidebarDefaultWidth:             300,
+	SidebarMinWidth:                 300,
 	SidebarMaxWidth:                 520,
 	ConfirmListMaxHeight:            200,
-	TimelineDefaultHeight:           200,
-	TimelineMinHeight:               200,
+	TimelineDefaultHeight:           194,
+	TimelineMinHeight:               194,
 	PreviewMinHeight:                200,
 	SplitHandleGrip:                 6,
 	ThumbWidth:                      80,
@@ -237,7 +240,8 @@ var Spacing = SpacingTokens{
 	ProgressBarHeight:               4,
 	TimelineToolbarHeight:           32,
 	TimelineRulerHeight:             26,
-	TimelineTrackPadY:               10,
+	TimelineTrackPadTop:             4,
+	TimelineTrackPadBottom:          10,
 	TimelineClipMinHeight:           56,
 	TimelineClipMaxHeight:           96,
 	TimelineWaveformHeight:          20,
@@ -263,8 +267,8 @@ var Spacing = SpacingTokens{
 	UpdateNotesMaxHeight:            96,
 	SettingsModalChromeReserve:      96,
 	SettingsModalMinBodyHeight:      240,
-	RecentPopoverWidth:              340,
-	RecentPopoverMaxHeight:          320,
+	RecentPopoverWidth:              280,
+	RecentPopoverMaxHeight:          260,
 }
 
 // Radius is the single source of truth for corner radii.
