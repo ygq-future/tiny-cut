@@ -537,3 +537,109 @@ func TestShellUI_TitleBarVerticalCenteringAndTooltips(t *testing.T) {
 		t.Fatalf("expected Save titlebar tooltip %q + Ctrl+S, got texts %q", wantTip, tester.Texts())
 	}
 }
+
+func TestShellUI_ClearUnusedCachePreservesActiveWaveformFile(t *testing.T) {
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	waveDir := filepath.Join(cacheDir, "waveforms")
+	srcDir := t.TempDir()
+	if err := os.MkdirAll(waveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srcVideo := filepath.Join(srcDir, "clip.mp4")
+	if err := os.WriteFile(srcVideo, []byte("src"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orphanWave := filepath.Join(waveDir, "orphan.wf")
+	if err := media.SaveWaveformCache(orphanWave, media.Waveform{
+		Path:     orphanWave,
+		Peaks:    []uint8{10, 20, 30},
+		HasAudio: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 5 * time.Second,
+				HasAudio: true, Health: media.HealthNative,
+			}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		AppVersion:    "0.1.0",
+		DataRoot:      dataRoot,
+		CacheDir:      cacheDir,
+		SettingsPath:  settings.FilePath(dataRoot),
+		Initial:       settings.Default(),
+		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:          pool,
+		DetectEncoder: func(context.Context, string) string { return "libx264" },
+		OpenVideo:     stubPreviewOpener,
+		WaveformExtract: func(_ context.Context, _, _, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
+			wf := media.Waveform{
+				Path:     destPath,
+				Peaks:    make([]uint8, bucketCount),
+				HasAudio: true,
+			}
+			if err := media.SaveWaveformCache(destPath, wf); err != nil {
+				return media.Waveform{}, err
+			}
+			return wf, nil
+		},
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths([]string{srcVideo}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !shell.Timeline().AppendAsset(pool.Snapshot()[0].ID) {
+		t.Fatal("failed to append clip")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(shell.Timeline().ActiveWaveformPaths()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for active waveform path")
+		}
+		time.Sleep(15 * time.Millisecond)
+		tester.Frame()
+	}
+	activeWave := shell.Timeline().ActiveWaveformPaths()[0]
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyComma)
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeySettingsClearCache)); err != nil {
+		t.Fatalf("click clear cache failed: %v", err)
+	}
+
+	if _, err := os.Stat(activeWave); err != nil {
+		t.Fatalf("expected active waveform cache %q to be preserved, got err=%v", activeWave, err)
+	}
+	if _, err := os.Stat(orphanWave); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphan waveform cache to be deleted, got err=%v", err)
+	}
+}

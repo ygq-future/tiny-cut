@@ -30,10 +30,10 @@ As vertical slices in [docs/tasks/tiny-cut-v1.md](tasks/tiny-cut-v1.md) are impl
 - `internal/i18n`: Strongly-typed localization keys (`zh-CN`, `en-US`, system auto-detect) enforced as SSOT with test-verified key parity.
 - `internal/applog`: Size-based rolling diagnostic log writer (`tiny-cut.log` + backups), fatal crash output capture (`runtime/debug.SetCrashOutput` archived as `crash-*.log`), dirty-exit detection, panic recovery, and UI-thread freeze watchdog under `<AppDataDir>\logs\`.
 - `internal/updater`: Pure-Go GitHub Releases (`ygq-future/tiny-cut`) SemVer update checker, SHA-256 checksum & PE/`--version` verifier, and atomic in-place `.exe` swap + relaunch handoff for both standard and portable distributions.
-- `internal/media`: FFmpeg/ffprobe discovery (`PATH` -> `<exe-dir>\bin\` -> `<AppDataDir>\bin\`) & built-in one-click essentials downloader, `ffprobe` inspection, VFR/compatibility diagnosis, thumbnail extraction, remux/CFR preprocessing, and single-standard anti-freeze export pipeline.
+- `internal/media`: FFmpeg/ffprobe discovery (`PATH` -> `<exe-dir>\bin\` -> `<AppDataDir>\bin\`) & built-in one-click essentials downloader, `ffprobe` inspection, VFR/compatibility diagnosis, thumbnail/filmstrip/audio-waveform extraction, full-resolution frame snapshot capture, remux/CFR preprocessing, and single-standard anti-freeze export pipeline.
 - `internal/timeline`: Single magnetic timeline domain model, In/Out trim, split, ripple trim, reorder, and 100-step undo/redo state machine.
 - `internal/project`: Lightweight `.tinycut.json` serialization and debounced atomic `autosave.json` crash recovery.
-- `internal/ui`: MyGo native GPU layout (`internal/ui/theme` centralized light/dark tokens & typography, immersive `TitleBarHidden` chrome, settings/about/update panel, left media bin, center `ui/video` preview, bottom `ui.Canvas` timeline with 120–180ms transition animations).
+- `internal/ui`: MyGo native GPU layout (`internal/ui/theme` centralized light/dark tokens & typography, immersive `TitleBarHidden` chrome, settings/about/update panel, left media bin, center `ui/video` preview with full-res snapshot action, bottom `ui.Canvas` timeline with synchronized read-only audio waveform lane and 120–180ms transition animations).
 
 ## Core Invariants
 

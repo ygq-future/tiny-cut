@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -117,6 +118,15 @@ func (p *mfPreviewPlayer) Size() (w, h int)                 { return p.vp.Size()
 func (p *mfPreviewPlayer) Close()                           { p.vp.Close() }
 func (p *mfPreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return p.vp }
 
+// SnapshotSource identifies the active video file and source timestamp for frame snapshot capture.
+type SnapshotSource struct {
+	VideoPath  string
+	SourcePath string
+	Name       string
+	Timestamp  time.Duration
+	Duration   time.Duration
+}
+
 // PreviewConfig configures a PreviewState controller.
 type PreviewConfig struct {
 	Pool                 *media.Pool
@@ -129,6 +139,8 @@ type PreviewConfig struct {
 	OnRelocateAsset      func(assetID string)
 	OnRemoveMissingClip  func(clipID string)
 	OnRemoveMissingAsset func(assetID string)
+	OnSnapshot           func()
+	IsSnapshotBusy       func() bool
 }
 
 type playerSlot struct {
@@ -154,6 +166,8 @@ type PreviewState struct {
 	onRelocateAsset      func(assetID string)
 	onRemoveMissingClip  func(clipID string)
 	onRemoveMissingAsset func(assetID string)
+	onSnapshot           func()
+	isSnapshotBusy       func() bool
 	mu                   sync.Mutex
 	mode                 PreviewMode
 	assetID              string
@@ -204,6 +218,8 @@ func NewPreviewState(cfg PreviewConfig) *PreviewState {
 		onRelocateAsset:      cfg.OnRelocateAsset,
 		onRemoveMissingClip:  cfg.OnRemoveMissingClip,
 		onRemoveMissingAsset: cfg.OnRemoveMissingAsset,
+		onSnapshot:           cfg.OnSnapshot,
+		isSnapshotBusy:       cfg.IsSnapshotBusy,
 		mode:                 PreviewModeTrack,
 		volume:               1.0,
 		rate:                 1.0,
@@ -328,6 +344,80 @@ func (s *PreviewState) ActiveAssetID() string {
 		return ""
 	}
 	return s.assetID
+}
+
+// CurrentSnapshotSource resolves the active video path and source timestamp for a full-res snapshot.
+func (s *PreviewState) CurrentSnapshotSource() (SnapshotSource, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.pool == nil {
+		return SnapshotSource{}, false
+	}
+
+	var assetID string
+	var ts time.Duration
+	if s.mode == PreviewModeAsset {
+		assetID = s.assetID
+		ts = s.assetPos
+		if s.playing && s.active != nil && s.active.assetID == assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
+			ts = s.active.player.Position()
+		}
+	} else {
+		if s.timeline == nil || s.timeline.ClipCount() == 0 {
+			return SnapshotSource{}, false
+		}
+		loc, ok := s.timeline.MapTimelineToClip(s.timeline.Playhead())
+		if !ok {
+			return SnapshotSource{}, false
+		}
+		assetID = loc.Clip.AssetID
+		ts = loc.SourceTime
+	}
+
+	a, ok := s.pool.AssetByID(assetID)
+	if !ok || a.IsMissing() || !assetEligibleForTimeline(a) {
+		return SnapshotSource{}, false
+	}
+	effPath := a.EffectivePath()
+	if strings.TrimSpace(effPath) == "" {
+		return SnapshotSource{}, false
+	}
+	if ts < 0 {
+		ts = 0
+	}
+	if a.Probe.Duration > 0 && ts > a.Probe.Duration {
+		ts = a.Probe.Duration
+	}
+	srcPath := a.Path
+	if strings.TrimSpace(srcPath) == "" {
+		srcPath = effPath
+	}
+	return SnapshotSource{
+		VideoPath:  effPath,
+		SourcePath: srcPath,
+		Name:       a.Name,
+		Timestamp:  ts,
+		Duration:   a.Probe.Duration,
+	}, true
+}
+
+// SnapshotBusy reports whether a background frame snapshot operation is currently running.
+func (s *PreviewState) SnapshotBusy() bool {
+	s.mu.Lock()
+	fn := s.isSnapshotBusy
+	s.mu.Unlock()
+	return fn != nil && fn()
+}
+
+// TriggerSnapshot invokes the configured snapshot capture callback for the active preview frame.
+func (s *PreviewState) TriggerSnapshot() {
+	s.mu.Lock()
+	closed := s.closed
+	fn := s.onSnapshot
+	s.mu.Unlock()
+	if !closed && fn != nil {
+		fn()
+	}
 }
 
 // CurrentTime returns the current position and total duration for the active preview mode.

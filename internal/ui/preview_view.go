@@ -66,6 +66,9 @@ func RenderPreview(
 		if c.Shortcut(mygoui.Ctrl, mygoui.KeyDown) {
 			s.StepRate(-1)
 		}
+		if c.Shortcut(mygoui.Shift, mygoui.KeyS) && !c.ShortcutRepeated() {
+			s.TriggerSnapshot()
+		}
 	}
 
 	mode := s.Mode()
@@ -554,8 +557,20 @@ func renderPreviewControlBar(
 
 			mygoui.Box(c).Grow(1)
 
-			// Right: playback speed selector, mute toggle, volume slider, tabular volume percentage
+			// Right: snapshot, playback speed selector, mute toggle, volume slider, tabular volume percentage
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+				transportIconButton(c, pal, "preview-snapshot",
+					i18n.T(lang, i18n.KeyPreviewSnapshot),
+					i18n.T(lang, i18n.KeyTooltipPreviewSnapshot),
+					"Shift+S",
+					false, !enabled || s.SnapshotBusy(),
+					func() { s.TriggerSnapshot() },
+					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
+						drawSnapshotIcon(p, r, fg)
+					})
+
+				mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
+
 				renderPlaybackSpeedControl(c, s, pal, lang, rate)
 
 				muteLabel := i18n.T(lang, i18n.KeyPreviewMute)
@@ -959,4 +974,19 @@ func drawVolumeIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color, muted boo
 		{cx + 6.6, cy},
 		{cx + 4.8, cy + 4.5},
 	}, 1.3, fg)
+}
+
+func drawSnapshotIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	body := mygoui.Rect{X: cx - 6.5, Y: cy - 3.5, W: 13, H: 8.5}
+	p.Stroke(body, fg, 1.5, 1.3)
+	bump := (&mygoui.Path{}).
+		MoveTo(cx-2.8, cy-3.5).
+		LineTo(cx-1.8, cy-5.5).
+		LineTo(cx+1.8, cy-5.5).
+		LineTo(cx+2.8, cy-3.5).
+		Close()
+	p.FillPath(bump, fg)
+	p.Stroke(mygoui.Rect{X: cx - 2.4, Y: cy - 1.6, W: 4.8, H: 4.8}, fg, 2.4, 1.3)
 }

@@ -1580,3 +1580,174 @@ func TestTimeline_ToolbarDisabledTooltipAndShortcuts(t *testing.T) {
 		t.Fatalf("expected disabled Split button tooltip %q + S, got texts %q", wantTip, tester.Texts())
 	}
 }
+
+func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
+	// 1. Verify ruler-attached half-wave band sits flush under ruler above video lane.
+	for _, h := range []float32{167, 280, 120} {
+		rulerH, waveTop, waveH, laneTop, clipH := computeTrackLaneGeometry(mygoui.Rect{W: 960, H: h})
+		if waveTop != rulerH {
+			t.Fatalf("h=%v: expected waveTop (%v) == rulerH (%v) flush beneath ruler", h, waveTop, rulerH)
+		}
+		if waveH <= 0 || clipH <= 0 {
+			t.Fatalf("h=%v: expected positive waveH (%v) and clipH (%v)", h, waveH, clipH)
+		}
+		if laneTop < waveTop+waveH {
+			t.Fatalf("h=%v: laneTop (%v) overlapped waveform strip bottom (%v)", h, laneTop, waveTop+waveH)
+		}
+		if laneTop+clipH > h {
+			t.Fatalf("h=%v: clip lane bottom (%v) exceeded canvas height (%v)", h, laneTop+clipH, h)
+		}
+	}
+
+	srcDir := t.TempDir()
+	cacheDir := t.TempDir()
+	pVoice := filepath.Join(srcDir, "voice.mp4")
+	pSilent := filepath.Join(srcDir, "silent.mp4")
+	for _, p := range []string{pVoice, pSilent} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	extractCalls := 0
+	var shell *ShellState
+
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			hasAudio := filepath.Base(filePath) == "voice.mp4"
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second,
+				HasAudio: hasAudio, Health: media.HealthNative,
+			}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    cacheDir,
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+		OpenVideo:   stubPreviewOpener,
+		WaveformExtract: func(_ context.Context, _, videoPath, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
+			mu.Lock()
+			extractCalls++
+			mu.Unlock()
+			peaks := make([]uint8, bucketCount)
+			for i := range peaks {
+				if i%4 == 0 {
+					peaks[i] = 220
+				} else {
+					peaks[i] = 90
+				}
+			}
+			wf := media.Waveform{
+				Path:     destPath,
+				Peaks:    peaks,
+				HasAudio: filepath.Base(videoPath) == "voice.mp4",
+			}
+			if err := media.SaveWaveformCache(destPath, wf); err != nil {
+				return media.Waveform{}, err
+			}
+			return wf, nil
+		},
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths([]string{pVoice, pSilent}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var voiceID, silentID string
+	for _, a := range pool.Snapshot() {
+		if a.Name == "voice.mp4" {
+			voiceID = a.ID
+		} else {
+			silentID = a.ID
+		}
+	}
+	if !shell.Timeline().AppendAsset(voiceID) || !shell.Timeline().AppendAsset(silentID) {
+		t.Fatal("failed to append clips")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(shell.Timeline().ActiveWaveformPaths()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for async waveform extraction")
+		}
+		time.Sleep(15 * time.Millisecond)
+		tester.Frame()
+	}
+
+	mu.Lock()
+	calls := extractCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected 1 waveform extraction (silent.mp4 has HasAudio=false), got %d", calls)
+	}
+
+	// Clicking in the ruler-attached waveform strip scrubs the playhead while preserving selected clip.
+	selBefore := shell.Timeline().SelectedClipIDs()
+	if len(selBefore) == 0 {
+		t.Fatal("expected last appended clip to be selected")
+	}
+	canvasBounds, _, _ := shell.Timeline().TrackLaneVerticalSpan()
+	rulerH, waveTop, waveH, _, _ := computeTrackLaneGeometry(mygoui.Rect{W: canvasBounds.W, H: canvasBounds.H})
+	_ = rulerH
+	vp := shell.Timeline().DisplayViewport()
+	waveClickX := canvasBounds.X + float32(vp.TimeToX(5*time.Second))
+	waveClickY := canvasBounds.Y + waveTop + waveH*0.5
+	tester.ClickAt(waveClickX, waveClickY)
+	tester.Frame()
+
+	if diff := math.Abs((shell.Timeline().Playhead() - 5*time.Second).Seconds()); diff > 0.25 {
+		t.Fatalf("expected clicking audio waveform lane to scrub playhead to ~5s, got %v", shell.Timeline().Playhead())
+	}
+	if selAfter := shell.Timeline().SelectedClipIDs(); !slices.Equal(selAfter, selBefore) {
+		t.Fatalf("expected clicking audio lane to preserve selection %v, got %v", selBefore, selAfter)
+	}
+
+	// InvalidateWaveform drops cached entry and triggers re-extraction on next frame.
+	shell.Timeline().InvalidateWaveform(pVoice)
+	tester.Frame()
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		c := extractCalls
+		mu.Unlock()
+		if c >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for waveform re-extraction after InvalidateWaveform")
+		}
+		time.Sleep(15 * time.Millisecond)
+		tester.Frame()
+	}
+
+	shell.Timeline().ResetWaveformCache()
+	if got := len(shell.Timeline().ActiveWaveformPaths()); got != 0 {
+		t.Fatalf("expected 0 active waveform paths after ResetWaveformCache, got %d", got)
+	}
+}

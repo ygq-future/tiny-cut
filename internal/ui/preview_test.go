@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -1296,5 +1297,241 @@ func TestPreview_TransportButtonTooltipAndShortcut(t *testing.T) {
 	wantTip := i18n.T(i18n.LangZhCN, i18n.KeyTooltipPreviewPlay)
 	if !tester.HasText(wantTip) || !tester.HasText("Space") {
 		t.Fatalf("expected Play button tooltip %q + Space even when disabled, got texts %q", wantTip, tester.Texts())
+	}
+}
+
+func TestPreview_SnapshotSourceAndCaptureFlow(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := t.TempDir()
+	pA := filepath.Join(srcDir, "alpha.mp4")
+	if err := os.WriteFile(pA, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	factory := newFakePlayerFactory(map[string]time.Duration{"alpha.mp4": 20 * time.Second}, true)
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 20 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	var (
+		mu             sync.Mutex
+		pickedDefaults []string
+		capturedReqs   []media.SnapshotRequest
+		revealedPaths  []string
+		openedPaths    []string
+		nextReturnPath = filepath.Join(srcDir, "shot_01.png")
+		captureErr     error
+	)
+
+	shell = NewShellState(ShellConfig{
+		DataRoot:    t.TempDir(),
+		CacheDir:    cacheDir,
+		Initial:     settings.Default(),
+		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:        pool,
+		OpenVideo:   factory.open,
+		PickSaveSnapshot: func(defaultPath string) (string, error) {
+			mu.Lock()
+			pickedDefaults = append(pickedDefaults, defaultPath)
+			ret := nextReturnPath
+			mu.Unlock()
+			return ret, nil
+		},
+		RunSnapshot: func(_ context.Context, req media.SnapshotRequest) (media.SnapshotResult, error) {
+			mu.Lock()
+			capturedReqs = append(capturedReqs, req)
+			err := captureErr
+			mu.Unlock()
+			if err != nil {
+				return media.SnapshotResult{}, err
+			}
+			return media.SnapshotResult{
+				OutputPath: req.OutputPath,
+				FileSize:   1024,
+				Width:      1920,
+				Height:     1080,
+			}, nil
+		},
+		RevealFile: func(path string) error {
+			mu.Lock()
+			revealedPaths = append(revealedPaths, path)
+			mu.Unlock()
+			return nil
+		},
+		PlayFile: func(path string) error {
+			mu.Lock()
+			openedPaths = append(openedPaths, path)
+			mu.Unlock()
+			return nil
+		},
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths([]string{pA}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	idA := assetIDByBaseName(pool, "alpha.mp4")
+
+	// Empty timeline has no snapshot source.
+	if _, ok := shell.Preview().CurrentSnapshotSource(); ok {
+		t.Fatal("expected no snapshot source on empty timeline")
+	}
+
+	if !shell.Timeline().AppendAsset(idA) {
+		t.Fatal("failed to append alpha.mp4")
+	}
+	clipID := shell.Timeline().Clips()[0].ID
+	if !shell.Timeline().TrimClipLeft(clipID, 4*time.Second, time.Now(), false) {
+		t.Fatal("failed to trim left")
+	}
+	shell.Preview().BeginTrackScrub(3*time.Second, time.Now())
+	shell.Preview().EndTrackScrub(3*time.Second, time.Now())
+
+	src, ok := shell.Preview().CurrentSnapshotSource()
+	if !ok || src.VideoPath != pA || src.Timestamp != 7*time.Second {
+		t.Fatalf("expected track snapshot source at 7s (4s In + 3s playhead), got ok=%v src=%+v", ok, src)
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Start playback, then click the Snapshot transport button -> must pause preview and capture frame.
+	shell.Preview().Play()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected preview playing before snapshot")
+	}
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewSnapshot)); err != nil {
+		t.Fatalf("click snapshot button failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(capturedReqs)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for RunSnapshot call")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if shell.Preview().Playing() {
+		t.Fatal("expected snapshot action to pause active playback")
+	}
+	mu.Lock()
+	defPath := pickedDefaults[0]
+	req := capturedReqs[0]
+	mu.Unlock()
+	if filepath.Dir(defPath) != srcDir || filepath.Ext(defPath) != ".png" {
+		t.Fatalf("expected default snapshot path in %q with .png ext, got %q", srcDir, defPath)
+	}
+	if req.VideoPath != pA || req.OutputPath != filepath.Join(srcDir, "shot_01.png") || req.Timestamp != 7*time.Second {
+		t.Fatalf("unexpected snapshot request: %+v", req)
+	}
+
+	// Banner shows saved notice with Reveal and Open Image buttons.
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+	wantNotice := i18n.Tf(i18n.LangZhCN, i18n.KeySnapshotSavedNotice, "shot_01.png")
+	if !tester.HasText(wantNotice) {
+		t.Fatalf("expected snapshot saved notice %q, got texts %v", wantNotice, tester.Texts())
+	}
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeySnapshotReveal)); err != nil {
+		t.Fatalf("click reveal snapshot failed: %v", err)
+	}
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeySnapshotOpen)); err != nil {
+		t.Fatalf("click open snapshot failed: %v", err)
+	}
+	mu.Lock()
+	gotRevealed := append([]string(nil), revealedPaths...)
+	gotOpened := append([]string(nil), openedPaths...)
+	mu.Unlock()
+	if len(gotRevealed) != 1 || gotRevealed[0] != filepath.Join(srcDir, "shot_01.png") {
+		t.Fatalf("expected RevealFile called with saved snapshot path, got %v", gotRevealed)
+	}
+	if len(gotOpened) != 1 || gotOpened[0] != filepath.Join(srcDir, "shot_01.png") {
+		t.Fatalf("expected PlayFile called with saved snapshot path, got %v", gotOpened)
+	}
+
+	// Switch to Asset Mode, scrub to 12s, and trigger via Shift+S shortcut with .jpg output.
+	shell.Preview().EnterAssetMode(idA)
+	shell.Preview().ScrubAsset(12*time.Second, time.Now(), true)
+	mu.Lock()
+	nextReturnPath = filepath.Join(srcDir, "shot_02.jpg")
+	mu.Unlock()
+
+	tester.Frame()
+	tester.Key(mygoui.Shift, mygoui.KeyS)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(capturedReqs)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for Shift+S snapshot capture")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	req2 := capturedReqs[1]
+	mu.Unlock()
+	if req2.Timestamp != 12*time.Second || req2.OutputPath != filepath.Join(srcDir, "shot_02.jpg") {
+		t.Fatalf("unexpected Asset Mode snapshot request: %+v", req2)
+	}
+
+	// Error case shows localized failure banner without Reveal/Open action buttons.
+	mu.Lock()
+	captureErr = errors.New("disk full")
+	nextReturnPath = filepath.Join(srcDir, "shot_03.png")
+	mu.Unlock()
+	tester.Key(mygoui.Shift, mygoui.KeyS)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(capturedReqs)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for failed snapshot attempt")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeySnapshotErrFailed, "disk full")) {
+		t.Fatalf("expected snapshot error notice, got texts %v", tester.Texts())
+	}
+	if _, hasReveal := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeySnapshotReveal)); hasReveal {
+		t.Fatal("did not expect Reveal button on failed snapshot notice")
 	}
 }

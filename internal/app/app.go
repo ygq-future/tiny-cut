@@ -374,6 +374,27 @@ func Run() error {
 				},
 			})
 		})
+		shell.SetPickSaveSnapshot(func(defaultPath string) (string, error) {
+			watchdog.Pause()
+			defer watchdog.Resume()
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent:            win,
+				Title:             i18n.T(lang, i18n.KeySnapshotSaveDialogTitle),
+				DefaultPath:       defaultPath,
+				CreateDirectories: true,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeySnapshotFilterPNG),
+						Extensions: []string{"png"},
+					},
+					{
+						Name:       i18n.T(lang, i18n.KeySnapshotFilterJPEG),
+						Extensions: []string{"jpg", "jpeg"},
+					},
+				},
+			})
+		})
 		shell.SetPickOpenProject(func(defaultDir string) (string, error) {
 			watchdog.Pause()
 			defer watchdog.Resume()

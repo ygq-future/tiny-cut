@@ -51,8 +51,11 @@ type ShellConfig struct {
 	CalcCacheSize     func(dir string) (int64, error)
 	ClearCache        func(dir string) error
 	FilmstripExtract  media.FilmstripExtractFunc
+	WaveformExtract   media.WaveformExtractFunc
 	OpenVideo         PreviewPlayerOpener
 	PickSavePath      func(defaultPath string) (string, error)
+	PickSaveSnapshot  func(defaultPath string) (string, error)
+	RunSnapshot       media.SnapshotFunc
 	RevealFile        func(path string) error
 	PlayFile          func(path string) error
 	RunExport         func(ctx context.Context, req media.ExportRequest, onProgress func(media.ExportProgress)) (media.ExportResult, error)
@@ -105,9 +108,13 @@ type ShellState struct {
 	recoveredMissing        int
 	projectNotice           localizedMsg
 	projectNoticeDanger     bool
+	projectNoticeActionPath string
 	pickOpenProject         func(defaultDir string) (string, error)
 	pickSaveProject         func(defaultPath string) (string, error)
 	pickRelocateFile        func(defaultDir string) (string, error)
+	pickSaveSnapshot        func(defaultPath string) (string, error)
+	runSnapshot             media.SnapshotFunc
+	snapshotBusy            bool
 	onMinimize              func()
 	onToggleMax             func()
 	isMaximized             func() bool
@@ -128,6 +135,9 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if cfg.DetectEncoder == nil {
 		cfg.DetectEncoder = media.DetectBestEncoder
 	}
+	if cfg.RunSnapshot == nil {
+		cfg.RunSnapshot = media.CaptureSnapshot
+	}
 	autosavePath := strings.TrimSpace(cfg.AutosavePath)
 	if autosavePath == "" && strings.TrimSpace(cfg.DataRoot) != "" {
 		autosavePath = project.AutosavePath(cfg.DataRoot)
@@ -142,6 +152,8 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		pickOpenProject:  cfg.PickOpenProject,
 		pickSaveProject:  cfg.PickSaveProject,
 		pickRelocateFile: cfg.PickRelocateFile,
+		pickSaveSnapshot: cfg.PickSaveSnapshot,
+		runSnapshot:      cfg.RunSnapshot,
 		onMinimize:       cfg.OnMinimize,
 		onToggleMax:      cfg.OnToggleMaximize,
 		isMaximized:      cfg.IsMaximized,
@@ -171,6 +183,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	onSourceReplaced := func(assetID string, effectivePath string) {
 		if s.timeline != nil {
 			s.timeline.InvalidateFilmstrip(effectivePath)
+			s.timeline.InvalidateWaveform(effectivePath)
 		}
 		if s.preview != nil {
 			s.preview.OnSourceReplaced(assetID, effectivePath)
@@ -196,6 +209,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		CacheDir:         cfg.CacheDir,
 		GetBinaries:      s.Binaries,
 		FilmstripExtract: cfg.FilmstripExtract,
+		WaveformExtract:  cfg.WaveformExtract,
 		OnClipsChanged: func() {
 			s.syncTimelineRefCounts()
 			if s.preview != nil {
@@ -305,6 +319,8 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		OnRemoveMissingAsset: func(assetID string) {
 			s.removeAssetsAndClips([]string{assetID})
 		},
+		OnSnapshot:     s.TriggerSnapshot,
+		IsSnapshotBusy: s.SnapshotBusy,
 	})
 	s.mediaBin = NewMediaBinState(MediaBinConfig{
 		Pool:      pool,
@@ -601,6 +617,138 @@ func (s *ShellState) SetPickRelocateFile(fn func(defaultDir string) (string, err
 	s.mu.Unlock()
 }
 
+// SetPickSaveSnapshot registers the native save-file dialog callback for frame snapshots.
+func (s *ShellState) SetPickSaveSnapshot(fn func(defaultPath string) (string, error)) {
+	s.mu.Lock()
+	s.pickSaveSnapshot = fn
+	s.mu.Unlock()
+}
+
+// SnapshotBusy reports whether a frame snapshot capture is currently running.
+func (s *ShellState) SnapshotBusy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotBusy
+}
+
+// TriggerSnapshot pauses preview, prompts for a destination image path, and captures the active frame.
+func (s *ShellState) TriggerSnapshot() {
+	if s.SnapshotBusy() {
+		return
+	}
+	if s.preview != nil {
+		s.preview.Pause()
+	}
+
+	var (
+		snapSrc SnapshotSource
+		ok      bool
+	)
+	if s.preview != nil {
+		snapSrc, ok = s.preview.CurrentSnapshotSource()
+	}
+	if !ok {
+		s.mu.Lock()
+		s.projectNotice = localizedMsg{key: i18n.KeySnapshotErrNoSource}
+		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
+		s.mu.Unlock()
+		s.Invalidate()
+		return
+	}
+
+	ffmpegPath := strings.TrimSpace(s.Binaries().FFmpeg)
+	if ffmpegPath == "" {
+		s.mu.Lock()
+		s.projectNotice = localizedMsg{key: i18n.KeySnapshotErrNoFFmpeg}
+		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
+		s.mu.Unlock()
+		s.Invalidate()
+		return
+	}
+
+	s.mu.Lock()
+	picker := s.pickSaveSnapshot
+	st := s.current
+	s.mu.Unlock()
+	if picker == nil {
+		return
+	}
+
+	dir := ResolveDefaultExportDir(st.DefaultExportDir, st.LastExportDir, snapSrc.SourcePath, s.cfg.DataRoot)
+	defaultPath := media.NextSnapshotFilePath(dir, time.Now())
+
+	go func() {
+		chosen, err := picker(defaultPath)
+		if err != nil || strings.TrimSpace(chosen) == "" {
+			return
+		}
+		_ = s.CaptureSnapshotToPath(snapSrc, chosen)
+	}()
+}
+
+// CaptureSnapshotToPath captures src at its timestamp into destPath and updates the top status banner.
+func (s *ShellState) CaptureSnapshotToPath(src SnapshotSource, destPath string) error {
+	ffmpegPath := strings.TrimSpace(s.Binaries().FFmpeg)
+	if ffmpegPath == "" {
+		err := errors.New("ffmpeg is not available")
+		s.mu.Lock()
+		s.projectNotice = localizedMsg{key: i18n.KeySnapshotErrNoFFmpeg}
+		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
+		s.mu.Unlock()
+		s.Invalidate()
+		return err
+	}
+
+	dest := media.EnsureSnapshotExtension(destPath)
+	if dest == "" {
+		return errors.New("snapshot output path is empty")
+	}
+
+	s.mu.Lock()
+	if s.snapshotBusy {
+		s.mu.Unlock()
+		return errors.New("snapshot capture already in progress")
+	}
+	s.snapshotBusy = true
+	runFn := s.runSnapshot
+	s.mu.Unlock()
+	s.Invalidate()
+
+	defer func() {
+		s.mu.Lock()
+		s.snapshotBusy = false
+		s.mu.Unlock()
+		s.Invalidate()
+	}()
+
+	res, err := runFn(context.Background(), media.SnapshotRequest{
+		FFmpegPath: ffmpegPath,
+		VideoPath:  src.VideoPath,
+		OutputPath: dest,
+		Timestamp:  src.Timestamp,
+		Duration:   src.Duration,
+	})
+	if err != nil {
+		applog.Error("capture snapshot failed", "video", src.VideoPath, "out", dest, "err", err)
+		s.mu.Lock()
+		s.projectNotice = localizedMsg{key: i18n.KeySnapshotErrFailed, args: []any{err.Error()}}
+		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
+		s.mu.Unlock()
+		return err
+	}
+
+	s.mu.Lock()
+	s.projectNotice = localizedMsg{key: i18n.KeySnapshotSavedNotice, args: []any{filepath.Base(res.OutputPath)}}
+	s.projectNoticeDanger = false
+	s.projectNoticeActionPath = res.OutputPath
+	s.mu.Unlock()
+	return nil
+}
+
 // ProjectPath returns the currently associated .tinycut.json file path, or "" if untitled.
 func (s *ShellState) ProjectPath() string {
 	s.mu.Lock()
@@ -636,6 +784,7 @@ func (s *ShellState) DismissProjectNotice() {
 	s.mu.Lock()
 	s.projectNotice = localizedMsg{}
 	s.projectNoticeDanger = false
+	s.projectNoticeActionPath = ""
 	s.mu.Unlock()
 	s.Invalidate()
 }
@@ -725,6 +874,7 @@ func (s *ShellState) SaveProjectToPath(path string) error {
 		s.mu.Lock()
 		s.projectNotice = localizedMsg{key: i18n.KeyProjectErrSave, args: []any{err.Error()}}
 		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
 		s.mu.Unlock()
 		s.Invalidate()
 		return err
@@ -737,6 +887,7 @@ func (s *ShellState) SaveProjectToPath(path string) error {
 	s.recoveredMissing = 0
 	s.projectNotice = localizedMsg{key: i18n.KeyProjectSavedNotice, args: []any{project.DisplayName(target)}}
 	s.projectNoticeDanger = false
+	s.projectNoticeActionPath = ""
 	saver := s.autosaver
 	s.mu.Unlock()
 
@@ -765,6 +916,7 @@ func (s *ShellState) OpenProjectFile(path string) error {
 		s.mu.Lock()
 		s.projectNotice = msg
 		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
 		s.mu.Unlock()
 		s.Invalidate()
 		return err
@@ -784,6 +936,7 @@ func (s *ShellState) OpenProjectFile(path string) error {
 		s.projectNotice = localizedMsg{key: i18n.KeyProjectOpenedNotice, args: []any{project.DisplayName(absPath)}}
 		s.projectNoticeDanger = false
 	}
+	s.projectNoticeActionPath = ""
 	saver := s.autosaver
 	s.mu.Unlock()
 
@@ -809,6 +962,7 @@ func (s *ShellState) RelocateAsset(assetID, newPath string) error {
 		s.mu.Lock()
 		s.projectNotice = msg
 		s.projectNoticeDanger = true
+		s.projectNoticeActionPath = ""
 		s.mu.Unlock()
 		s.Invalidate()
 		return err
@@ -824,6 +978,7 @@ func (s *ShellState) RelocateAsset(assetID, newPath string) error {
 	s.recoveredMissing = missingRemaining
 	s.projectNotice = localizedMsg{}
 	s.projectNoticeDanger = false
+	s.projectNoticeActionPath = ""
 	s.mu.Unlock()
 
 	s.markProjectEdited()
@@ -858,6 +1013,7 @@ func (s *ShellState) ResetWorkspace() {
 	s.recoveredMissing = 0
 	s.projectNotice = localizedMsg{}
 	s.projectNoticeDanger = false
+	s.projectNoticeActionPath = ""
 	s.suppressAutosave = false
 	s.mu.Unlock()
 
@@ -1036,6 +1192,7 @@ func (s *ShellState) applyProjectDocument(doc project.Document, projectPath stri
 		s.recoveredMissing = missingCount
 		s.projectNotice = localizedMsg{}
 		s.projectNoticeDanger = false
+		s.projectNoticeActionPath = ""
 	} else {
 		s.recoveredMissing = 0
 	}
@@ -1279,6 +1436,7 @@ func (s *ShellState) UpdateBinaries(bins media.Binaries) {
 	s.mu.Unlock()
 	if bins.Ready() && tl != nil {
 		tl.ResetFilmstripCache()
+		tl.ResetWaveformCache()
 	}
 }
 
@@ -1339,6 +1497,7 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 		}
 		if s.timeline != nil {
 			active = append(active, s.timeline.ActiveFilmstripPaths()...)
+			active = append(active, s.timeline.ActiveWaveformPaths()...)
 		}
 		res, err := media.CleanUnusedCache(s.cfg.CacheDir, active)
 		if err != nil {
@@ -1361,6 +1520,7 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 	}
 	if s.timeline != nil {
 		s.timeline.ResetFilmstripCache()
+		s.timeline.ResetWaveformCache()
 	}
 	size, _ := s.cfg.CalcCacheSize(s.cfg.CacheDir)
 	s.mu.Lock()
@@ -1464,7 +1624,7 @@ func computeSidebarSplitterSpans(
 	} else {
 		canvasTop := max(bodyH-effectiveTimelineH, 0) + 1 + theme.Spacing.TimelineToolbarHeight
 		canvasH := max(effectiveTimelineH-1-theme.Spacing.TimelineToolbarHeight, 0)
-		_, lt, ch := computeTrackLaneGeometry(mygoui.Rect{H: canvasH})
+		_, _, _, lt, ch := computeTrackLaneGeometry(mygoui.Rect{H: canvasH})
 		clipTop = canvasTop + lt
 		clipBottom = clipTop + ch
 	}
@@ -2391,6 +2551,7 @@ type lastProjectBanner struct {
 	recoveredMissing int
 	notice           localizedMsg
 	noticeDanger     bool
+	actionPath       string
 }
 
 func renderProjectBanner(
@@ -2404,6 +2565,7 @@ func renderProjectBanner(
 	recoveredMissing := s.recoveredMissing
 	notice := s.projectNotice
 	noticeDanger := s.projectNoticeDanger
+	actionPath := s.projectNoticeActionPath
 	s.mu.Unlock()
 
 	visible := recovered || !notice.empty()
@@ -2419,6 +2581,7 @@ func renderProjectBanner(
 		last.recoveredMissing = recoveredMissing
 		last.notice = notice
 		last.noticeDanger = noticeDanger
+		last.actionPath = actionPath
 	}
 
 	target := float32(0)
@@ -2499,6 +2662,27 @@ func renderProjectBanner(
 				FontSize(theme.Typography.SizeXS).
 				TextColor(textColor).
 				Grow(1)
+			if !last.noticeDanger && last.actionPath != "" {
+				targetPath := last.actionPath
+				if s.cfg.RevealFile != nil {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeySnapshotReveal), components.ButtonOptions{
+						Key:     "banner-snapshot-reveal",
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSize2XS,
+					}).Clicked() && visible {
+						_ = s.cfg.RevealFile(targetPath)
+					}
+				}
+				if s.cfg.PlayFile != nil {
+					if components.Button(c, pal, i18n.T(lang, i18n.KeySnapshotOpen), components.ButtonOptions{
+						Key:     "banner-snapshot-open",
+						Variant: components.ButtonDefault,
+						Size:    components.ButtonSize2XS,
+					}).Clicked() && visible {
+						_ = s.cfg.PlayFile(targetPath)
+					}
+				}
+			}
 			if components.Button(c, pal, i18n.T(lang, i18n.KeyProjectBannerDismiss), components.ButtonOptions{
 				Variant: components.ButtonGhost,
 				Size:    components.ButtonSize2XS,

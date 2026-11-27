@@ -58,6 +58,8 @@ type Palette struct {
 	TimelineClipBorder          mygoui.Color
 	TimelineClipSelected        mygoui.Color
 	TimelineClipScrim           mygoui.Color
+	TimelineWaveformFill        mygoui.Color
+	TimelineWaveformSelected    mygoui.Color
 	TimelinePlayhead            mygoui.Color
 	TimelineInsertLine          mygoui.Color
 	TimelineTrimHandle          mygoui.Color
@@ -134,6 +136,7 @@ type SpacingTokens struct {
 	TimelineTrackPadY               float32
 	TimelineClipMinHeight           float32
 	TimelineClipMaxHeight           float32
+	TimelineWaveformHeight          float32
 	TimelineClipBorderWidth         float32
 	TimelineClipSelectedBorderWidth float32
 	TimelineScrollbarHeight         float32
@@ -235,6 +238,7 @@ var Spacing = SpacingTokens{
 	TimelineTrackPadY:               10,
 	TimelineClipMinHeight:           56,
 	TimelineClipMaxHeight:           96,
+	TimelineWaveformHeight:          20,
 	TimelineClipBorderWidth:         0.75,
 	TimelineClipSelectedBorderWidth: 1,
 	TimelineScrollbarHeight:         10,
@@ -315,6 +319,8 @@ var darkPalette = Palette{
 	TimelineClipBorder:          mygoui.Hex("#3a3a42"),
 	TimelineClipSelected:        mygoui.Hex("#fafafa"),
 	TimelineClipScrim:           mygoui.RGBA(9, 9, 11, 0.72),
+	TimelineWaveformFill:        mygoui.RGBA(250, 250, 250, 0.24),
+	TimelineWaveformSelected:    mygoui.RGBA(250, 250, 250, 0.38),
 	TimelinePlayhead:            mygoui.Hex("#fafafa"),
 	TimelineInsertLine:          mygoui.Hex("#fafafa"),
 	TimelineTrimHandle:          mygoui.Hex("#fafafa"),
@@ -370,6 +376,8 @@ var lightPalette = Palette{
 	TimelineClipBorder:          mygoui.Hex("#c8cbd2"),
 	TimelineClipSelected:        mygoui.Hex("#18181b"),
 	TimelineClipScrim:           mygoui.RGBA(255, 255, 255, 0.80),
+	TimelineWaveformFill:        mygoui.RGBA(24, 24, 27, 0.20),
+	TimelineWaveformSelected:    mygoui.RGBA(24, 24, 27, 0.34),
 	TimelinePlayhead:            mygoui.Hex("#09090b"),
 	TimelineInsertLine:          mygoui.Hex("#09090b"),
 	TimelineTrimHandle:          mygoui.Hex("#18181b"),

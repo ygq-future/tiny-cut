@@ -181,19 +181,29 @@ const (
 	KeyPreviewTrackClip       Key = "preview.track_clip"
 
 	// Center Preview & Playback (Slice 04)
-	KeyPreviewAssetMode     Key = "preview.asset_mode"
-	KeyPreviewBackToTrack   Key = "preview.back_to_track"
-	KeyPreviewPlay          Key = "preview.play"
-	KeyPreviewPause         Key = "preview.pause"
-	KeyPreviewStepBack      Key = "preview.step_back"
-	KeyPreviewStepForward   Key = "preview.step_forward"
-	KeyPreviewMute          Key = "preview.mute"
-	KeyPreviewUnmute        Key = "preview.unmute"
-	KeyPreviewVolume        Key = "preview.volume"
-	KeyPreviewLoading       Key = "preview.loading"
-	KeyPreviewPlaybackError Key = "preview.playback_error"
-	KeyPreviewAssetScrub    Key = "preview.asset_scrub"
-	KeyPreviewSpeed         Key = "preview.speed"
+	KeyPreviewAssetMode        Key = "preview.asset_mode"
+	KeyPreviewBackToTrack      Key = "preview.back_to_track"
+	KeyPreviewPlay             Key = "preview.play"
+	KeyPreviewPause            Key = "preview.pause"
+	KeyPreviewStepBack         Key = "preview.step_back"
+	KeyPreviewStepForward      Key = "preview.step_forward"
+	KeyPreviewMute             Key = "preview.mute"
+	KeyPreviewUnmute           Key = "preview.unmute"
+	KeyPreviewVolume           Key = "preview.volume"
+	KeyPreviewLoading          Key = "preview.loading"
+	KeyPreviewPlaybackError    Key = "preview.playback_error"
+	KeyPreviewAssetScrub       Key = "preview.asset_scrub"
+	KeyPreviewSpeed            Key = "preview.speed"
+	KeyPreviewSnapshot         Key = "preview.snapshot"
+	KeySnapshotSaveDialogTitle Key = "snapshot.save_dialog_title"
+	KeySnapshotFilterPNG       Key = "snapshot.filter_png"
+	KeySnapshotFilterJPEG      Key = "snapshot.filter_jpeg"
+	KeySnapshotSavedNotice     Key = "snapshot.saved_notice"
+	KeySnapshotReveal          Key = "snapshot.reveal"
+	KeySnapshotOpen            Key = "snapshot.open"
+	KeySnapshotErrNoFFmpeg     Key = "snapshot.err_no_ffmpeg"
+	KeySnapshotErrNoSource     Key = "snapshot.err_no_source"
+	KeySnapshotErrFailed       Key = "snapshot.err_failed"
 
 	// Timeline Editing & Undo/Redo (Slice 05)
 	KeyTimelineSplit       Key = "timeline.split"
@@ -332,6 +342,7 @@ const (
 	KeyTooltipPreviewStepBack      Key = "tooltip.preview.step_back"
 	KeyTooltipPreviewStepForward   Key = "tooltip.preview.step_forward"
 	KeyTooltipPreviewSpeed         Key = "tooltip.preview.speed"
+	KeyTooltipPreviewSnapshot      Key = "tooltip.preview.snapshot"
 	KeyTooltipPreviewMute          Key = "tooltip.preview.mute"
 	KeyTooltipPreviewUnmute        Key = "tooltip.preview.unmute"
 	KeyTooltipPreviewVolume        Key = "tooltip.preview.volume"
@@ -506,19 +517,29 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineFitWindow:      "适应",
 		KeyPreviewTrackClip:       "轨道预览: %s",
 
-		KeyPreviewAssetMode:     "预览素材: %s",
-		KeyPreviewBackToTrack:   "返回轨道",
-		KeyPreviewPlay:          "播放",
-		KeyPreviewPause:         "暂停",
-		KeyPreviewStepBack:      "后退 1 帧",
-		KeyPreviewStepForward:   "前进 1 帧",
-		KeyPreviewMute:          "静音",
-		KeyPreviewUnmute:        "取消静音",
-		KeyPreviewVolume:        "音量",
-		KeyPreviewLoading:       "正在加载画面...",
-		KeyPreviewPlaybackError: "无法播放预览画面：%s",
-		KeyPreviewAssetScrub:    "素材预览进度",
-		KeyPreviewSpeed:         "播放倍速",
+		KeyPreviewAssetMode:        "预览素材: %s",
+		KeyPreviewBackToTrack:      "返回轨道",
+		KeyPreviewPlay:             "播放",
+		KeyPreviewPause:            "暂停",
+		KeyPreviewStepBack:         "后退 1 帧",
+		KeyPreviewStepForward:      "前进 1 帧",
+		KeyPreviewMute:             "静音",
+		KeyPreviewUnmute:           "取消静音",
+		KeyPreviewVolume:           "音量",
+		KeyPreviewLoading:          "正在加载画面...",
+		KeyPreviewPlaybackError:    "无法播放预览画面：%s",
+		KeyPreviewAssetScrub:       "素材预览进度",
+		KeyPreviewSpeed:            "播放倍速",
+		KeyPreviewSnapshot:         "截帧",
+		KeySnapshotSaveDialogTitle: "保存截帧图片",
+		KeySnapshotFilterPNG:       "PNG 无损图片",
+		KeySnapshotFilterJPEG:      "JPEG 图片",
+		KeySnapshotSavedNotice:     "已保存截帧：%s",
+		KeySnapshotReveal:          "打开所在位置",
+		KeySnapshotOpen:            "查看图片",
+		KeySnapshotErrNoFFmpeg:     "未检测到可用的 FFmpeg，无法截帧",
+		KeySnapshotErrNoSource:     "当前没有可截帧的视频画面",
+		KeySnapshotErrFailed:       "截帧保存失败：%s",
 
 		KeyTimelineSplit:       "切分",
 		KeyTimelineRippleLeft:  "裁左",
@@ -651,6 +672,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewStepBack:      "后退 1 帧",
 		KeyTooltipPreviewStepForward:   "前进 1 帧",
 		KeyTooltipPreviewSpeed:         "调整播放倍速",
+		KeyTooltipPreviewSnapshot:      "保存当前画面为完整图片",
 		KeyTooltipPreviewMute:          "静音",
 		KeyTooltipPreviewUnmute:        "取消静音",
 		KeyTooltipPreviewVolume:        "调整预览音量",
@@ -823,19 +845,29 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineFitWindow:      "Fit",
 		KeyPreviewTrackClip:       "Timeline: %s",
 
-		KeyPreviewAssetMode:     "Previewing media: %s",
-		KeyPreviewBackToTrack:   "Back to Timeline",
-		KeyPreviewPlay:          "Play",
-		KeyPreviewPause:         "Pause",
-		KeyPreviewStepBack:      "Previous frame",
-		KeyPreviewStepForward:   "Next frame",
-		KeyPreviewMute:          "Mute",
-		KeyPreviewUnmute:        "Unmute",
-		KeyPreviewVolume:        "Volume",
-		KeyPreviewLoading:       "Loading video...",
-		KeyPreviewPlaybackError: "Unable to play preview: %s",
-		KeyPreviewAssetScrub:    "Media preview position",
-		KeyPreviewSpeed:         "Playback speed",
+		KeyPreviewAssetMode:        "Previewing media: %s",
+		KeyPreviewBackToTrack:      "Back to Timeline",
+		KeyPreviewPlay:             "Play",
+		KeyPreviewPause:            "Pause",
+		KeyPreviewStepBack:         "Previous frame",
+		KeyPreviewStepForward:      "Next frame",
+		KeyPreviewMute:             "Mute",
+		KeyPreviewUnmute:           "Unmute",
+		KeyPreviewVolume:           "Volume",
+		KeyPreviewLoading:          "Loading video...",
+		KeyPreviewPlaybackError:    "Unable to play preview: %s",
+		KeyPreviewAssetScrub:       "Media preview position",
+		KeyPreviewSpeed:            "Playback speed",
+		KeyPreviewSnapshot:         "Snapshot",
+		KeySnapshotSaveDialogTitle: "Save Frame Snapshot",
+		KeySnapshotFilterPNG:       "PNG Image",
+		KeySnapshotFilterJPEG:      "JPEG Image",
+		KeySnapshotSavedNotice:     "Saved snapshot: %s",
+		KeySnapshotReveal:          "Reveal in Explorer",
+		KeySnapshotOpen:            "Open Image",
+		KeySnapshotErrNoFFmpeg:     "FFmpeg is not available to capture snapshot",
+		KeySnapshotErrNoSource:     "No active video frame to capture",
+		KeySnapshotErrFailed:       "Failed to save snapshot: %s",
 
 		KeyTimelineSplit:       "Split",
 		KeyTimelineRippleLeft:  "Trim Left",
@@ -968,6 +1000,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewStepBack:      "Step back 1 frame",
 		KeyTooltipPreviewStepForward:   "Step forward 1 frame",
 		KeyTooltipPreviewSpeed:         "Playback speed",
+		KeyTooltipPreviewSnapshot:      "Save current frame as full-resolution image",
 		KeyTooltipPreviewMute:          "Mute",
 		KeyTooltipPreviewUnmute:        "Unmute",
 		KeyTooltipPreviewVolume:        "Preview volume",

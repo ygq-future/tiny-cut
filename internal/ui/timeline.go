@@ -30,6 +30,7 @@ type mediaDragPayload struct {
 type timelineAssetMeta struct {
 	effectivePath string
 	duration      time.Duration
+	hasAudio      bool
 	missing       bool
 }
 
@@ -39,6 +40,7 @@ type TimelineConfig struct {
 	CacheDir           string
 	GetBinaries        func() media.Binaries
 	FilmstripExtract   media.FilmstripExtractFunc
+	WaveformExtract    media.WaveformExtractFunc
 	OnClipsChanged     func()
 	OnTrackInteracted  func()
 	OnScrubStart       func(t time.Duration, at time.Time)
@@ -62,6 +64,7 @@ type TimelineState struct {
 	track              *timeline.Timeline
 	pool               *media.Pool
 	filmstrips         *media.FilmstripManager
+	waveforms          *media.WaveformManager
 	history            *timeline.History[timelineHistoryEntry]
 	onClipsChanged     func()
 	onTrackInteracted  func()
@@ -175,6 +178,15 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		GetBinaries: getBins,
 		ExtractFunc: cfg.FilmstripExtract,
 		OnReady: func(_ string, _ media.Filmstrip) {
+			s.invalidate()
+		},
+	})
+	s.waveforms = media.NewWaveformManager(media.WaveformManagerOptions{
+		CacheDir:    cfg.CacheDir,
+		Workers:     2,
+		GetBinaries: getBins,
+		ExtractFunc: cfg.WaveformExtract,
+		OnReady: func(_ string, _ media.Waveform) {
 			s.invalidate()
 		},
 	})
@@ -1194,7 +1206,31 @@ func (s *TimelineState) ResetFilmstripCache() {
 	s.invalidate()
 }
 
-// Close shuts down background filmstrip extraction and bitmap decode workers cleanly.
+// ActiveWaveformPaths returns all waveform cache paths currently referenced in memory.
+func (s *TimelineState) ActiveWaveformPaths() []string {
+	if s.waveforms == nil {
+		return nil
+	}
+	return s.waveforms.ActiveCachePaths()
+}
+
+// InvalidateWaveform removes cached waveform data for videoPath so it re-extracts on next paint.
+func (s *TimelineState) InvalidateWaveform(videoPath string) {
+	if s.waveforms != nil {
+		s.waveforms.InvalidatePath(videoPath)
+	}
+	s.invalidate()
+}
+
+// ResetWaveformCache clears in-memory waveform entries so waveforms re-extract on next paint.
+func (s *TimelineState) ResetWaveformCache() {
+	if s.waveforms != nil {
+		s.waveforms.Reset()
+	}
+	s.invalidate()
+}
+
+// Close shuts down background filmstrip/waveform extraction and bitmap decode workers cleanly.
 func (s *TimelineState) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -1202,6 +1238,9 @@ func (s *TimelineState) Close() {
 
 	if s.filmstrips != nil {
 		s.filmstrips.Close()
+	}
+	if s.waveforms != nil {
+		s.waveforms.Close()
 	}
 	s.decodeWg.Wait()
 }
@@ -1862,7 +1901,7 @@ func renderTimelineCanvas(
 
 	if bounds := canvasEl.Bounds(); bounds.W > 0 {
 		s.setViewportWidth(float64(bounds.W))
-		_, localLaneTop, localClipH := computeTrackLaneGeometry(mygoui.Rect{W: bounds.W, H: bounds.H})
+		_, _, _, localLaneTop, localClipH := computeTrackLaneGeometry(mygoui.Rect{W: bounds.W, H: bounds.H})
 		s.mu.Lock()
 		s.lastCanvasBounds = bounds
 		s.lastLaneTop = localLaneTop
@@ -1893,7 +1932,7 @@ func renderTimelineCanvas(
 		clipH := s.lastClipH
 		s.mu.Unlock()
 		if clipH <= 0 {
-			_, laneTop, clipH = computeTrackLaneGeometry(mygoui.Rect{W: float32(vp.Width), H: 140})
+			_, _, _, laneTop, clipH = computeTrackLaneGeometry(mygoui.Rect{W: float32(vp.Width), H: 140})
 		}
 
 		switch ev.Kind {
@@ -2450,9 +2489,12 @@ func renderTimelineEmptyOverlay(
 		})
 }
 
-func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, laneTop, clipH float32) {
+func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, waveTop, waveH, laneTop, clipH float32) {
 	rulerH = min(theme.Spacing.TimelineRulerHeight, r.H)
-	trackAvail := max(r.H-rulerH, 0)
+	waveTop = r.Y + rulerH
+	waveH = min(theme.Spacing.TimelineWaveformHeight, max(r.H-rulerH-40, 0))
+	scrollReserve := theme.Spacing.TimelineScrollbarHeight
+	trackAvail := max(r.H-rulerH-waveH-scrollReserve, 0)
 	clipH = clampFloat32(
 		trackAvail-2*theme.Spacing.TimelineTrackPadY,
 		theme.Spacing.TimelineClipMinHeight,
@@ -2461,8 +2503,8 @@ func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, laneTop, clipH float32) {
 	if trackAvail < clipH+8 {
 		clipH = max(trackAvail-8, 20)
 	}
-	laneTop = r.Y + rulerH + max((trackAvail-clipH)*0.5, 4)
-	return rulerH, laneTop, clipH
+	laneTop = waveTop + waveH + max((trackAvail-clipH)*0.5, 4)
+	return rulerH, waveTop, waveH, laneTop, clipH
 }
 
 func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (int, timeline.Clip, trimEdge, bool) {
@@ -2549,7 +2591,7 @@ func drawTimelineSurface(
 		drawVP.Width = float64(r.W)
 	}
 
-	rulerH, laneTop, clipH := computeTrackLaneGeometry(r)
+	rulerH, waveTop, waveH, laneTop, clipH := computeTrackLaneGeometry(r)
 	rulerRect := mygoui.Rect{X: r.X, Y: r.Y, W: r.W, H: rulerH}
 	p.Fill(rulerRect, pal.TimelineRulerBg, 0)
 	p.Line(r.X, r.Y+rulerH, r.X+r.W, r.Y+rulerH, 1, pal.Border)
@@ -2631,6 +2673,7 @@ func drawTimelineSurface(
 			drawClipHeaderOverlay(p, pal, lang, ex.clip, assetMeta[ex.clip.AssetID].missing, drawX0, laneTop, drawW, clipH, alpha)
 		})
 		p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipBorderWidth)
+		drawClipHalfWaveform(p, s, pal, ex.clip, assetMeta[ex.clip.AssetID], false, rawX0, drawX0, drawX1, waveTop, waveH, drawVP, alpha)
 	}
 
 	// Split micro-nudge progress
@@ -2724,6 +2767,8 @@ func drawTimelineSurface(
 				p.Fill(mygoui.Rect{X: barX, Y: y, W: barW, H: clipH}, pal.TimelineTrimHandle.Alpha(edgeAlpha), 0)
 			})
 		}
+
+		drawClipHalfWaveform(p, s, pal, clip, meta, selected[clip.ID], rawX0, drawX0, drawX1, waveTop, waveH, drawVP, alpha)
 	}
 
 	for i, clip := range clips {
@@ -2787,6 +2832,8 @@ func drawTimelineSurface(
 			dragBorder = pal.Danger
 		}
 		p.Stroke(clipRect, dragBorder, theme.Radius.SM, theme.Spacing.TimelineClipSelectedBorderWidth)
+
+		drawClipHalfWaveform(p, s, pal, clip, dragMeta, true, rawX0, drawX0, drawX1, waveTop, waveH, drawVP, 1)
 	}
 
 	// 5. Insertion indicator line (MediaBin drag-over OR clip reorder)
@@ -2984,6 +3031,121 @@ func drawClipFilmstrip(
 		}
 		p.ImageRegion(bmp, srcR, dstR, imgOpts)
 	}
+}
+
+func drawClipHalfWaveform(
+	p *mygoui.Painter,
+	s *TimelineState,
+	pal theme.Palette,
+	clip timeline.Clip,
+	meta timelineAssetMeta,
+	isSelected bool,
+	rawX0, drawX0, drawX1, waveTop, waveH float32,
+	vp timeline.Viewport,
+	alpha float32,
+) {
+	if waveH <= 1 || drawX1 <= drawX0 || s.waveforms == nil || !meta.hasAudio || meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
+		return
+	}
+	wf, ready := s.waveforms.Request(meta.effectivePath, meta.duration)
+	if !ready || !wf.HasAudio || len(wf.Peaks) == 0 {
+		return
+	}
+
+	nPeaks := len(wf.Peaks)
+	srcDurSec := clip.SourceDuration.Seconds()
+	if srcDurSec <= 0 {
+		return
+	}
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
+	maxH := max(waveH-1, 1.0)
+	const stepPx = float32(2.0)
+
+	span := drawX1 - drawX0
+	if span <= 0.5 {
+		return
+	}
+	type wavePt struct {
+		x   float32
+		amp float32
+	}
+	pts := make([]wavePt, 0, int(span/stepPx)+2)
+
+	sampleAt := func(x0, x1 float32) float32 {
+		t0 := clip.SourceIn.Seconds() + float64(x0-rawX0)/pps
+		t1 := clip.SourceIn.Seconds() + float64(x1-rawX0)/pps
+		f0 := min(max((t0/srcDurSec)*float64(nPeaks), 0), float64(nPeaks-1))
+		f1 := min(max((t1/srcDurSec)*float64(nPeaks), f0), float64(nPeaks-1))
+		b0 := int(f0)
+		b1 := int(f1)
+		var norm float64
+		if b1 > b0 {
+			var maxPeak uint8
+			for b := b0; b <= b1; b++ {
+				if wf.Peaks[b] > maxPeak {
+					maxPeak = wf.Peaks[b]
+				}
+			}
+			norm = float64(maxPeak) / 255.0
+		} else {
+			frac := f0 - float64(b0)
+			v0 := float64(wf.Peaks[b0])
+			v1 := float64(wf.Peaks[min(b0+1, nPeaks-1)])
+			norm = (v0 + (v1-v0)*frac) / 255.0
+		}
+		return float32(norm) * maxH
+	}
+
+	for x := drawX0; x < drawX1-0.5; x += stepPx {
+		nx := min(x+stepPx, drawX1)
+		pts = append(pts, wavePt{x: x, amp: sampleAt(x, nx)})
+	}
+	lastAmp := sampleAt(max(drawX1-stepPx, drawX0), drawX1)
+	if len(pts) == 0 {
+		pts = append(pts, wavePt{x: drawX0, amp: lastAmp}, wavePt{x: drawX1, amp: lastAmp})
+	} else {
+		pts = append(pts, wavePt{x: drawX1, amp: lastAmp})
+	}
+
+	waveCol := pal.TimelineWaveformFill
+	if isSelected {
+		waveCol = pal.TimelineWaveformSelected
+	}
+	col := waveCol.Alpha(alpha)
+
+	p.Clip(mygoui.Rect{X: drawX0, Y: waveTop, W: span, H: waveH}, 0, func() {
+		const minDrawAmp = float32(0.4)
+		for i := 0; i < len(pts); {
+			if pts[i].amp < minDrawAmp {
+				i++
+				continue
+			}
+			start := i
+			end := i
+			for end+1 < len(pts) && pts[end+1].amp >= minDrawAmp {
+				end++
+			}
+
+			path := &mygoui.Path{}
+			if start > 0 {
+				path.MoveTo(pts[start-1].x, waveTop)
+			} else {
+				path.MoveTo(pts[start].x, waveTop)
+			}
+			for k := start; k <= end; k++ {
+				path.LineTo(pts[k].x, waveTop+max(pts[k].amp, 0.8))
+			}
+			if end+1 < len(pts) {
+				path.LineTo(pts[end+1].x, waveTop)
+			} else {
+				path.LineTo(pts[end].x, waveTop)
+			}
+			path.Close()
+			p.FillPath(path, col)
+
+			i = end + 1
+		}
+	})
 }
 
 func drawClipHeaderOverlay(
@@ -3187,6 +3349,7 @@ func snapshotTimelineAssetMeta(pool *media.Pool, clips []timeline.Clip) map[stri
 		out[clip.AssetID] = timelineAssetMeta{
 			effectivePath: a.EffectivePath(),
 			duration:      a.Probe.Duration,
+			hasAudio:      a.Probe.HasAudio,
 		}
 	}
 	return out

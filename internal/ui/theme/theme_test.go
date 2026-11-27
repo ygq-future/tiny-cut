@@ -70,6 +70,9 @@ func TestToMyGoThemeAndTokens(t *testing.T) {
 	if Spacing.AssetScrubBarHeight <= Spacing.AssetScrubHeight {
 		t.Fatalf("expected AssetScrubBarHeight (%v) > AssetScrubHeight (%v)", Spacing.AssetScrubBarHeight, Spacing.AssetScrubHeight)
 	}
+	if Spacing.TimelineWaveformHeight <= 0 {
+		t.Fatalf("expected TimelineWaveformHeight > 0, got %v", Spacing.TimelineWaveformHeight)
+	}
 	if Motion.ProgressSpringDuration <= 0 {
 		t.Fatalf("expected ProgressSpringDuration > 0, got %v", Motion.ProgressSpringDuration)
 	}
@@ -100,6 +103,8 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 			"TimelineClipBorder":          {pal.TimelineClipBorder.R, pal.TimelineClipBorder.G, pal.TimelineClipBorder.B},
 			"TimelineClipSelected":        {pal.TimelineClipSelected.R, pal.TimelineClipSelected.G, pal.TimelineClipSelected.B},
 			"TimelineClipScrim":           {pal.TimelineClipScrim.R, pal.TimelineClipScrim.G, pal.TimelineClipScrim.B},
+			"TimelineWaveformFill":        {pal.TimelineWaveformFill.R, pal.TimelineWaveformFill.G, pal.TimelineWaveformFill.B},
+			"TimelineWaveformSelected":    {pal.TimelineWaveformSelected.R, pal.TimelineWaveformSelected.G, pal.TimelineWaveformSelected.B},
 			"TimelinePlayhead":            {pal.TimelinePlayhead.R, pal.TimelinePlayhead.G, pal.TimelinePlayhead.B},
 			"TimelineInsertLine":          {pal.TimelineInsertLine.R, pal.TimelineInsertLine.G, pal.TimelineInsertLine.B},
 			"TimelineScrollbarTrack":      {pal.TimelineScrollbarTrack.R, pal.TimelineScrollbarTrack.G, pal.TimelineScrollbarTrack.B},
@@ -122,6 +127,12 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 			if hi-lo > 12 {
 				t.Errorf("dark=%v %s must be monochrome neutral (got RGB %d, %d, %d)", pal.Dark, name, c.r, c.g, c.b)
 			}
+		}
+		if pal.TimelineWaveformFill.A == 0 || pal.TimelineWaveformFill.A >= 200 {
+			t.Errorf("dark=%v TimelineWaveformFill alpha (%d) must be semi-transparent in (0, 200)", pal.Dark, pal.TimelineWaveformFill.A)
+		}
+		if pal.TimelineWaveformSelected.A <= pal.TimelineWaveformFill.A || pal.TimelineWaveformSelected.A >= 220 {
+			t.Errorf("dark=%v TimelineWaveformSelected alpha (%d) must sit in (%d, 220)", pal.Dark, pal.TimelineWaveformSelected.A, pal.TimelineWaveformFill.A)
 		}
 	}
 }
