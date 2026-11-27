@@ -353,3 +353,75 @@ func TestPool_SetTargetFPSUnifiesAndTranscodesFromOriginal(t *testing.T) {
 		t.Fatalf("expected asset unified to 60fps without mismatch, got %+v", after)
 	}
 }
+
+func TestPool_ReplaceWithProjectAndRelocateAsset(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "present.mp4")
+	missing := filepath.Join(dir, "missing.mp4")
+	relocated := filepath.Join(dir, "relocated.mp4")
+	cached := filepath.Join(dir, "cached.mp4")
+	for _, p := range []string{present, relocated, cached} {
+		if err := os.WriteFile(p, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pool := NewPool(PoolOptions{
+		Workers:     1,
+		GetBinaries: func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
+			return ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30, Duration: 7 * time.Second, Health: HealthNative,
+			}, nil
+		},
+	})
+	defer pool.Close()
+
+	missingCount := pool.ReplaceWithProject([]ProjectAssetSpec{
+		{ID: "asset-2", Path: present, Name: "present.mp4", Duration: 5 * time.Second, PreprocessedPath: cached, PreprocessMode: PreprocessRemux},
+		{ID: "asset-4", Path: missing, Name: "missing.mp4", Duration: 6 * time.Second},
+	}, 30)
+	if missingCount != 1 {
+		t.Fatalf("expected 1 missing asset, got %d", missingCount)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	a2, ok := pool.AssetByID("asset-2")
+	if !ok || a2.PreprocessedPath != cached || a2.PreprocessMode != PreprocessRemux {
+		t.Fatalf("expected asset-2 to reuse hinted preprocessed cache %q, got %+v", cached, a2)
+	}
+	a4, ok := pool.AssetByID("asset-4")
+	if !ok || !a4.IsMissing() || a4.Probe.Duration != 6*time.Second {
+		t.Fatalf("expected asset-4 marked missing with preserved duration, got %+v", a4)
+	}
+
+	// Relocating to an already present asset path must fail with ErrDuplicateAssetPath.
+	if _, err := pool.RelocateAsset("asset-4", present); !errors.Is(err, ErrDuplicateAssetPath) {
+		t.Fatalf("expected ErrDuplicateAssetPath, got %v", err)
+	}
+	// Relocating to a non-existent path must fail with ErrMissingAssetFile.
+	if _, err := pool.RelocateAsset("asset-4", filepath.Join(dir, "nope.mp4")); !errors.Is(err, ErrMissingAssetFile) {
+		t.Fatalf("expected ErrMissingAssetFile, got %v", err)
+	}
+
+	updated, err := pool.RelocateAsset("asset-4", relocated)
+	if err != nil {
+		t.Fatalf("RelocateAsset failed: %v", err)
+	}
+	if updated.Path != relocated || updated.Name != "relocated.mp4" {
+		t.Fatalf("unexpected relocated asset metadata: %+v", updated)
+	}
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a4After, ok := pool.AssetByID("asset-4")
+	if !ok || a4After.IsMissing() || a4After.Status != HealthNative || a4After.Probe.Duration != 7*time.Second {
+		t.Fatalf("expected relocated asset-4 to become healthy, got %+v", a4After)
+	}
+}

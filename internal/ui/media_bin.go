@@ -19,12 +19,14 @@ import (
 
 // MediaBinConfig configures callbacks for MediaBinState.
 type MediaBinConfig struct {
-	Pool             *media.Pool
-	PickFiles        func() ([]string, error)
-	OnAddToTimeline  func(assetID string)
-	OnAssetsRemoved  func(assetIDs []string)
-	OnRemoveRequest  func(ids []string)
-	OnAssetActivated func(assetID string)
+	Pool              *media.Pool
+	PickFiles         func() ([]string, error)
+	OnAddToTimeline   func(assetID string)
+	OnAssetsRemoved   func(assetIDs []string)
+	OnRemoveRequest   func(ids []string)
+	OnRelocateRequest func(assetID string)
+	OnAssetsImported  func(summary media.ImportSummary)
+	OnAssetActivated  func(assetID string)
 }
 
 type removeConfirmKind uint8
@@ -56,6 +58,8 @@ type MediaBinState struct {
 	onAddToTimeline      func(assetID string)
 	onAssetsRemoved      func(assetIDs []string)
 	onRemoveRequest      func(ids []string)
+	onRelocateRequest    func(assetID string)
+	onAssetsImported     func(summary media.ImportSummary)
 	onAssetActivated     func(assetID string)
 	mu                   sync.Mutex
 	selected             map[string]bool
@@ -80,18 +84,20 @@ type MediaBinState struct {
 // NewMediaBinState creates a MediaBinState bound to cfg.Pool.
 func NewMediaBinState(cfg MediaBinConfig) *MediaBinState {
 	return &MediaBinState{
-		pool:             cfg.Pool,
-		pickFiles:        cfg.PickFiles,
-		onAddToTimeline:  cfg.OnAddToTimeline,
-		onAssetsRemoved:  cfg.OnAssetsRemoved,
-		onRemoveRequest:  cfg.OnRemoveRequest,
-		onAssetActivated: cfg.OnAssetActivated,
-		deleteEnabled:    true,
-		selected:         make(map[string]bool),
-		expandedLogs:     make(map[string]bool),
-		thumbs:           make(map[string]*mygoui.Bitmap),
-		thumbLoading:     make(map[string]bool),
-		thumbFailed:      make(map[string]bool),
+		pool:              cfg.Pool,
+		pickFiles:         cfg.PickFiles,
+		onAddToTimeline:   cfg.OnAddToTimeline,
+		onAssetsRemoved:   cfg.OnAssetsRemoved,
+		onRemoveRequest:   cfg.OnRemoveRequest,
+		onRelocateRequest: cfg.OnRelocateRequest,
+		onAssetsImported:  cfg.OnAssetsImported,
+		onAssetActivated:  cfg.OnAssetActivated,
+		deleteEnabled:     true,
+		selected:          make(map[string]bool),
+		expandedLogs:      make(map[string]bool),
+		thumbs:            make(map[string]*mygoui.Bitmap),
+		thumbLoading:      make(map[string]bool),
+		thumbFailed:       make(map[string]bool),
 	}
 }
 
@@ -247,6 +253,7 @@ func (s *MediaBinState) ImportPathsAsync(paths []string, services mygoui.Service
 
 func (s *MediaBinState) applyImportSummary(summary media.ImportSummary, services mygoui.Services) {
 	s.mu.Lock()
+	onImported := s.onAssetsImported
 	switch {
 	case summary.Added > 0:
 		s.importNotice = localizedMsg{key: i18n.KeyMediaImportSummary, args: []any{summary.Added}}
@@ -262,6 +269,9 @@ func (s *MediaBinState) applyImportSummary(summary media.ImportSummary, services
 	}
 	s.mu.Unlock()
 
+	if summary.Added > 0 && onImported != nil {
+		onImported(summary)
+	}
 	services.Invalidate()
 }
 
@@ -561,10 +571,40 @@ func (s *MediaBinState) dragPayloadFor(ordered []media.Asset, assetID string) me
 	return mediaDragPayload{AssetIDs: []string{assetID}}
 }
 
+// ResetUIState clears selection, notices, modals, expanded logs, and cached thumbnails.
+func (s *MediaBinState) ResetUIState() {
+	s.mu.Lock()
+	clear(s.selected)
+	s.anchorID = ""
+	s.activeID = ""
+	clear(s.expandedLogs)
+	s.confirmOpen = false
+	s.pendingRemoveItems = nil
+	s.pendingRefAssetCount = 0
+	s.pendingRefTotal = 0
+	s.importNotice = localizedMsg{}
+	clear(s.thumbs)
+	clear(s.thumbLoading)
+	clear(s.thumbFailed)
+	services := s.services
+	s.mu.Unlock()
+
+	services.Invalidate()
+}
+
 // PruneUIState removes stale selection, log expansion, and thumbnail cache entries
 // for assets no longer in the pool.
 func (s *MediaBinState) PruneUIState() {
 	s.pruneUIState()
+}
+
+func (s *MediaBinState) triggerRelocateRequest(assetID string) {
+	s.mu.Lock()
+	fn := s.onRelocateRequest
+	s.mu.Unlock()
+	if fn != nil && assetID != "" {
+		fn(assetID)
+	}
 }
 
 func (s *MediaBinState) pruneUIState() {
@@ -1203,6 +1243,14 @@ func renderMediaCard(
 					mygoui.Text(c, i18n.T(lang, probeErrorKey(asset.ErrKind))).
 						FontSize(theme.Typography.SizeXS).
 						TextColor(pal.Danger)
+					if asset.IsMissing() && asset.Path != "" {
+						mygoui.Text(c, asset.Path).
+							SingleLine().
+							TruncateMiddle().
+							Font(theme.Typography.MonoFamily).
+							FontSize(theme.Typography.SizeXS).
+							TextColor(pal.TextMuted)
+					}
 				default:
 					if summary := media.FormatSpecSummary(asset.Probe); summary != "" {
 						mygoui.Text(c, summary).
@@ -1337,6 +1385,31 @@ func renderMediaCardStatusRow(
 					*childActionClicked = true
 					s.toggleLog(asset.ID)
 				}
+			}
+			return
+		}
+
+		if asset.IsMissing() {
+			mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(pal.Danger)
+			mygoui.Text(c, i18n.T(lang, i18n.KeyMediaMissingBadge)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				FontWeight(theme.Typography.WeightMedium).
+				TextColor(pal.Danger).
+				Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaRelocate), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.triggerRelocateRequest(asset.ID)
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinRemove), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() {
+				*childActionClicked = true
+				s.removeIDs([]string{asset.ID})
 			}
 			return
 		}

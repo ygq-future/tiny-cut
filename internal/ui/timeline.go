@@ -30,6 +30,7 @@ type mediaDragPayload struct {
 type timelineAssetMeta struct {
 	effectivePath string
 	duration      time.Duration
+	missing       bool
 }
 
 // TimelineConfig configures a TimelineState controller.
@@ -49,6 +50,8 @@ type TimelineConfig struct {
 	OnRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
 	OnRemoveMedia      func(assetIDs []string)
 	OnOpenExport       func()
+	OnPlayheadChanged  func(playhead time.Duration)
+	OnViewportChanged  func()
 	GetTargetFPS       func() int
 	OnTargetFPSChanged func(fps int)
 }
@@ -71,6 +74,8 @@ type TimelineState struct {
 	onRestoreMedia     func(assets []media.Asset, selectedIDs []string, activeID string)
 	onRemoveMedia      func(assetIDs []string)
 	onOpenExport       func()
+	onPlayheadChanged  func(playhead time.Duration)
+	onViewportChanged  func()
 	getTargetFPS       func() int
 	onTargetFPSChanged func(fps int)
 
@@ -143,6 +148,8 @@ func NewTimelineState(cfg TimelineConfig) *TimelineState {
 		onRestoreMedia:     cfg.OnRestoreMedia,
 		onRemoveMedia:      cfg.OnRemoveMedia,
 		onOpenExport:       cfg.OnOpenExport,
+		onPlayheadChanged:  cfg.OnPlayheadChanged,
+		onViewportChanged:  cfg.OnViewportChanged,
 		getTargetFPS:       cfg.GetTargetFPS,
 		onTargetFPSChanged: cfg.OnTargetFPSChanged,
 		deleteEnabled:      true,
@@ -837,6 +844,7 @@ func (s *TimelineState) ZoomAt(anchorX, factor float64, now time.Time, animate b
 		s.animAnchorTimeSec = anchorTimeSec
 	}
 	s.mu.Unlock()
+	s.notifyViewportChanged()
 	s.invalidate()
 }
 
@@ -857,6 +865,7 @@ func (s *TimelineState) ScrollBy(deltaX float64) {
 	s.displayVP = s.targetVP
 	s.animActive = false
 	s.mu.Unlock()
+	s.notifyViewportChanged()
 	s.invalidate()
 }
 
@@ -870,6 +879,7 @@ func (s *TimelineState) SetScrollX(scrollX float64) {
 	s.displayVP = s.targetVP
 	s.animActive = false
 	s.mu.Unlock()
+	s.notifyViewportChanged()
 	s.invalidate()
 }
 
@@ -899,14 +909,107 @@ func (s *TimelineState) FitToWindow(now time.Time, animate bool) {
 		s.animAnchored = false
 	}
 	s.mu.Unlock()
+	s.notifyViewportChanged()
 	s.invalidate()
 }
 
 // SetPlayhead clamps t to [0, TotalDuration()], updates the playhead, and invalidates the UI.
 func (s *TimelineState) SetPlayhead(t time.Duration) time.Duration {
 	clamped := s.track.SetPlayhead(t)
+	s.notifyPlayheadChanged(clamped)
 	s.invalidate()
 	return clamped
+}
+
+// LoadProject replaces the timeline sequence, playhead, and viewport zoom/scroll from a loaded
+// or recovered project, clearing undo/redo history and active visual transitions.
+func (s *TimelineState) LoadProject(clips []timeline.Clip, playhead time.Duration, zoomPPS, scrollX float64) {
+	s.mu.Lock()
+	clear(s.clipAnims)
+	s.exitingClips = nil
+	s.splitPulse = splitPulseAnim{}
+	s.trim = trimDragState{}
+	s.reorder = reorderDragState{}
+	s.hoverClipID = ""
+	s.hoverEdge = trimEdgeNone
+	s.selectionAnchorID = ""
+	s.autoFollowPaused = false
+	s.scrubbing = false
+	s.mu.Unlock()
+
+	s.history.Clear()
+	s.track.Restore(timeline.Snapshot{
+		Clips:    clips,
+		Playhead: playhead,
+	})
+	total := s.track.TotalDuration()
+	clampedPlayhead := s.track.Playhead()
+
+	s.mu.Lock()
+	if zoomPPS > 0 {
+		s.targetVP.PixelsPerSecond = timeline.ClampPPS(zoomPPS)
+		s.targetVP.ScrollX = max(scrollX, 0)
+	} else {
+		s.targetVP.PixelsPerSecond = timeline.DefaultPixelsPerSecond
+		s.targetVP.ScrollX = 0
+		if clampedPlayhead > 0 && s.targetVP.Width > 0 && s.targetVP.TimeToX(clampedPlayhead) > s.targetVP.Width*0.85 {
+			s.targetVP.ScrollX = max(clampedPlayhead.Seconds()*s.targetVP.PixelsPerSecond-s.targetVP.Width*0.25, 0)
+		}
+	}
+	s.targetVP.ClampScroll(total)
+	s.displayVP = s.targetVP
+	s.animActive = false
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+}
+
+// Reset clears the timeline, playhead, selection, and undo/redo history.
+func (s *TimelineState) Reset() {
+	s.LoadProject(nil, 0, 0, 0)
+}
+
+// RenameAssetClips updates clip labels referencing assetID (e.g. after relocating a missing file).
+func (s *TimelineState) RenameAssetClips(assetID, newName string) {
+	if s.track.RenameAssetClips(assetID, newName) > 0 {
+		s.invalidate()
+	}
+}
+
+// SyncAssetDuration reconciles clip durations after background probing completes without pushing undo history.
+func (s *TimelineState) SyncAssetDuration(assetID string, dur time.Duration) {
+	if s.track.SyncAssetDuration(assetID, dur) {
+		s.notifyClipsChanged()
+	}
+}
+
+// RemoveClipByID removes a single clip by ID with smooth reflow and records an undo entry.
+func (s *TimelineState) RemoveClipByID(clipID string, now time.Time, animate bool) bool {
+	if clipID == "" {
+		return false
+	}
+	before := s.track.Snapshot()
+	prevClips := s.track.Clips()
+	s.mu.Lock()
+	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+	s.mu.Unlock()
+
+	if s.track.RemoveClips([]string{clipID}) == 0 {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.targetVP.ClampScroll(total)
+	s.displayVP.ClampScroll(total)
+	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, animate)
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
 }
 
 // SetPlayheadQuiet updates the playhead without triggering an extra invalidation
@@ -985,6 +1088,18 @@ func (s *TimelineState) notifyClipsChanged() {
 		s.onClipsChanged()
 	}
 	s.invalidate()
+}
+
+func (s *TimelineState) notifyPlayheadChanged(playhead time.Duration) {
+	if s.onPlayheadChanged != nil {
+		s.onPlayheadChanged(playhead)
+	}
+}
+
+func (s *TimelineState) notifyViewportChanged() {
+	if s.onViewportChanged != nil {
+		s.onViewportChanged()
+	}
 }
 
 func (s *TimelineState) invalidate() {
@@ -2012,6 +2127,7 @@ func renderTimelineCanvas(
 					if s.onScrubEnd != nil {
 						s.onScrubEnd(t, now)
 					}
+					s.notifyPlayheadChanged(t)
 				}
 				return true
 			}
@@ -2028,6 +2144,7 @@ func renderTimelineCanvas(
 			if s.onScrubEnd != nil {
 				s.onScrubEnd(t, now)
 			}
+			s.notifyPlayheadChanged(t)
 			return true
 		}
 		return false
@@ -2302,7 +2419,7 @@ func drawTimelineSurface(
 		p.Fill(clipRect, clipBg.Alpha(alpha), theme.Radius.SM)
 		p.Clip(clipRect, theme.Radius.SM, func() {
 			drawClipFilmstrip(p, s, ex.clip, assetMeta[ex.clip.AssetID], rawX0, drawX0, drawX1, laneTop, clipH, drawVP, services, alpha)
-			drawClipHeaderOverlay(p, pal, ex.clip, drawX0, laneTop, drawW, clipH, alpha)
+			drawClipHeaderOverlay(p, pal, lang, ex.clip, assetMeta[ex.clip.AssetID].missing, drawX0, laneTop, drawW, clipH, alpha)
 		})
 		p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipBorderWidth)
 	}
@@ -2364,21 +2481,30 @@ func drawTimelineSurface(
 		drawW := max(drawX1-drawX0, 3)
 		y := laneTop + yOff
 
+		meta := assetMeta[clip.AssetID]
 		clipRect := mygoui.Rect{X: drawX0, Y: y, W: drawW, H: clipH}
 		clipBg := pal.TimelineClipA
 		if i%2 == 1 {
 			clipBg = pal.TimelineClipB
 		}
 		p.Fill(clipRect, clipBg.Alpha(alpha), theme.Radius.SM)
+		if meta.missing {
+			p.Fill(clipRect, pal.Danger.Alpha(0.14*alpha), theme.Radius.SM)
+		}
 
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, s, clip, assetMeta[clip.AssetID], rawX0, drawX0, drawX1, y, clipH, drawVP, services, alpha)
-			drawClipHeaderOverlay(p, pal, clip, drawX0, y, drawW, clipH, alpha)
+			drawClipFilmstrip(p, s, clip, meta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, alpha)
+			drawClipHeaderOverlay(p, pal, lang, clip, meta.missing, drawX0, y, drawW, clipH, alpha)
 		})
 
-		if selected[clip.ID] {
+		switch {
+		case meta.missing && selected[clip.ID]:
+			p.Stroke(clipRect, pal.Danger.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipSelectedBorderWidth)
+		case meta.missing:
+			p.Stroke(clipRect, pal.Danger.Alpha(0.85*alpha), theme.Radius.SM, theme.Spacing.TimelineClipBorderWidth)
+		case selected[clip.ID]:
 			p.Stroke(clipRect, pal.TimelineClipSelected.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipSelectedBorderWidth)
-		} else {
+		default:
 			p.Stroke(clipRect, pal.TimelineClipBorder.Alpha(alpha), theme.Radius.SM, theme.Spacing.TimelineClipBorderWidth)
 		}
 
@@ -2462,11 +2588,19 @@ func drawTimelineSurface(
 			clipBg = pal.TimelineClipB
 		}
 		p.Fill(clipRect, clipBg, theme.Radius.SM)
+		dragMeta := assetMeta[clip.AssetID]
+		if dragMeta.missing {
+			p.Fill(clipRect, pal.Danger.Alpha(0.14), theme.Radius.SM)
+		}
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			drawClipFilmstrip(p, s, clip, assetMeta[clip.AssetID], rawX0, drawX0, drawX1, y, clipH, drawVP, services, 1)
-			drawClipHeaderOverlay(p, pal, clip, drawX0, y, drawW, clipH, 1)
+			drawClipFilmstrip(p, s, clip, dragMeta, rawX0, drawX0, drawX1, y, clipH, drawVP, services, 1)
+			drawClipHeaderOverlay(p, pal, lang, clip, dragMeta.missing, drawX0, y, drawW, clipH, 1)
 		})
-		p.Stroke(clipRect, pal.TimelineClipSelected, theme.Radius.SM, theme.Spacing.TimelineClipSelectedBorderWidth)
+		dragBorder := pal.TimelineClipSelected
+		if dragMeta.missing {
+			dragBorder = pal.Danger
+		}
+		p.Stroke(clipRect, dragBorder, theme.Radius.SM, theme.Spacing.TimelineClipSelectedBorderWidth)
 	}
 
 	// 5. Insertion indicator line (MediaBin drag-over OR clip reorder)
@@ -2603,7 +2737,7 @@ func drawClipFilmstrip(
 	services mygoui.Services,
 	alpha float32,
 ) {
-	if s.filmstrips == nil || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
+	if s.filmstrips == nil || meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
 		return
 	}
 	strip, ready := s.filmstrips.Request(meta.effectivePath, meta.duration)
@@ -2669,7 +2803,9 @@ func drawClipFilmstrip(
 func drawClipHeaderOverlay(
 	p *mygoui.Painter,
 	pal theme.Palette,
+	lang i18n.Language,
 	clip timeline.Clip,
+	missing bool,
 	drawX0, laneTop, drawW, clipH float32,
 	alpha float32,
 ) {
@@ -2682,12 +2818,23 @@ func drawClipHeaderOverlay(
 
 	padX := float32(6)
 	textY := laneTop + 3
+	rightText := timeline.FormatTimecode(clip.Duration())
+	rightColor := pal.TextMuted.Alpha(alpha)
+	if missing {
+		rightText = i18n.T(lang, i18n.KeyMediaMissingBadge)
+		rightColor = pal.Danger.Alpha(alpha)
+	}
 	durSpan := mygoui.Span{
-		Text:     timeline.FormatTimecode(clip.Duration()),
+		Text:     rightText,
 		Font:     theme.Typography.MonoFamily,
 		Features: theme.Typography.TabularNums,
 		Size:     theme.Typography.SizeXS,
-		Color:    pal.TextMuted.Alpha(alpha),
+		Weight:   theme.Typography.WeightMedium,
+		Color:    rightColor,
+	}
+	if missing {
+		durSpan.Font = theme.Typography.SansFamily
+		durSpan.Features = ""
 	}
 	durW, _ := p.MeasureText(0, durSpan)
 	showDur := drawW >= durW+48
@@ -2700,11 +2847,15 @@ func drawClipHeaderOverlay(
 	if nameMaxW >= 18 && clip.Name != "" {
 		fitted := fitTextToWidth(p, clip.Name, nameMaxW, theme.Typography.SizeXS, theme.Typography.WeightMedium)
 		if fitted != "" {
+			nameColor := pal.Text.Alpha(alpha)
+			if missing {
+				nameColor = pal.Danger.Alpha(alpha)
+			}
 			p.RichText(drawX0+padX, textY, 0, mygoui.Span{
 				Text:   fitted,
 				Size:   theme.Typography.SizeXS,
 				Weight: theme.Typography.WeightMedium,
-				Color:  pal.Text.Alpha(alpha),
+				Color:  nameColor,
 			})
 		}
 	}
@@ -2837,7 +2988,11 @@ func snapshotTimelineAssetMeta(pool *media.Pool, clips []timeline.Clip) map[stri
 			continue
 		}
 		a, ok := pool.AssetByID(clip.AssetID)
-		if !ok || a.Probe.Duration <= 0 {
+		if !ok || a.IsMissing() {
+			out[clip.AssetID] = timelineAssetMeta{missing: true}
+			continue
+		}
+		if a.Probe.Duration <= 0 {
 			out[clip.AssetID] = timelineAssetMeta{}
 			continue
 		}

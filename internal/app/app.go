@@ -12,6 +12,7 @@ import (
 
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/project"
 	"tiny-cut/internal/settings"
 	appUI "tiny-cut/internal/ui"
 	"tiny-cut/internal/ui/assets"
@@ -160,6 +161,7 @@ func Run() error {
 		Portable:     paths.Portable,
 		SystemLocale: i18n.DetectSystemLocale(),
 		SettingsPath: settingsPath,
+		AutosavePath: project.AutosavePath(paths.Root),
 		Initial:      loadedSettings,
 		InitialBins:  initialBins,
 		Setup:        setupState,
@@ -181,6 +183,7 @@ func Run() error {
 				e.PreventDefault()
 			}
 		})
+		shell.SetHideToTray(win.Hide)
 		shell.SetForceClose(func() {
 			forceClosing.Store(true)
 			win.Close()
@@ -214,6 +217,59 @@ func Run() error {
 				},
 			})
 		})
+		shell.SetPickOpenProject(func(defaultDir string) (string, error) {
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:      win,
+				Title:       i18n.T(lang, i18n.KeyProjectOpenDialogTitle),
+				DefaultPath: defaultDir,
+				Multiple:    false,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeyProjectDialogFilter),
+						Extensions: []string{"json"},
+					},
+				},
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		})
+		shell.SetPickSaveProject(func(defaultPath string) (string, error) {
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent:            win,
+				Title:             i18n.T(lang, i18n.KeyProjectSaveDialogTitle),
+				DefaultPath:       defaultPath,
+				CreateDirectories: true,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeyProjectDialogFilter),
+						Extensions: []string{"json"},
+					},
+				},
+			})
+		})
+		shell.SetPickRelocateFile(func(defaultDir string) (string, error) {
+			lang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:      win,
+				Title:       i18n.T(lang, i18n.KeyMediaRelocateDialogTitle),
+				DefaultPath: defaultDir,
+				Multiple:    false,
+				Filters: []mygo.FileFilter{
+					{
+						Name:       i18n.T(lang, i18n.KeyMediaBinPickerFilter),
+						Extensions: media.VideoExtensions(),
+					},
+				},
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		})
 		shell.SetTaskbarProgress(func(active bool, fraction float64) {
 			if !active {
 				win.SetProgressBar(mygo.ProgressBar{})
@@ -242,24 +298,42 @@ func Run() error {
 			win.Close,
 		)
 
+		trayLang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
 		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
 			{
-				Label: meta.DisplayName,
+				Label: i18n.T(trayLang, i18n.KeyTrayShow),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					win.Show()
 					win.Focus()
 				},
 			},
 			mygo.Separator(),
-			{Role: mygo.RoleQuit},
+			{
+				Label: i18n.T(trayLang, i18n.KeyTrayQuit),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if shell.RequestAppQuit() {
+						forceClosing.Store(true)
+						win.Close()
+						return
+					}
+					win.Show()
+					win.Focus()
+				},
+			},
 		})
-		_, _ = mygo.NewTray(mygo.TrayOptions{
+		tray, _ := mygo.NewTray(mygo.TrayOptions{
 			ID:             meta.Name,
 			Icon:           assets.TrayIconPNG(),
 			IconIsTemplate: true,
 			ToolTip:        meta.DisplayName,
 			Menu:           trayMenu,
 		})
+		if tray != nil {
+			tray.OnClick(func() {
+				win.Show()
+				win.Focus()
+			})
+		}
 	})
 
 	runErr := mygo.App.Run()

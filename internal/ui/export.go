@@ -24,6 +24,7 @@ type exportErrorKind uint8
 const (
 	exportErrNone exportErrorKind = iota
 	exportErrNoClips
+	exportErrMissingClips
 	exportErrNoFFmpeg
 	exportErrGeneric
 )
@@ -85,6 +86,7 @@ type ExportState struct {
 	result            media.ExportResult
 	errKind           exportErrorKind
 	errDetail         string
+	missingClips      int
 	rawLog            string
 	actionErr         string
 	logExpanded       bool
@@ -174,9 +176,11 @@ func (s *ExportState) Open() bool {
 
 	exportClips := make([]media.ExportClip, 0, len(tlClips))
 	firstSourcePath := ""
+	missingClips := 0
 	for _, tc := range tlClips {
 		asset, ok := s.cfg.Pool.AssetByID(tc.AssetID)
-		if !ok {
+		if !ok || asset.IsMissing() {
+			missingClips++
 			continue
 		}
 		effPath := asset.EffectivePath()
@@ -197,7 +201,7 @@ func (s *ExportState) Open() bool {
 			Probe:     asset.Probe,
 		})
 	}
-	if len(exportClips) == 0 {
+	if len(exportClips) == 0 && missingClips == 0 {
 		return false
 	}
 
@@ -248,6 +252,7 @@ func (s *ExportState) Open() bool {
 	s.result = media.ExportResult{}
 	s.errKind = exportErrNone
 	s.errDetail = ""
+	s.missingClips = missingClips
 	s.rawLog = ""
 	s.actionErr = ""
 	s.logExpanded = false
@@ -255,6 +260,13 @@ func (s *ExportState) Open() bool {
 
 	s.invalidate()
 	return true
+}
+
+// MissingClips returns the count of timeline clips whose source files are missing.
+func (s *ExportState) MissingClips() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.missingClips
 }
 
 // CloseModal hides the export modal when no export is actively running.
@@ -380,6 +392,15 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 	s.mu.Lock()
 	if s.closed || s.status == ExportRunning {
 		s.mu.Unlock()
+		return false
+	}
+	if s.missingClips > 0 {
+		s.status = ExportFailed
+		s.errKind = exportErrMissingClips
+		s.errDetail = ""
+		s.rawLog = ""
+		s.mu.Unlock()
+		s.invalidateWith(services)
 		return false
 	}
 	if len(s.clips) == 0 {
@@ -752,6 +773,7 @@ func RenderExportModal(
 	res := s.result
 	errKind := s.errKind
 	errDetail := s.errDetail
+	missingClips := s.missingClips
 	rawLog := s.rawLog
 	actionErr := s.actionErr
 	logExpanded := s.logExpanded
@@ -883,6 +905,20 @@ func RenderExportModal(
 		}
 
 		// Live progress / result / error state
+		if missingClips > 0 && status != ExportRunning {
+			mygoui.Row(c).
+				FillWidth().
+				Padding(theme.Spacing.SM, theme.Spacing.MD).
+				Background(pal.SurfaceElevated).
+				Border(1, pal.Danger).
+				Radius(theme.Radius.MD).
+				Children(func() {
+					mygoui.Text(c, i18n.Tf(lang, i18n.KeyExportErrMissingClips, missingClips)).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.Danger)
+				})
+		}
+
 		switch status {
 		case ExportRunning:
 			renderExportRunningState(c, s, pal, lang, prog, totalDur)
@@ -893,7 +929,7 @@ func RenderExportModal(
 		case ExportFailed:
 			renderExportFailedState(c, s, pal, lang, errKind, errDetail, rawLog, logExpanded, services)
 		default:
-			renderExportIdleActions(c, s, pal, lang, services)
+			renderExportIdleActions(c, s, pal, lang, missingClips > 0, services)
 		}
 	})
 
@@ -925,6 +961,7 @@ func renderExportIdleActions(
 	s *ExportState,
 	pal theme.Palette,
 	lang i18n.Language,
+	disableStart bool,
 	services mygoui.Services,
 ) {
 	mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
@@ -936,8 +973,9 @@ func renderExportIdleActions(
 			s.CloseModal()
 		}
 		if components.Button(c, pal, i18n.T(lang, i18n.KeyExportStart), components.ButtonOptions{
-			Variant: components.ButtonPrimary,
-			Size:    components.ButtonSizeSM,
+			Variant:  components.ButtonPrimary,
+			Size:     components.ButtonSizeSM,
+			Disabled: disableStart,
 		}).Clicked() {
 			s.Start(services)
 		}
@@ -1158,6 +1196,8 @@ func renderExportFailedState(
 		msg = i18n.T(lang, i18n.KeyExportErrNoFFmpeg)
 	case exportErrNoClips:
 		msg = i18n.T(lang, i18n.KeyExportErrNoClips)
+	case exportErrMissingClips:
+		msg = i18n.Tf(lang, i18n.KeyExportErrMissingClips, s.MissingClips())
 	default:
 		msg = i18n.Tf(lang, i18n.KeyExportErrGeneric, errDetail)
 	}

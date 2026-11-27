@@ -928,6 +928,57 @@ func (tl *Timeline) PreferredClipForAsset(assetID string) (Clip, bool) {
 	return first, foundFirst
 }
 
+// RenameAssetClips updates the display Name of every clip referencing assetID.
+func (tl *Timeline) RenameAssetClips(assetID, newName string) int {
+	if assetID == "" || newName == "" {
+		return 0
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	updated := 0
+	for i := range tl.clips {
+		if tl.clips[i].AssetID == assetID && tl.clips[i].Name != newName {
+			tl.clips[i].Name = newName
+			updated++
+		}
+	}
+	return updated
+}
+
+// SyncAssetDuration reconciles SourceDuration and cut bounds for clips referencing assetID
+// once media inspection resolves an authoritative duration, returning true if any clip changed.
+func (tl *Timeline) SyncAssetDuration(assetID string, newDuration time.Duration) bool {
+	if assetID == "" || newDuration <= 0 {
+		return false
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	changed := false
+	minDur := minClipDurFor(newDuration)
+	for i := range tl.clips {
+		if tl.clips[i].AssetID != assetID {
+			continue
+		}
+		c := &tl.clips[i]
+		origDur, origIn, origOut := c.SourceDuration, c.SourceIn, c.SourceOut
+		c.SourceDuration = newDuration
+		if c.SourceOut > newDuration || c.SourceOut <= 0 {
+			c.SourceOut = newDuration
+		}
+		if c.SourceIn >= c.SourceOut {
+			c.SourceIn = max(c.SourceOut-minDur, 0)
+		}
+		if c.SourceDuration != origDur || c.SourceIn != origIn || c.SourceOut != origOut {
+			changed = true
+		}
+	}
+	if changed {
+		tl.recomputeLocked()
+	}
+	return changed
+}
+
 // FormatTrimDelta formats a signed trim delta in seconds with 2 decimal places (e.g. "+2.10s", "-1.50s", "+0.00s").
 func FormatTrimDelta(delta time.Duration) string {
 	sign := "+"

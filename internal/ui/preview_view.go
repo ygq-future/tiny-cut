@@ -81,7 +81,10 @@ func RenderPreview(
 		assetItem         media.Asset
 		hasAssetItem      bool
 		trackClipName     string
+		trackClipID       string
 		hasTrackClip      bool
+		hasMissing        bool
+		missingAsset      media.Asset
 	)
 	if mode == PreviewModeAsset {
 		if s.pool != nil {
@@ -89,15 +92,27 @@ func RenderPreview(
 				assetItem = a
 				hasAssetItem = true
 				hasPlayableSource = assetEligibleForTimeline(a)
+				if a.IsMissing() {
+					hasMissing = true
+					missingAsset = a
+				}
 			}
 		}
 	} else if s.timeline != nil && s.timeline.ClipCount() > 0 {
 		if loc, ok := s.timeline.MapTimelineToClip(pos); ok {
 			hasTrackClip = true
 			trackClipName = loc.Clip.Name
+			trackClipID = loc.Clip.ID
 			if s.pool != nil {
 				if a, aOK := s.pool.AssetByID(loc.Clip.AssetID); aOK {
 					hasPlayableSource = assetEligibleForTimeline(a)
+					if a.IsMissing() {
+						hasMissing = true
+						missingAsset = a
+					}
+				} else {
+					hasMissing = true
+					missingAsset = media.Asset{ID: loc.Clip.AssetID, Name: loc.Clip.Name, Status: media.HealthError, ErrKind: media.ProbeErrFileNotFound}
 				}
 			}
 		}
@@ -108,7 +123,8 @@ func RenderPreview(
 			c, s, pal, lang,
 			mode, vp, playerReady, playErr,
 			hasPlayableSource, hasAssetItem, assetItem,
-			hasTrackClip, trackClipName,
+			hasTrackClip, trackClipName, trackClipID,
+			hasMissing, missingAsset,
 		)
 
 		showScrub := mode == PreviewModeAsset && hasPlayableSource && total > 0
@@ -137,6 +153,9 @@ func renderPreviewStage(
 	assetItem media.Asset,
 	hasTrackClip bool,
 	trackClipName string,
+	trackClipID string,
+	hasMissing bool,
+	missingAsset media.Asset,
 ) {
 	stage := mygoui.Box(c).
 		Key("preview-stage").
@@ -161,6 +180,8 @@ func renderPreviewStage(
 		}
 
 		switch {
+		case hasMissing:
+			renderPreviewMissingMedia(c, s, pal, lang, mode, missingAsset, trackClipID)
 		case playErr != "":
 			mygoui.Column(c).Fill().Center().Padding(theme.Spacing.LG).Gap(theme.Spacing.SM).Children(func() {
 				mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewPlaybackError, playErr)).
@@ -218,6 +239,63 @@ func renderPreviewAssetStatusEmpty(
 				FontSize(theme.Typography.SizeSM).
 				TextColor(pal.Danger)
 		}
+	})
+}
+
+func renderPreviewMissingMedia(
+	c *mygoui.Context,
+	s *PreviewState,
+	pal theme.Palette,
+	lang i18n.Language,
+	mode PreviewMode,
+	asset media.Asset,
+	clipID string,
+) {
+	mygoui.Column(c).Fill().Center().Padding(theme.Spacing.LG).Gap(theme.Spacing.SM).Children(func() {
+		mygoui.Text(c, asset.Name).
+			FontSize(theme.Typography.SizeMD).
+			FontWeight(theme.Typography.WeightMedium).
+			TextColor(pal.PreviewOverlayText)
+
+		mygoui.Text(c, i18n.T(lang, i18n.KeyMediaMissingBadge)).
+			FontSize(theme.Typography.SizeSM).
+			FontWeight(theme.Typography.WeightMedium).
+			TextColor(pal.Danger)
+
+		if asset.Path != "" {
+			mygoui.Text(c, asset.Path).
+				SingleLine().
+				TruncateMiddle().
+				Font(theme.Typography.MonoFamily).
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.TextMuted)
+		}
+
+		mygoui.Row(c).Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+			if asset.ID != "" && s.onRelocateAsset != nil {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaRelocate), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.onRelocateAsset(asset.ID)
+				}
+			}
+			if mode == PreviewModeTrack && clipID != "" && s.onRemoveMissingClip != nil {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyTimelineRemoveClip), components.ButtonOptions{
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.onRemoveMissingClip(clipID)
+				}
+			} else if asset.ID != "" && s.onRemoveMissingAsset != nil {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyMediaBinRemove), components.ButtonOptions{
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.onRemoveMissingAsset(asset.ID)
+				}
+			}
+		})
 	})
 }
 

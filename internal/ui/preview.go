@@ -118,12 +118,16 @@ func (p *mfPreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return p.vp }
 
 // PreviewConfig configures a PreviewState controller.
 type PreviewConfig struct {
-	Pool                *media.Pool
-	Timeline            *TimelineState
-	OpenVideo           PreviewPlayerOpener
-	OnInvalidate        func()
-	OnTrackPlaybackTick func(playhead time.Duration, now time.Time)
-	OnResumeAutoFollow  func()
+	Pool                 *media.Pool
+	Timeline             *TimelineState
+	OpenVideo            PreviewPlayerOpener
+	OnInvalidate         func()
+	OnTrackPlaybackTick  func(playhead time.Duration, now time.Time)
+	OnResumeAutoFollow   func()
+	OnPlayheadSettled    func(playhead time.Duration)
+	OnRelocateAsset      func(assetID string)
+	OnRemoveMissingClip  func(clipID string)
+	OnRemoveMissingAsset func(assetID string)
 }
 
 type playerSlot struct {
@@ -139,16 +143,20 @@ type playerSlot struct {
 // PreviewState coordinates low-latency dual-mode video preview, seamless cross-clip
 // playback with standby pre-warming, scrub throttling, and stepping/jump controls.
 type PreviewState struct {
-	pool                *media.Pool
-	timeline            *TimelineState
-	opener              PreviewPlayerOpener
-	onInvalidate        func()
-	onTrackPlaybackTick func(playhead time.Duration, now time.Time)
-	onResumeAutoFollow  func()
-	mu                  sync.Mutex
-	mode                PreviewMode
-	assetID             string
-	assetPos            time.Duration
+	pool                 *media.Pool
+	timeline             *TimelineState
+	opener               PreviewPlayerOpener
+	onInvalidate         func()
+	onTrackPlaybackTick  func(playhead time.Duration, now time.Time)
+	onResumeAutoFollow   func()
+	onPlayheadSettled    func(playhead time.Duration)
+	onRelocateAsset      func(assetID string)
+	onRemoveMissingClip  func(clipID string)
+	onRemoveMissingAsset func(assetID string)
+	mu                   sync.Mutex
+	mode                 PreviewMode
+	assetID              string
+	assetPos             time.Duration
 
 	playing bool
 	volume  float64
@@ -184,15 +192,19 @@ func NewPreviewState(cfg PreviewConfig) *PreviewState {
 		opener = OpenMediaFoundationPlayer
 	}
 	return &PreviewState{
-		pool:                cfg.Pool,
-		timeline:            cfg.Timeline,
-		opener:              opener,
-		onInvalidate:        cfg.OnInvalidate,
-		onTrackPlaybackTick: cfg.OnTrackPlaybackTick,
-		onResumeAutoFollow:  cfg.OnResumeAutoFollow,
-		mode:                PreviewModeTrack,
-		volume:              1.0,
-		rate:                1.0,
+		pool:                 cfg.Pool,
+		timeline:             cfg.Timeline,
+		opener:               opener,
+		onInvalidate:         cfg.OnInvalidate,
+		onTrackPlaybackTick:  cfg.OnTrackPlaybackTick,
+		onResumeAutoFollow:   cfg.OnResumeAutoFollow,
+		onPlayheadSettled:    cfg.OnPlayheadSettled,
+		onRelocateAsset:      cfg.OnRelocateAsset,
+		onRemoveMissingClip:  cfg.OnRemoveMissingClip,
+		onRemoveMissingAsset: cfg.OnRemoveMissingAsset,
+		mode:                 PreviewModeTrack,
+		volume:               1.0,
+		rate:                 1.0,
 	}
 }
 
@@ -508,7 +520,42 @@ func (s *PreviewState) Pause() {
 		s.mu.Unlock()
 		return
 	}
+	wasTrack := s.mode == PreviewModeTrack
+	wasPlaying := s.playing
 	s.pauseLocked()
+	onSettled := s.onPlayheadSettled
+	var playhead time.Duration
+	if wasTrack && wasPlaying && s.timeline != nil {
+		playhead = s.timeline.Playhead()
+	}
+	s.mu.Unlock()
+	if wasTrack && wasPlaying && onSettled != nil {
+		onSettled(playhead)
+	}
+	s.invalidate()
+}
+
+// Reset stops playback, releases active/standby players, and returns to empty Track Mode.
+func (s *PreviewState) Reset() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pauseLocked()
+	s.closeStandbyLocked()
+	s.closeActiveLocked()
+	s.mode = PreviewModeTrack
+	s.assetID = ""
+	s.assetPos = 0
+	s.playErr = ""
+	s.scrubbing = false
+	s.scrubDeferred = false
+	s.assetScrubbing = false
+	s.assetScrubDeferred = false
+	s.trimPreviewActive = false
+	s.trimDeferred = false
+	s.trimAssetID = ""
 	s.mu.Unlock()
 	s.invalidate()
 }
@@ -561,12 +608,16 @@ func (s *PreviewState) StepFrame(dir int) {
 	s.syncTrackToTimeLocked(next)
 	onResume := s.onResumeAutoFollow
 	onTick := s.onTrackPlaybackTick
+	onSettled := s.onPlayheadSettled
 	s.mu.Unlock()
 	if onResume != nil {
 		onResume()
 	}
 	if onTick != nil {
 		onTick(next, time.Now())
+	}
+	if onSettled != nil {
+		onSettled(next)
 	}
 	s.invalidate()
 }
@@ -622,12 +673,16 @@ func (s *PreviewState) Jump(delta time.Duration) {
 	}
 	onResume := s.onResumeAutoFollow
 	onTick := s.onTrackPlaybackTick
+	onSettled := s.onPlayheadSettled
 	s.mu.Unlock()
 	if onResume != nil {
 		onResume()
 	}
 	if onTick != nil {
 		onTick(next, time.Now())
+	}
+	if onSettled != nil {
+		onSettled(next)
 	}
 	s.invalidate()
 }
@@ -1074,18 +1129,26 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 	if s.timeline != nil {
 		prevPlayhead = s.timeline.Playhead()
 	}
+	wasPlaying := s.playing
 	needNext, nextIn := s.tickTrackLocked()
 	var onTick func(time.Duration, time.Time)
+	var onSettled func(time.Duration)
 	var newPlayhead time.Duration
 	if s.timeline != nil {
 		newPlayhead = s.timeline.Playhead()
 		if needNext || newPlayhead != prevPlayhead {
 			onTick = s.onTrackPlaybackTick
 		}
+		if wasPlaying && !s.playing {
+			onSettled = s.onPlayheadSettled
+		}
 	}
 	s.mu.Unlock()
 	if onTick != nil {
 		onTick(newPlayhead, now)
+	}
+	if onSettled != nil {
+		onSettled(newPlayhead)
 	}
 	return needNext, nextIn
 }

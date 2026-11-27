@@ -2,7 +2,10 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,7 +13,9 @@ import (
 
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/project"
 	"tiny-cut/internal/settings"
+	"tiny-cut/internal/timeline"
 	"tiny-cut/internal/ui/assets"
 	"tiny-cut/internal/ui/components"
 	"tiny-cut/internal/ui/theme"
@@ -24,6 +29,8 @@ type ShellConfig struct {
 	Portable          bool
 	SystemLocale      string
 	SettingsPath      string
+	AutosavePath      string
+	AutosaveDebounce  time.Duration
 	Initial           settings.Settings
 	InitialBins       media.Binaries
 	Setup             *FFmpegSetupState
@@ -31,6 +38,9 @@ type ShellConfig struct {
 	DetectEncoder     func(ctx context.Context, ffmpegPath string) string
 	Pool              *media.Pool
 	PickFiles         func() ([]string, error)
+	PickOpenProject   func(defaultDir string) (string, error)
+	PickSaveProject   func(defaultPath string) (string, error)
+	PickRelocateFile  func(defaultDir string) (string, error)
 	OpenDir           func(dir string) error
 	SaveSettings      func(path string, s settings.Settings) error
 	CalcCacheSize     func(dir string) (int64, error)
@@ -42,6 +52,7 @@ type ShellConfig struct {
 	PlayFile          func(path string) error
 	RunExport         func(ctx context.Context, req media.ExportRequest, onProgress func(media.ExportProgress)) (media.ExportResult, error)
 	OnTaskbarProgress func(active bool, fraction float64)
+	OnHideToTray      func()
 	OnForceClose      func()
 	OnMinimize        func()
 	OnToggleMaximize  func()
@@ -60,30 +71,43 @@ const (
 type ShellState struct {
 	cfg ShellConfig
 
-	mu                     sync.Mutex
-	current                settings.Settings
-	bins                   media.Binaries
-	encoder                string
-	settingsOpen           bool
-	exportCloseConfirmOpen bool
-	exportClosePending     bool
-	cacheSizeBytes         int64
-	cacheNotice            localizedMsg
-	saveErr                string
-	services               mygoui.Services
-	pool                   *media.Pool
-	mediaBin               *MediaBinState
-	timeline               *TimelineState
-	preview                *PreviewState
-	export                 *ExportState
-	activePane             workspacePane
-	sidebarWidth           float32
-	timelineHeight         float32
-	onMinimize             func()
-	onToggleMax            func()
-	isMaximized            func() bool
-	onClose                func()
-	onForceClose           func()
+	mu                      sync.Mutex
+	current                 settings.Settings
+	bins                    media.Binaries
+	encoder                 string
+	settingsOpen            bool
+	exportCloseConfirmOpen  bool
+	exportClosePending      bool
+	unsavedCloseConfirmOpen bool
+	cacheSizeBytes          int64
+	cacheNotice             localizedMsg
+	saveErr                 string
+	services                mygoui.Services
+	pool                    *media.Pool
+	mediaBin                *MediaBinState
+	timeline                *TimelineState
+	preview                 *PreviewState
+	export                  *ExportState
+	activePane              workspacePane
+	sidebarWidth            float32
+	timelineHeight          float32
+	autosaver               *project.Autosaver
+	projectPath             string
+	projectDirty            bool
+	suppressAutosave        bool
+	recoveredBannerOpen     bool
+	recoveredMissing        int
+	projectNotice           localizedMsg
+	projectNoticeDanger     bool
+	pickOpenProject         func(defaultDir string) (string, error)
+	pickSaveProject         func(defaultPath string) (string, error)
+	pickRelocateFile        func(defaultDir string) (string, error)
+	onMinimize              func()
+	onToggleMax             func()
+	isMaximized             func() bool
+	onClose                 func()
+	onHideToTray            func()
+	onForceClose            func()
 }
 
 // NewShellState initializes ShellState with normalized settings and initial runtime diagnostics.
@@ -97,18 +121,29 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if cfg.DetectEncoder == nil {
 		cfg.DetectEncoder = media.DetectBestEncoder
 	}
+	autosavePath := strings.TrimSpace(cfg.AutosavePath)
+	if autosavePath == "" && strings.TrimSpace(cfg.DataRoot) != "" {
+		autosavePath = project.AutosavePath(cfg.DataRoot)
+	}
 
 	s := &ShellState{
-		cfg:            cfg,
-		current:        settings.Normalize(cfg.Initial),
-		bins:           cfg.InitialBins,
-		sidebarWidth:   theme.Spacing.SidebarDefaultWidth,
-		timelineHeight: theme.Spacing.TimelineDefaultHeight,
-		onMinimize:     cfg.OnMinimize,
-		onToggleMax:    cfg.OnToggleMaximize,
-		isMaximized:    cfg.IsMaximized,
-		onClose:        cfg.OnClose,
-		onForceClose:   cfg.OnForceClose,
+		cfg:              cfg,
+		current:          settings.Normalize(cfg.Initial),
+		bins:             cfg.InitialBins,
+		sidebarWidth:     theme.Spacing.SidebarDefaultWidth,
+		timelineHeight:   theme.Spacing.TimelineDefaultHeight,
+		pickOpenProject:  cfg.PickOpenProject,
+		pickSaveProject:  cfg.PickSaveProject,
+		pickRelocateFile: cfg.PickRelocateFile,
+		onMinimize:       cfg.OnMinimize,
+		onToggleMax:      cfg.OnToggleMaximize,
+		isMaximized:      cfg.IsMaximized,
+		onClose:          cfg.OnClose,
+		onHideToTray:     cfg.OnHideToTray,
+		onForceClose:     cfg.OnForceClose,
+	}
+	if autosavePath != "" {
+		s.autosaver = project.NewAutosaver(autosavePath, cfg.AutosaveDebounce, nil)
 	}
 	if size, err := cfg.CalcCacheSize(cfg.CacheDir); err == nil {
 		s.cacheSizeBytes = size
@@ -116,22 +151,37 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if cfg.InitialBins.FFmpeg != "" {
 		s.encoder = cfg.DetectEncoder(context.Background(), cfg.InitialBins.FFmpeg)
 	}
+	onAssetProbed := func(asset media.Asset) {
+		if s.timeline != nil && asset.Status != media.HealthPending && asset.Status != media.HealthError && asset.Probe.Duration > 0 {
+			s.timeline.SyncAssetDuration(asset.ID, asset.Probe.Duration)
+		}
+		if s.preview != nil {
+			s.preview.OnTimelineChanged()
+		}
+		s.scheduleAutosave()
+		s.Invalidate()
+	}
+	onSourceReplaced := func(assetID string, effectivePath string) {
+		if s.timeline != nil {
+			s.timeline.InvalidateFilmstrip(effectivePath)
+		}
+		if s.preview != nil {
+			s.preview.OnSourceReplaced(assetID, effectivePath)
+		}
+		s.markProjectEdited()
+		s.Invalidate()
+	}
 	pool := cfg.Pool
 	if pool == nil {
 		pool = media.NewPool(media.PoolOptions{
-			CacheDir:    cfg.CacheDir,
-			GetBinaries: s.Binaries,
-			OnSourceReplaced: func(assetID string, effectivePath string) {
-				if s.timeline != nil {
-					s.timeline.InvalidateFilmstrip(effectivePath)
-				}
-				if s.preview != nil {
-					s.preview.OnSourceReplaced(assetID, effectivePath)
-				}
-				s.Invalidate()
-			},
-			OnChange: s.Invalidate,
+			CacheDir:         cfg.CacheDir,
+			GetBinaries:      s.Binaries,
+			OnAssetProbed:    onAssetProbed,
+			OnSourceReplaced: onSourceReplaced,
+			OnChange:         s.Invalidate,
 		})
+	} else {
+		pool.SetProjectObserver(onAssetProbed, onSourceReplaced)
 	}
 	s.pool = pool
 	s.timeline = NewTimelineState(TimelineConfig{
@@ -144,6 +194,13 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			if s.preview != nil {
 				s.preview.OnTimelineChanged()
 			}
+			s.markProjectEdited()
+		},
+		OnPlayheadChanged: func(_ time.Duration) {
+			s.scheduleAutosave()
+		},
+		OnViewportChanged: func() {
+			s.scheduleAutosave()
 		},
 		OnTrackInteracted: func() {
 			s.mu.Lock()
@@ -229,6 +286,18 @@ func NewShellState(cfg ShellConfig) *ShellState {
 				s.timeline.ResumeAutoFollow()
 			}
 		},
+		OnPlayheadSettled: func(_ time.Duration) {
+			s.scheduleAutosave()
+		},
+		OnRelocateAsset: s.TriggerRelocateAsset,
+		OnRemoveMissingClip: func(clipID string) {
+			if s.timeline != nil {
+				s.timeline.RemoveClipByID(clipID, time.Now(), true)
+			}
+		},
+		OnRemoveMissingAsset: func(assetID string) {
+			s.removeAssetsAndClips([]string{assetID})
+		},
 	})
 	s.mediaBin = NewMediaBinState(MediaBinConfig{
 		Pool:      pool,
@@ -251,31 +320,12 @@ func NewShellState(cfg ShellConfig) *ShellState {
 				s.preview.EnterAssetMode(assetID)
 			}
 		},
+		OnRelocateRequest: s.TriggerRelocateAsset,
+		OnAssetsImported: func(_ media.ImportSummary) {
+			s.markProjectEdited()
+		},
 		OnRemoveRequest: func(ids []string) {
-			if s.pool == nil || s.timeline == nil || s.mediaBin == nil || len(ids) == 0 {
-				return
-			}
-			selBefore, activeBefore := s.mediaBin.SelectionSnapshot()
-			beforeTL := s.timeline.Snapshot()
-			removedAssets := s.pool.RemoveReturning(ids)
-			if len(removedAssets) == 0 {
-				return
-			}
-			s.mediaBin.PruneUIState()
-			removedClips := s.timeline.RemoveByAssetIDsNoHistory(ids, time.Now(), true)
-			afterTL := s.timeline.Snapshot()
-			s.timeline.RecordMediaRemoval(beforeTL, afterTL, removedAssets, selBefore, activeBefore)
-			if removedClips > 0 {
-				s.syncTimelineRefCounts()
-			} else {
-				s.Invalidate()
-			}
-			if s.preview != nil {
-				s.preview.OnAssetsRemoved(ids)
-				if removedClips > 0 {
-					s.preview.OnTimelineChanged()
-				}
-			}
+			s.removeAssetsAndClips(ids)
 		},
 	})
 	s.export = NewExportState(ExportConfig{
@@ -307,6 +357,11 @@ func NewShellState(cfg ShellConfig) *ShellState {
 		OnTaskbarProgress: cfg.OnTaskbarProgress,
 		OnInvalidate:      s.Invalidate,
 	})
+	if autosavePath != "" {
+		if doc, err := project.Load(autosavePath); err == nil && doc.HasContent() {
+			s.applyProjectDocument(doc, doc.ProjectPath, doc.Dirty || doc.ProjectPath == "", true)
+		}
+	}
 	return s
 }
 
@@ -357,6 +412,7 @@ func (s *ShellState) SetTargetFPS(fps int) {
 	if s.pool != nil {
 		s.pool.SetTargetFPS(fps)
 	}
+	s.markProjectEdited()
 	s.Invalidate()
 }
 
@@ -365,6 +421,13 @@ func (s *ShellState) ExportCloseConfirmOpen() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.exportCloseConfirmOpen
+}
+
+// UnsavedCloseConfirmOpen reports whether the unsaved-changes close confirmation modal is open.
+func (s *ShellState) UnsavedCloseConfirmOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsavedCloseConfirmOpen
 }
 
 // SetPickSavePath registers the native save-file dialog callback for exports.
@@ -381,21 +444,56 @@ func (s *ShellState) SetTaskbarProgress(fn func(active bool, fraction float64)) 
 	}
 }
 
-// SetForceClose registers the forced window-close callback used after confirming export cancellation.
+// SetHideToTray registers the callback that hides the window into the system tray.
+func (s *ShellState) SetHideToTray(fn func()) {
+	s.mu.Lock()
+	s.onHideToTray = fn
+	s.mu.Unlock()
+}
+
+// SetForceClose registers the forced window-close callback used after confirming exit.
 func (s *ShellState) SetForceClose(fn func()) {
 	s.mu.Lock()
 	s.onForceClose = fn
 	s.mu.Unlock()
 }
 
-// RequestWindowClose checks whether the main window may close immediately.
-// When an export is actively running, it opens a confirmation modal and returns false.
+// RequestWindowClose checks whether closing the main window should hide to tray, prompt, or exit.
 func (s *ShellState) RequestWindowClose() bool {
+	s.mu.Lock()
+	closeToTray := s.current.CloseToTray
+	hideToTray := s.onHideToTray
+	s.mu.Unlock()
+
+	if closeToTray && hideToTray != nil {
+		if s.preview != nil {
+			s.preview.Pause()
+		}
+		hideToTray()
+		return false
+	}
+	return s.requestExitConfirm()
+}
+
+// RequestAppQuit checks whether quitting the application from the tray menu can proceed immediately
+// or must open a confirmation modal first (bypassing CloseToTray).
+func (s *ShellState) RequestAppQuit() bool {
+	return s.requestExitConfirm()
+}
+
+func (s *ShellState) requestExitConfirm() bool {
 	if s.export != nil && s.export.Running() {
 		s.mu.Lock()
 		if !s.exportClosePending {
 			s.exportCloseConfirmOpen = true
 		}
+		s.mu.Unlock()
+		s.Invalidate()
+		return false
+	}
+	if s.ProjectDirty() {
+		s.mu.Lock()
+		s.unsavedCloseConfirmOpen = true
 		s.mu.Unlock()
 		s.Invalidate()
 		return false
@@ -461,8 +559,586 @@ func (s *ShellState) SetPickFiles(fn func() ([]string, error)) {
 	}
 }
 
-// Close shuts down active exports, preview players, background timeline, and media pool workers cleanly.
+// SetPickOpenProject registers the native open-project dialog callback.
+func (s *ShellState) SetPickOpenProject(fn func(defaultDir string) (string, error)) {
+	s.mu.Lock()
+	s.pickOpenProject = fn
+	s.mu.Unlock()
+}
+
+// SetPickSaveProject registers the native save-project dialog callback.
+func (s *ShellState) SetPickSaveProject(fn func(defaultPath string) (string, error)) {
+	s.mu.Lock()
+	s.pickSaveProject = fn
+	s.mu.Unlock()
+}
+
+// SetPickRelocateFile registers the native file dialog callback for relocating missing media files.
+func (s *ShellState) SetPickRelocateFile(fn func(defaultDir string) (string, error)) {
+	s.mu.Lock()
+	s.pickRelocateFile = fn
+	s.mu.Unlock()
+}
+
+// ProjectPath returns the currently associated .tinycut.json file path, or "" if untitled.
+func (s *ShellState) ProjectPath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.projectPath
+}
+
+// ProjectDirty reports whether the workspace has unsaved edits.
+func (s *ShellState) ProjectDirty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.projectDirty
+}
+
+// RecoveredBannerOpen reports whether the crash-recovery banner is currently visible.
+func (s *ShellState) RecoveredBannerOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recoveredBannerOpen
+}
+
+// DismissRecoveredBanner dismisses the top crash-recovery banner without discarding recovered edits.
+func (s *ShellState) DismissRecoveredBanner() {
+	s.mu.Lock()
+	s.recoveredBannerOpen = false
+	s.recoveredMissing = 0
+	s.mu.Unlock()
+	s.Invalidate()
+}
+
+// DismissProjectNotice clears any transient project save/open notice banner.
+func (s *ShellState) DismissProjectNotice() {
+	s.mu.Lock()
+	s.projectNotice = localizedMsg{}
+	s.projectNoticeDanger = false
+	s.mu.Unlock()
+	s.Invalidate()
+}
+
+// BuildProjectDocument serializes the current pool, timeline, playhead, and target FPS into a project Document.
+func (s *ShellState) BuildProjectDocument() project.Document {
+	var assetsSnap []media.Asset
+	targetFPS := media.TargetFPSAuto
+	if s.pool != nil {
+		assetsSnap = s.pool.Snapshot()
+		targetFPS = s.pool.TargetFPS()
+	}
+	var tlClips []timeline.Clip
+	var playhead time.Duration
+	var zoomPPS float64
+	var scrollX float64
+	if s.timeline != nil {
+		tlClips = s.timeline.Clips()
+		playhead = s.timeline.Playhead()
+		vp := s.timeline.Viewport()
+		zoomPPS = vp.PixelsPerSecond
+		scrollX = vp.ScrollX
+	}
+
+	s.mu.Lock()
+	projPath := s.projectPath
+	dirty := s.projectDirty
+	s.mu.Unlock()
+
+	doc := project.Document{
+		Version:     project.FormatVersion,
+		TargetFPS:   targetFPS,
+		PlayheadNS:  int64(playhead),
+		ZoomPPS:     zoomPPS,
+		ScrollX:     scrollX,
+		Assets:      make([]project.AssetRef, 0, len(assetsSnap)),
+		Clips:       make([]project.ClipRef, 0, len(tlClips)),
+		SavedAt:     time.Now().UTC(),
+		ProjectPath: projPath,
+		Dirty:       dirty,
+	}
+	for _, a := range assetsSnap {
+		doc.Assets = append(doc.Assets, project.AssetRef{
+			ID:               a.ID,
+			Path:             a.Path,
+			Name:             a.Name,
+			DurationNS:       int64(a.Probe.Duration),
+			PreprocessedPath: a.PreprocessedPath,
+			PreprocessMode:   string(a.PreprocessMode),
+		})
+	}
+	for _, c := range tlClips {
+		doc.Clips = append(doc.Clips, project.ClipRef{
+			ID:               c.ID,
+			AssetID:          c.AssetID,
+			Name:             c.Name,
+			SourceDurationNS: int64(c.SourceDuration),
+			SourceInNS:       int64(c.SourceIn),
+			SourceOutNS:      int64(c.SourceOut),
+		})
+	}
+	return doc
+}
+
+// SaveProject saves to the current ProjectPath if known, otherwise prompts for a save path via PickSaveProject.
+func (s *ShellState) SaveProject() error {
+	s.mu.Lock()
+	projPath := s.projectPath
+	s.mu.Unlock()
+	if projPath != "" {
+		return s.SaveProjectToPath(projPath)
+	}
+	s.TriggerSaveProjectAs()
+	return nil
+}
+
+// SaveProjectToPath saves the current workspace as a lightweight .tinycut.json file at path,
+// resets the dirty indicator, and clears autosave recovery state.
+func (s *ShellState) SaveProjectToPath(path string) error {
+	target := project.EnsureProjectExtension(path)
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
+	doc := s.BuildProjectDocument()
+	if err := project.SaveProjectFile(target, doc); err != nil {
+		s.mu.Lock()
+		s.projectNotice = localizedMsg{key: i18n.KeyProjectErrSave, args: []any{err.Error()}}
+		s.projectNoticeDanger = true
+		s.mu.Unlock()
+		s.Invalidate()
+		return err
+	}
+
+	s.mu.Lock()
+	s.projectPath = target
+	s.projectDirty = false
+	s.recoveredBannerOpen = false
+	s.recoveredMissing = 0
+	s.projectNotice = localizedMsg{key: i18n.KeyProjectSavedNotice, args: []any{project.DisplayName(target)}}
+	s.projectNoticeDanger = false
+	saver := s.autosaver
+	s.mu.Unlock()
+
+	if saver != nil {
+		_ = saver.Clear()
+	}
+	s.Invalidate()
+	return nil
+}
+
+// OpenProjectFile loads a .tinycut.json file, replaces the workspace, and highlights any missing source files.
+func (s *ShellState) OpenProjectFile(path string) error {
+	if s.export != nil && s.export.Running() {
+		return errors.New("cannot open project while export is running")
+	}
+	doc, err := project.Load(path)
+	if err != nil {
+		msg := localizedMsg{key: i18n.KeyProjectErrOpen, args: []any{err.Error()}}
+		switch {
+		case errors.Is(err, project.ErrUnsupportedVersion):
+			msg = localizedMsg{key: i18n.KeyProjectErrUnsupportedVersion}
+		case errors.Is(err, project.ErrInvalidFormat):
+			msg = localizedMsg{key: i18n.KeyProjectErrInvalidFormat}
+		}
+		s.mu.Lock()
+		s.projectNotice = msg
+		s.projectNoticeDanger = true
+		s.mu.Unlock()
+		s.Invalidate()
+		return err
+	}
+
+	absPath := filepath.Clean(path)
+	if abs, absErr := filepath.Abs(absPath); absErr == nil {
+		absPath = abs
+	}
+	missing := s.applyProjectDocument(doc, absPath, false, false)
+
+	s.mu.Lock()
+	if missing > 0 {
+		s.projectNotice = localizedMsg{key: i18n.KeyProjectOpenedMissing, args: []any{project.DisplayName(absPath), missing}}
+		s.projectNoticeDanger = true
+	} else {
+		s.projectNotice = localizedMsg{key: i18n.KeyProjectOpenedNotice, args: []any{project.DisplayName(absPath)}}
+		s.projectNoticeDanger = false
+	}
+	saver := s.autosaver
+	s.mu.Unlock()
+
+	if saver != nil {
+		_ = saver.Clear()
+	}
+	s.Invalidate()
+	return nil
+}
+
+// RelocateAsset re-binds a missing (or moved) asset to newPath, updates timeline clip labels, and queues re-inspection.
+func (s *ShellState) RelocateAsset(assetID, newPath string) error {
+	if s.pool == nil {
+		return errors.New("media pool is unavailable")
+	}
+	updated, err := s.pool.RelocateAsset(assetID, newPath)
+	if err != nil {
+		msg := localizedMsg{key: i18n.KeyMediaRelocateFailed, args: []any{err.Error()}}
+		if errors.Is(err, media.ErrDuplicateAssetPath) {
+			msg = localizedMsg{key: i18n.KeyMediaRelocateDuplicate}
+		}
+		s.mu.Lock()
+		s.projectNotice = msg
+		s.projectNoticeDanger = true
+		s.mu.Unlock()
+		s.Invalidate()
+		return err
+	}
+	if s.timeline != nil {
+		s.timeline.RenameAssetClips(assetID, updated.Name)
+	}
+	if s.preview != nil {
+		s.preview.OnTimelineChanged()
+	}
+	missingRemaining := s.countMissingAssets()
+	s.mu.Lock()
+	s.recoveredMissing = missingRemaining
+	s.projectNotice = localizedMsg{}
+	s.projectNoticeDanger = false
+	s.mu.Unlock()
+
+	s.markProjectEdited()
+	s.Invalidate()
+	return nil
+}
+
+// ResetWorkspace clears the media pool, timeline, preview, project path, and autosave session.
+func (s *ShellState) ResetWorkspace() {
+	s.mu.Lock()
+	s.suppressAutosave = true
+	saver := s.autosaver
+	s.mu.Unlock()
+
+	if s.preview != nil {
+		s.preview.Reset()
+	}
+	if s.timeline != nil {
+		s.timeline.Reset()
+	}
+	if s.pool != nil {
+		s.pool.Clear()
+	}
+	if s.mediaBin != nil {
+		s.mediaBin.ResetUIState()
+	}
+
+	s.mu.Lock()
+	s.projectPath = ""
+	s.projectDirty = false
+	s.recoveredBannerOpen = false
+	s.recoveredMissing = 0
+	s.projectNotice = localizedMsg{}
+	s.projectNoticeDanger = false
+	s.suppressAutosave = false
+	s.mu.Unlock()
+
+	if saver != nil {
+		_ = saver.Clear()
+	}
+	s.Invalidate()
+}
+
+// TriggerOpenProject opens the native project file picker asynchronously and loads the chosen .tinycut.json.
+func (s *ShellState) TriggerOpenProject() {
+	if s.export != nil && s.export.Running() {
+		return
+	}
+	s.mu.Lock()
+	picker := s.pickOpenProject
+	projPath := s.projectPath
+	s.mu.Unlock()
+	if picker == nil {
+		return
+	}
+	defaultDir := ""
+	if projPath != "" {
+		defaultDir = filepath.Dir(projPath)
+	}
+	go func() {
+		chosen, err := picker(defaultDir)
+		if err != nil || strings.TrimSpace(chosen) == "" {
+			return
+		}
+		_ = s.OpenProjectFile(chosen)
+	}()
+}
+
+// TriggerSaveProject saves directly when ProjectPath is set, otherwise triggers Save As.
+func (s *ShellState) TriggerSaveProject() {
+	if s.export != nil && s.export.Running() {
+		return
+	}
+	s.mu.Lock()
+	projPath := s.projectPath
+	s.mu.Unlock()
+	if projPath != "" {
+		_ = s.SaveProjectToPath(projPath)
+		return
+	}
+	s.TriggerSaveProjectAs()
+}
+
+// TriggerSaveProjectAs opens the native save-project picker asynchronously and saves the project.
+func (s *ShellState) TriggerSaveProjectAs() {
+	if s.export != nil && s.export.Running() {
+		return
+	}
+	s.mu.Lock()
+	picker := s.pickSaveProject
+	projPath := s.projectPath
+	s.mu.Unlock()
+	if picker == nil {
+		return
+	}
+	defaultPath := s.defaultSaveProjectPath(projPath)
+	go func() {
+		chosen, err := picker(defaultPath)
+		if err != nil || strings.TrimSpace(chosen) == "" {
+			return
+		}
+		_ = s.SaveProjectToPath(chosen)
+	}()
+}
+
+// TriggerRelocateAsset opens the native video file picker asynchronously to relocate assetID.
+func (s *ShellState) TriggerRelocateAsset(assetID string) {
+	if assetID == "" || (s.export != nil && s.export.Running()) {
+		return
+	}
+	s.mu.Lock()
+	picker := s.pickRelocateFile
+	s.mu.Unlock()
+	if picker == nil {
+		return
+	}
+	defaultDir := ""
+	if s.pool != nil {
+		if a, ok := s.pool.AssetByID(assetID); ok && a.Path != "" {
+			defaultDir = filepath.Dir(a.Path)
+		}
+	}
+	go func() {
+		chosen, err := picker(defaultDir)
+		if err != nil || strings.TrimSpace(chosen) == "" {
+			return
+		}
+		_ = s.RelocateAsset(assetID, chosen)
+	}()
+}
+
+func (s *ShellState) defaultSaveProjectPath(currentPath string) string {
+	if strings.TrimSpace(currentPath) != "" {
+		return currentPath
+	}
+	if s.pool != nil {
+		for _, a := range s.pool.Snapshot() {
+			if strings.TrimSpace(a.Path) != "" {
+				return filepath.Join(filepath.Dir(a.Path), "project"+project.FileExtension)
+			}
+		}
+	}
+	return "project" + project.FileExtension
+}
+
+func (s *ShellState) applyProjectDocument(doc project.Document, projectPath string, dirty, recovered bool) int {
+	s.mu.Lock()
+	s.suppressAutosave = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.suppressAutosave = false
+		s.mu.Unlock()
+	}()
+
+	specs := make([]media.ProjectAssetSpec, 0, len(doc.Assets))
+	assetNames := make(map[string]string, len(doc.Assets))
+	for _, a := range doc.Assets {
+		name := a.Name
+		if name == "" {
+			name = filepath.Base(a.Path)
+		}
+		assetNames[a.ID] = name
+		specs = append(specs, media.ProjectAssetSpec{
+			ID:               a.ID,
+			Path:             a.Path,
+			Name:             name,
+			Duration:         time.Duration(a.DurationNS),
+			PreprocessedPath: a.PreprocessedPath,
+			PreprocessMode:   media.PreprocessMode(a.PreprocessMode),
+		})
+	}
+
+	missingCount := 0
+	if s.pool != nil {
+		missingCount = s.pool.ReplaceWithProject(specs, doc.TargetFPS)
+	}
+	if s.mediaBin != nil {
+		s.mediaBin.ResetUIState()
+	}
+	if s.preview != nil {
+		s.preview.Reset()
+	}
+
+	tlClips := make([]timeline.Clip, 0, len(doc.Clips))
+	for _, c := range doc.Clips {
+		name := c.Name
+		if name == "" {
+			name = assetNames[c.AssetID]
+		}
+		tlClips = append(tlClips, timeline.Clip{
+			ID:             c.ID,
+			AssetID:        c.AssetID,
+			Name:           name,
+			SourceDuration: time.Duration(c.SourceDurationNS),
+			SourceIn:       time.Duration(c.SourceInNS),
+			SourceOut:      time.Duration(c.SourceOutNS),
+		})
+	}
+	if s.timeline != nil {
+		s.timeline.LoadProject(tlClips, time.Duration(doc.PlayheadNS), doc.ZoomPPS, doc.ScrollX)
+	}
+	s.syncTimelineRefCounts()
+
+	s.mu.Lock()
+	s.projectPath = strings.TrimSpace(projectPath)
+	s.projectDirty = dirty
+	s.recoveredBannerOpen = recovered
+	if recovered {
+		s.recoveredMissing = missingCount
+		s.projectNotice = localizedMsg{}
+		s.projectNoticeDanger = false
+	} else {
+		s.recoveredMissing = 0
+	}
+	s.mu.Unlock()
+
+	if s.preview != nil {
+		s.preview.OnTimelineChanged()
+	}
+	s.Invalidate()
+	return missingCount
+}
+
+func (s *ShellState) removeAssetsAndClips(ids []string) {
+	if s.pool == nil || s.timeline == nil || s.mediaBin == nil || len(ids) == 0 {
+		return
+	}
+	selBefore, activeBefore := s.mediaBin.SelectionSnapshot()
+	beforeTL := s.timeline.Snapshot()
+	removedAssets := s.pool.RemoveReturning(ids)
+	if len(removedAssets) == 0 {
+		return
+	}
+	s.mediaBin.PruneUIState()
+	removedClips := s.timeline.RemoveByAssetIDsNoHistory(ids, time.Now(), true)
+	afterTL := s.timeline.Snapshot()
+	s.timeline.RecordMediaRemoval(beforeTL, afterTL, removedAssets, selBefore, activeBefore)
+	if removedClips > 0 {
+		s.syncTimelineRefCounts()
+	} else {
+		s.Invalidate()
+	}
+	if s.preview != nil {
+		s.preview.OnAssetsRemoved(ids)
+		if removedClips > 0 {
+			s.preview.OnTimelineChanged()
+		}
+	}
+	s.markProjectEdited()
+}
+
+func (s *ShellState) countMissingAssets() int {
+	if s.pool == nil {
+		return 0
+	}
+	missing := 0
+	for _, a := range s.pool.Snapshot() {
+		if a.IsMissing() {
+			missing++
+		}
+	}
+	return missing
+}
+
+func (s *ShellState) markProjectEdited() {
+	s.mu.Lock()
+	if s.suppressAutosave {
+		s.mu.Unlock()
+		return
+	}
+	projPath := s.projectPath
+	s.mu.Unlock()
+
+	hasContent := (s.pool != nil && len(s.pool.Snapshot()) > 0) || (s.timeline != nil && s.timeline.ClipCount() > 0)
+	if projPath == "" && !hasContent {
+		s.mu.Lock()
+		s.projectDirty = false
+		s.recoveredMissing = 0
+		saver := s.autosaver
+		s.mu.Unlock()
+		if saver != nil {
+			_ = saver.Clear()
+		}
+		s.Invalidate()
+		return
+	}
+
+	missing := s.countMissingAssets()
+	s.mu.Lock()
+	s.projectDirty = true
+	if s.recoveredBannerOpen {
+		s.recoveredMissing = missing
+	}
+	s.mu.Unlock()
+
+	s.scheduleAutosave()
+	s.Invalidate()
+}
+
+func (s *ShellState) scheduleAutosave() {
+	s.mu.Lock()
+	if s.suppressAutosave || s.autosaver == nil {
+		s.mu.Unlock()
+		return
+	}
+	saver := s.autosaver
+	s.mu.Unlock()
+
+	doc := s.BuildProjectDocument()
+	if !doc.HasContent() {
+		_ = saver.Clear()
+		return
+	}
+	saver.Schedule(doc)
+}
+
+func (s *ShellState) handleDroppedFiles(dropped []string, services mygoui.Services) {
+	for _, p := range dropped {
+		if project.IsProjectFile(p) {
+			_ = s.OpenProjectFile(p)
+			return
+		}
+	}
+	s.mediaBin.ImportPathsAsync(dropped, services)
+}
+
+// Close shuts down active exports, preview players, background timeline, media pool workers, and clears autosave.
 func (s *ShellState) Close() {
+	s.mu.Lock()
+	saver := s.autosaver
+	s.suppressAutosave = true
+	s.mu.Unlock()
+
+	if saver != nil {
+		_ = saver.Clear()
+		_ = saver.Close(false)
+	}
+
 	if s.export != nil {
 		s.export.Close()
 	}
@@ -651,7 +1327,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 	}
 	lang := i18n.ResolveLanguage(cur.Language, sysLocale)
 
-	if !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
+	if !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen() && c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
 		s.ToggleSettings()
 	}
 
@@ -659,7 +1335,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 		renderTitleBar(c, s, pal, lang, systemDark)
 
 		// Main body
-		body := mygoui.Column(c).Fill().Grow(1)
+		body := mygoui.Column(c).FillWidth().Grow(1).Shrink(1).Clip()
 		if s.cfg.Setup != nil && !s.cfg.Setup.Ready() {
 			body.Children(func() {
 				RenderFFmpegSetup(c, s.cfg.Setup, pal, lang)
@@ -669,12 +1345,13 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 
 		dropped := body.DroppedFiles()
 		dragOver := body.FileDragOver()
-		modalOpen := s.SettingsOpen() || s.mediaBin.ConfirmOpen() || s.export.IsOpen() || s.ExportCloseConfirmOpen()
+		modalOpen := s.SettingsOpen() || s.mediaBin.ConfirmOpen() || s.export.IsOpen() || s.ExportCloseConfirmOpen() || s.UnsavedCloseConfirmOpen()
 		if len(dropped) > 0 && !modalOpen && !s.mediaBin.Busy() {
-			s.mediaBin.ImportPathsAsync(dropped, c.Services())
+			s.handleDroppedFiles(dropped, c.Services())
 		}
 
 		body.Children(func() {
+			renderProjectBanner(c, s, pal, lang)
 			renderWorkspace(c, s, pal, lang, dragOver)
 		})
 	})
@@ -683,6 +1360,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 	renderMediaConfirmModal(c, s.mediaBin, pal, lang)
 	RenderExportModal(c, s.export, pal, lang)
 	renderExportCloseConfirmModal(c, s, pal, lang)
+	renderUnsavedCloseConfirmModal(c, s, pal, lang)
 }
 
 func clampSidebarWidth(width, windowWidth float32) float32 {
@@ -721,9 +1399,15 @@ func renderWorkspace(
 	lang i18n.Language,
 	dragOver bool,
 ) {
-	allowShortcuts := !s.SettingsOpen() && !s.export.IsOpen() && !s.ExportCloseConfirmOpen()
+	allowShortcuts := !s.SettingsOpen() && !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen()
 	if allowShortcuts && !s.mediaBin.ConfirmOpen() && !c.FocusTakesText() {
 		switch {
+		case c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyS):
+			s.TriggerSaveProjectAs()
+		case c.Shortcut(mygoui.Ctrl, mygoui.KeyS):
+			s.TriggerSaveProject()
+		case c.Shortcut(mygoui.Ctrl, mygoui.KeyO):
+			s.TriggerOpenProject()
 		case c.Shortcut(mygoui.Ctrl, mygoui.KeyE):
 			s.export.Open()
 		case c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ) || c.Shortcut(mygoui.Ctrl, mygoui.KeyY):
@@ -746,7 +1430,10 @@ func renderWorkspace(
 	winW, winH := c.Size()
 	ws := mygoui.Row(c).
 		Key("workspace-root").
-		Fill().
+		FillWidth().
+		Grow(1).
+		Shrink(1).
+		Clip().
 		AlignItems(mygoui.Stretch)
 
 	bodyH := ws.Bounds().H
@@ -922,6 +1609,7 @@ func renderTitleBar(
 	mygoui.Row(c).
 		FillWidth().
 		Height(height).
+		Shrink(0).
 		Background(pal.TitleBarBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(pal.TitleBarBorder).
@@ -941,22 +1629,43 @@ func renderTitleBar(
 						FontWeight(theme.Typography.WeightSemibold).
 						TextColor(pal.Text)
 				})
-				mygoui.Row(c).Height(24).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Text(c, i18n.T(lang, i18n.KeyUntitledProject)).
+				s.mu.Lock()
+				projPath := s.projectPath
+				projDirty := s.projectDirty
+				s.mu.Unlock()
+				projName := project.DisplayName(projPath)
+				if projName == "" {
+					projName = i18n.T(lang, i18n.KeyUntitledProject)
+				}
+				mygoui.Row(c).Height(24).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, projName).
 						SingleLine().
+						TruncateMiddle().
 						FontSize(theme.Typography.SizeSM).
 						TextColor(pal.TextMuted)
+					if projDirty {
+						mygoui.Text(c, "•").
+							SingleLine().
+							FontSize(theme.Typography.SizeSM).
+							FontWeight(theme.Typography.WeightSemibold).
+							TextColor(pal.Text)
+					}
 				})
-				components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
+				exportRunning := s.export != nil && s.export.Running()
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSizeXS,
-					Disabled: true,
-				})
-				components.Button(c, pal, i18n.T(lang, i18n.KeyActionSave), components.ButtonOptions{
+					Disabled: exportRunning,
+				}).Clicked() {
+					s.TriggerOpenProject()
+				}
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionSave), components.ButtonOptions{
 					Variant:  components.ButtonGhost,
 					Size:     components.ButtonSizeXS,
-					Disabled: true,
-				})
+					Disabled: exportRunning,
+				}).Clicked() {
+					s.TriggerSaveProject()
+				}
 			})
 
 			// Center zone: draggable title bar handle + portable badge
@@ -1197,6 +1906,15 @@ func renderSettingsModal(
 					s.updateSettings(func(st *settings.Settings) { st.AfterExport = afterExport })
 				}
 			})
+
+			closeToTray := cur.CloseToTray
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsCloseToTray), func() {
+				if components.Switch(c, pal, &closeToTray, i18n.T(lang, i18n.KeySettingsCloseToTray)).Changed() {
+					s.updateSettings(func(st *settings.Settings) {
+						st.CloseToTray = closeToTray
+					})
+				}
+			})
 		})
 
 		if saveErr != "" {
@@ -1319,4 +2037,235 @@ func renderExportCloseConfirmModal(
 		s.exportCloseConfirmOpen = false
 		s.mu.Unlock()
 	}
+}
+
+func renderUnsavedCloseConfirmModal(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	s.mu.Lock()
+	open := s.unsavedCloseConfirmOpen
+	closeToTray := s.current.CloseToTray
+	hasTray := s.onHideToTray != nil
+	s.mu.Unlock()
+
+	modalOpen := open
+	components.Modal(c, pal, &modalOpen, components.ModalOptions{
+		Title:      i18n.T(lang, i18n.KeyCloseConfirmTitle),
+		CloseLabel: i18n.T(lang, i18n.KeySettingsClose),
+		MaxWidth:   theme.Spacing.CardMaxWidth,
+	}, func() {
+		mygoui.Text(c, i18n.T(lang, i18n.KeyCloseConfirmBody)).
+			FontSize(theme.Typography.SizeBase).
+			TextColor(pal.TextMuted)
+
+		if components.Checkbox(c, pal, &closeToTray, i18n.T(lang, i18n.KeyCloseConfirmTrayCheckbox)).Changed() {
+			s.updateSettings(func(st *settings.Settings) {
+				st.CloseToTray = closeToTray
+			})
+		}
+
+		mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
+			mygoui.Box(c).Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyCloseConfirmCancel), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.mu.Lock()
+				s.unsavedCloseConfirmOpen = false
+				s.mu.Unlock()
+				s.Invalidate()
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyCloseConfirmDiscard), components.ButtonOptions{
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.mu.Lock()
+				s.unsavedCloseConfirmOpen = false
+				forceClose := s.onForceClose
+				s.mu.Unlock()
+				if forceClose != nil {
+					forceClose()
+				}
+			}
+			if closeToTray && hasTray {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyCloseConfirmHideTray), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.mu.Lock()
+					s.unsavedCloseConfirmOpen = false
+					hideToTray := s.onHideToTray
+					s.mu.Unlock()
+					if s.preview != nil {
+						s.preview.Pause()
+					}
+					if hideToTray != nil {
+						hideToTray()
+					}
+				}
+			} else {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyCloseConfirmSaveExit), components.ButtonOptions{
+					Variant: components.ButtonPrimary,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.mu.Lock()
+					s.unsavedCloseConfirmOpen = false
+					projPath := s.projectPath
+					pickSave := s.pickSaveProject
+					forceClose := s.onForceClose
+					s.mu.Unlock()
+					if projPath != "" {
+						go func() {
+							if err := s.SaveProjectToPath(projPath); err == nil && forceClose != nil {
+								forceClose()
+							}
+						}()
+					} else if pickSave != nil {
+						defaultPath := s.defaultSaveProjectPath("")
+						go func() {
+							chosen, err := pickSave(defaultPath)
+							if err != nil || strings.TrimSpace(chosen) == "" {
+								return
+							}
+							if err := s.SaveProjectToPath(chosen); err == nil && forceClose != nil {
+								forceClose()
+							}
+						}()
+					}
+				}
+			}
+		})
+	})
+
+	if !modalOpen && open {
+		s.mu.Lock()
+		s.unsavedCloseConfirmOpen = false
+		s.mu.Unlock()
+	}
+}
+
+type lastProjectBanner struct {
+	recovered        bool
+	recoveredMissing int
+	notice           localizedMsg
+	noticeDanger     bool
+}
+
+func renderProjectBanner(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	s.mu.Lock()
+	recovered := s.recoveredBannerOpen
+	recoveredMissing := s.recoveredMissing
+	notice := s.projectNotice
+	noticeDanger := s.projectNoticeDanger
+	s.mu.Unlock()
+
+	visible := recovered || !notice.empty()
+	wrap := mygoui.Box(c).
+		Key("project-banner-wrap").
+		FillWidth().
+		Shrink(0).
+		Clip()
+
+	last := mygoui.Local(wrap, "last-project-banner", func() lastProjectBanner { return lastProjectBanner{} })
+	if visible {
+		last.recovered = recovered
+		last.recoveredMissing = recoveredMissing
+		last.notice = notice
+		last.noticeDanger = noticeDanger
+	}
+
+	target := float32(0)
+	dur := theme.Motion.Fast
+	if visible {
+		target = 1
+		dur = theme.Motion.Standard
+	}
+	progress := wrap.Animate("project-banner-presence", target, dur)
+	if !visible && progress <= 0.001 {
+		wrap.Height(0)
+		return
+	}
+	if !last.recovered && last.notice.empty() {
+		wrap.Height(0)
+		return
+	}
+
+	bannerH := theme.Spacing.ProjectBannerHeight
+	rowKey := "project-notice-banner"
+	if last.recovered {
+		rowKey = "project-recovered-banner"
+	}
+
+	wrap.Height(bannerH * progress).Opacity(progress).Children(func() {
+		row := mygoui.Row(c).
+			Key(rowKey).
+			FillWidth().
+			Height(bannerH).
+			Padding(0, theme.Spacing.MD).
+			Gap(theme.Spacing.SM).
+			AlignItems(mygoui.Center).
+			Background(pal.SurfaceElevated).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.Border)
+		if !visible {
+			row = row.IgnoreInput(true)
+		}
+		row.Children(func() {
+			if last.recovered {
+				msg := i18n.T(lang, i18n.KeyProjectRecoveredBanner)
+				dotColor := pal.Success
+				if last.recoveredMissing > 0 {
+					msg = i18n.Tf(lang, i18n.KeyProjectRecoveredMissing, last.recoveredMissing)
+					dotColor = pal.Danger
+				}
+				mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(dotColor)
+				mygoui.Text(c, msg).
+					SingleLine().
+					FontSize(theme.Typography.SizeXS).
+					FontWeight(theme.Typography.WeightMedium).
+					TextColor(pal.Text).
+					Grow(1)
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyProjectResetWorkspace), components.ButtonOptions{
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSize2XS,
+				}).Clicked() && visible {
+					s.ResetWorkspace()
+				}
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyProjectBannerDismiss), components.ButtonOptions{
+					Variant: components.ButtonGhost,
+					Size:    components.ButtonSize2XS,
+				}).Clicked() && visible {
+					s.DismissRecoveredBanner()
+				}
+				return
+			}
+
+			textColor := pal.TextMuted
+			dotColor := pal.Success
+			if last.noticeDanger {
+				textColor = pal.Danger
+				dotColor = pal.Danger
+			}
+			mygoui.Box(c).Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).Radius(theme.Radius.Pill).Background(dotColor)
+			mygoui.Text(c, last.notice.render(lang)).
+				SingleLine().
+				FontSize(theme.Typography.SizeXS).
+				TextColor(textColor).
+				Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyProjectBannerDismiss), components.ButtonOptions{
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSize2XS,
+			}).Clicked() && visible {
+				s.DismissProjectNotice()
+			}
+		})
+	})
 }

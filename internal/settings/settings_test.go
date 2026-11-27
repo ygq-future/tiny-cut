@@ -28,6 +28,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 		Theme:            theme.ModeLight,
 		Language:         i18n.LangEnUS,
 		ClearCacheOnExit: true,
+		CloseToTray:      true,
 		DefaultExportDir: ExportDirLast,
 		AfterExport:      AfterExportPlay,
 		LastExportDir:    `D:\Exports\tiny-cut`,

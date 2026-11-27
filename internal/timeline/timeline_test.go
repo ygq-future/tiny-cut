@@ -517,3 +517,32 @@ func TestTimeline_SelectAllAndSelectRange(t *testing.T) {
 		t.Fatal("expected missing target SelectRange to return false")
 	}
 }
+
+func TestTimeline_RenameAndSyncAssetDuration(t *testing.T) {
+	tl := New()
+	tl.Append(
+		ClipInput{AssetID: "asset-1", Name: "old.mp4", SourceDuration: 10 * time.Second, SourceIn: 1 * time.Second, SourceOut: 9 * time.Second},
+		ClipInput{AssetID: "asset-2", Name: "keep.mp4", SourceDuration: 5 * time.Second, SourceIn: 0, SourceOut: 5 * time.Second},
+	)
+
+	if n := tl.RenameAssetClips("asset-1", "new.mp4"); n != 1 {
+		t.Fatalf("expected 1 renamed clip, got %d", n)
+	}
+	if clips := tl.Clips(); clips[0].Name != "new.mp4" || clips[1].Name != "keep.mp4" {
+		t.Fatalf("unexpected clip names after rename: %+v", clips)
+	}
+
+	if !tl.SyncAssetDuration("asset-1", 6*time.Second) {
+		t.Fatal("expected SyncAssetDuration to clamp out point and return true")
+	}
+	clips := tl.Clips()
+	if clips[0].SourceDuration != 6*time.Second || clips[0].SourceOut != 6*time.Second || clips[0].TimelineEnd != 5*time.Second {
+		t.Fatalf("unexpected synced clip timings: %+v", clips[0])
+	}
+	if clips[1].TimelineStart != 5*time.Second || clips[1].TimelineEnd != 10*time.Second {
+		t.Fatalf("expected following clip reflowed to [5s, 10s], got %+v", clips[1])
+	}
+	if tl.SyncAssetDuration("asset-1", 6*time.Second) {
+		t.Fatal("expected no-op SyncAssetDuration to return false")
+	}
+}

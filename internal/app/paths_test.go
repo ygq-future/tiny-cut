@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/project"
 )
 
 func TestResolveDataPaths_StandardMode(t *testing.T) {
@@ -129,5 +130,48 @@ func TestPreprocessCachePath_PortableAndStandardIsolation(t *testing.T) {
 	wantStandardDir := filepath.Join(localAppData, Name, "cache", "preprocessed")
 	if filepath.Dir(standardCache) != wantStandardDir {
 		t.Fatalf("expected standard preprocess cache under %q, got %q", wantStandardDir, standardCache)
+	}
+}
+
+func TestAutosavePath_PortableAndStandardIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	portableExeDir := filepath.Join(tmp, "portable-app")
+	standardExeDir := filepath.Join(tmp, "standard-app")
+	localAppData := filepath.Join(tmp, "LocalAppData")
+
+	for _, d := range []string{portableExeDir, standardExeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(portableExeDir, "portable"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	portablePaths, err := ResolveDataPaths(filepath.Join(portableExeDir, "tiny-cut.exe"), localAppData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := portablePaths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	standardPaths, err := ResolveDataPaths(filepath.Join(standardExeDir, "tiny-cut.exe"), localAppData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	portableAutosave := project.AutosavePath(portablePaths.Root)
+	wantPortable := filepath.Join(portableExeDir, "data", "autosave.json")
+	if portableAutosave != wantPortable {
+		t.Fatalf("expected portable autosave path %q, got %q", wantPortable, portableAutosave)
+	}
+	if _, statErr := os.Stat(localAppData); !os.IsNotExist(statErr) {
+		t.Fatalf("portable mode must not touch LOCALAPPDATA %q", localAppData)
+	}
+
+	standardAutosave := project.AutosavePath(standardPaths.Root)
+	wantStandard := filepath.Join(localAppData, Name, "autosave.json")
+	if standardAutosave != wantStandard {
+		t.Fatalf("expected standard autosave path %q, got %q", wantStandard, standardAutosave)
 	}
 }

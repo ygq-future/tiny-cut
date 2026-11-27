@@ -33,6 +33,7 @@ func TestComponentsInteractions(t *testing.T) {
 	pal := theme.Resolve(theme.ModeDark, true)
 	open := true
 	enabled := false
+	checked := false
 	choice := "a"
 	clicked := false
 
@@ -42,6 +43,7 @@ func TestComponentsInteractions(t *testing.T) {
 		}
 		Modal(c, pal, &open, ModalOptions{Title: "Prefs", CloseLabel: "Close"}, func() {
 			Switch(c, pal, &enabled, "AutoClean")
+			Checkbox(c, pal, &checked, "KeepInTray")
 			RadioGroup(c, pal, "Mode", &choice, []RadioOption[string]{
 				{Value: "a", Label: "Alpha"},
 				{Value: "b", Label: "Beta"},
@@ -57,6 +59,12 @@ func TestComponentsInteractions(t *testing.T) {
 	}
 	if !enabled {
 		t.Fatal("expected switch to toggle on")
+	}
+	if err := tester.Click("KeepInTray"); err != nil {
+		t.Fatalf("click checkbox failed: %v", err)
+	}
+	if !checked {
+		t.Fatal("expected checkbox to toggle on")
 	}
 	if err := tester.Click("Beta"); err != nil {
 		t.Fatalf("click radio option failed: %v", err)

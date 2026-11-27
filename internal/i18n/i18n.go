@@ -244,6 +244,41 @@ const (
 	KeyTargetFPSLabel             Key = "project.target_fps_label"
 	KeyTargetFPSAuto              Key = "project.target_fps_auto"
 	KeyTargetFPSBadgeAuto         Key = "project.target_fps_badge_auto"
+
+	// Project Save, Auto-Recovery & Missing Media (Slice 07)
+	KeyProjectOpenDialogTitle       Key = "project.open_dialog_title"
+	KeyProjectSaveDialogTitle       Key = "project.save_dialog_title"
+	KeyProjectDialogFilter          Key = "project.dialog_filter"
+	KeyProjectRecoveredBanner       Key = "project.recovered_banner"
+	KeyProjectRecoveredMissing      Key = "project.recovered_missing"
+	KeyProjectResetWorkspace        Key = "project.reset_workspace"
+	KeyProjectBannerDismiss         Key = "project.banner_dismiss"
+	KeyProjectSavedNotice           Key = "project.saved_notice"
+	KeyProjectOpenedNotice          Key = "project.opened_notice"
+	KeyProjectOpenedMissing         Key = "project.opened_missing"
+	KeyProjectErrOpen               Key = "project.err_open"
+	KeyProjectErrSave               Key = "project.err_save"
+	KeyProjectErrUnsupportedVersion Key = "project.err_unsupported_version"
+	KeyProjectErrInvalidFormat      Key = "project.err_invalid_format"
+	KeyMediaMissingBadge            Key = "media_bin.missing_badge"
+	KeyMediaRelocate                Key = "media_bin.relocate"
+	KeyMediaRelocateDialogTitle     Key = "media_bin.relocate_dialog_title"
+	KeyMediaRelocateDuplicate       Key = "media_bin.relocate_duplicate"
+	KeyMediaRelocateFailed          Key = "media_bin.relocate_failed"
+	KeyTimelineRemoveClip           Key = "timeline.remove_clip"
+	KeyExportErrMissingClips        Key = "export.err_missing_clips"
+
+	// Close Confirmation & System Tray
+	KeySettingsCloseToTray      Key = "settings.close_to_tray"
+	KeyCloseConfirmTitle        Key = "close_confirm.title"
+	KeyCloseConfirmBody         Key = "close_confirm.body"
+	KeyCloseConfirmTrayCheckbox Key = "close_confirm.tray_checkbox"
+	KeyCloseConfirmCancel       Key = "close_confirm.cancel"
+	KeyCloseConfirmDiscard      Key = "close_confirm.discard"
+	KeyCloseConfirmSaveExit     Key = "close_confirm.save_exit"
+	KeyCloseConfirmHideTray     Key = "close_confirm.hide_tray"
+	KeyTrayShow                 Key = "tray.show"
+	KeyTrayQuit                 Key = "tray.quit"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -464,6 +499,39 @@ var catalogs = map[Language]map[Key]string{
 		KeyTargetFPSLabel:             "目标帧率",
 		KeyTargetFPSAuto:              "自动",
 		KeyTargetFPSBadgeAuto:         "FPS 自动",
+
+		KeyProjectOpenDialogTitle:       "打开工程文件",
+		KeyProjectSaveDialogTitle:       "保存工程文件",
+		KeyProjectDialogFilter:          "TinyCut 工程",
+		KeyProjectRecoveredBanner:       "已恢复上次未完成的剪辑",
+		KeyProjectRecoveredMissing:      "已恢复上次未完成的剪辑（%d 个素材文件缺失）",
+		KeyProjectResetWorkspace:        "清空重新开始",
+		KeyProjectBannerDismiss:         "知道了",
+		KeyProjectSavedNotice:           "已保存工程：%s",
+		KeyProjectOpenedNotice:          "已打开工程：%s",
+		KeyProjectOpenedMissing:         "已打开工程：%s（%d 个素材文件缺失，可重新定位或移除）",
+		KeyProjectErrOpen:               "打开工程失败：%s",
+		KeyProjectErrSave:               "保存工程失败：%s",
+		KeyProjectErrUnsupportedVersion: "工程文件版本不受支持，请升级 TinyCut 后再试",
+		KeyProjectErrInvalidFormat:      "工程文件格式无效或已损坏",
+		KeyMediaMissingBadge:            "文件缺失",
+		KeyMediaRelocate:                "重新定位",
+		KeyMediaRelocateDialogTitle:     "重新定位视频文件",
+		KeyMediaRelocateDuplicate:       "该视频文件已在素材池中存在",
+		KeyMediaRelocateFailed:          "重新定位失败：%s",
+		KeyTimelineRemoveClip:           "移除片段",
+		KeyExportErrMissingClips:        "时间轴中有 %d 个片段的原视频文件缺失，请先重新定位或移除后再导出",
+
+		KeySettingsCloseToTray:      "关闭窗口时驻留托盘",
+		KeyCloseConfirmTitle:        "未保存的更改",
+		KeyCloseConfirmBody:         "当前工作区有未保存的变更，直接退出将丢弃未保存的编辑并清空暂存，是否先保存？",
+		KeyCloseConfirmTrayCheckbox: "关闭后驻留托盘",
+		KeyCloseConfirmCancel:       "取消",
+		KeyCloseConfirmDiscard:      "不保存并退出",
+		KeyCloseConfirmSaveExit:     "保存并退出",
+		KeyCloseConfirmHideTray:     "驻留托盘",
+		KeyTrayShow:                 "打开 TinyCut",
+		KeyTrayQuit:                 "退出",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -682,6 +750,39 @@ var catalogs = map[Language]map[Key]string{
 		KeyTargetFPSLabel:             "Target FPS",
 		KeyTargetFPSAuto:              "Auto",
 		KeyTargetFPSBadgeAuto:         "Auto FPS",
+
+		KeyProjectOpenDialogTitle:       "Open Project",
+		KeyProjectSaveDialogTitle:       "Save Project",
+		KeyProjectDialogFilter:          "TinyCut Project",
+		KeyProjectRecoveredBanner:       "Restored your previous unfinished session",
+		KeyProjectRecoveredMissing:      "Restored previous session (%d missing media file(s))",
+		KeyProjectResetWorkspace:        "Clear & Start Fresh",
+		KeyProjectBannerDismiss:         "Dismiss",
+		KeyProjectSavedNotice:           "Saved project: %s",
+		KeyProjectOpenedNotice:          "Opened project: %s",
+		KeyProjectOpenedMissing:         "Opened project: %s (%d missing media file(s))",
+		KeyProjectErrOpen:               "Failed to open project: %s",
+		KeyProjectErrSave:               "Failed to save project: %s",
+		KeyProjectErrUnsupportedVersion: "Unsupported project version; please update TinyCut",
+		KeyProjectErrInvalidFormat:      "Invalid or corrupted project file",
+		KeyMediaMissingBadge:            "File Missing",
+		KeyMediaRelocate:                "Relocate",
+		KeyMediaRelocateDialogTitle:     "Relocate Video File",
+		KeyMediaRelocateDuplicate:       "That video file is already in the media pool",
+		KeyMediaRelocateFailed:          "Failed to relocate file: %s",
+		KeyTimelineRemoveClip:           "Remove Clip",
+		KeyExportErrMissingClips:        "%d clip(s) on the timeline have missing source files; relocate or remove them before exporting",
+
+		KeySettingsCloseToTray:      "Minimize to tray on close",
+		KeyCloseConfirmTitle:        "Unsaved Changes",
+		KeyCloseConfirmBody:         "You have unsaved changes. Exiting without saving will discard them and clear the recovery session.",
+		KeyCloseConfirmTrayCheckbox: "Keep running in tray on close",
+		KeyCloseConfirmCancel:       "Cancel",
+		KeyCloseConfirmDiscard:      "Discard & Exit",
+		KeyCloseConfirmSaveExit:     "Save & Exit",
+		KeyCloseConfirmHideTray:     "Minimize to Tray",
+		KeyTrayShow:                 "Show TinyCut",
+		KeyTrayQuit:                 "Quit",
 	},
 }
 

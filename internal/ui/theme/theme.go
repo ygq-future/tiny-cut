@@ -137,6 +137,7 @@ type SpacingTokens struct {
 	SliderHeight                    float32
 	AssetScrubHeight                float32
 	AssetScrubBarHeight             float32
+	ProjectBannerHeight             float32
 	SpeedBtnMinWidth                float32
 	SpeedBtnHeight                  float32
 	SpeedPopoverWidth               float32
@@ -226,6 +227,7 @@ var Spacing = SpacingTokens{
 	SliderHeight:                    20,
 	AssetScrubHeight:                18,
 	AssetScrubBarHeight:             28,
+	ProjectBannerHeight:             28,
 	SpeedBtnMinWidth:                38,
 	SpeedBtnHeight:                  20,
 	SpeedPopoverWidth:               60,

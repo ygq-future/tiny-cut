@@ -37,6 +37,7 @@ type Settings struct {
 	Theme            theme.Mode        `json:"theme"`
 	Language         i18n.Language     `json:"language"`
 	ClearCacheOnExit bool              `json:"clear_cache_on_exit"`
+	CloseToTray      bool              `json:"close_to_tray"`
 	DefaultExportDir ExportDirPolicy   `json:"default_export_dir"`
 	AfterExport      AfterExportAction `json:"after_export"`
 	LastExportDir    string            `json:"last_export_dir,omitempty"`
@@ -48,6 +49,7 @@ func Default() Settings {
 		Theme:            theme.ModeDark,
 		Language:         i18n.LangAuto,
 		ClearCacheOnExit: false,
+		CloseToTray:      false,
 		DefaultExportDir: ExportDirSource,
 		AfterExport:      AfterExportReveal,
 	}

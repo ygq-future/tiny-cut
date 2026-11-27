@@ -341,6 +341,9 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 	defer pool.Close()
 
 	importTestClipAndAddToTimeline(t, shell, pool, filepath.Join(srcDir, "clip.mp4"))
+	if err := shell.SaveProjectToPath(filepath.Join(t.TempDir(), "clean.tinycut.json")); err != nil {
+		t.Fatal(err)
+	}
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
@@ -445,6 +448,9 @@ func TestExportUI_CancelAndFailureLogDrawer(t *testing.T) {
 	defer pool.Close()
 
 	importTestClipAndAddToTimeline(t, shell, pool, filepath.Join(srcDir, "clip.mp4"))
+	if err := shell.SaveProjectToPath(filepath.Join(t.TempDir(), "clean.tinycut.json")); err != nil {
+		t.Fatal(err)
+	}
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)
@@ -521,6 +527,9 @@ func TestExportUI_WindowCloseConfirmGuard(t *testing.T) {
 	defer pool.Close()
 
 	importTestClipAndAddToTimeline(t, shell, pool, filepath.Join(srcDir, "clip.mp4"))
+	if err := shell.SaveProjectToPath(filepath.Join(t.TempDir(), "clean.tinycut.json")); err != nil {
+		t.Fatal(err)
+	}
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell)

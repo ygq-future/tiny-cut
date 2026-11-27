@@ -48,6 +48,30 @@ func (a Asset) EffectivePath() string {
 	return a.Path
 }
 
+// IsMissing reports whether the asset failed inspection because its source file is missing.
+func (a Asset) IsMissing() bool {
+	return a.Status == HealthError && a.ErrKind == ProbeErrFileNotFound
+}
+
+var (
+	// ErrAssetNotFound indicates the target asset ID is not present in the pool.
+	ErrAssetNotFound = errors.New("media asset not found")
+	// ErrDuplicateAssetPath indicates another asset in the pool already references the target path.
+	ErrDuplicateAssetPath = errors.New("media asset path already exists in pool")
+	// ErrMissingAssetFile indicates the target file path does not exist or is a directory.
+	ErrMissingAssetFile = errors.New("media file does not exist")
+)
+
+// ProjectAssetSpec describes a serialized project asset to restore into a Pool.
+type ProjectAssetSpec struct {
+	ID               string
+	Path             string
+	Name             string
+	Duration         time.Duration
+	PreprocessedPath string
+	PreprocessMode   PreprocessMode
+}
+
 // ImportSummary reports the outcome of adding raw files or directories to the pool.
 type ImportSummary struct {
 	Added            int
@@ -79,14 +103,17 @@ type PoolOptions struct {
 	ThumbFunc         func(ctx context.Context, ffmpegPath, videoPath, destPath string, duration time.Duration) (string, error)
 	PreprocessFunc    func(ctx context.Context, req PreprocessRequest, onProgress func(PreprocessProgress)) (PreprocessResult, error)
 	DetectEncoders    func(ctx context.Context, ffmpegPath string) []string
+	OnAssetProbed     func(asset Asset)
 	OnSourceReplaced  func(assetID, effectivePath string)
 	OnChange          func()
 }
 
 type poolJob struct {
-	assetID  string
-	filePath string
-	ctx      context.Context
+	assetID              string
+	filePath             string
+	hintPreprocessedPath string
+	hintPreprocessMode   PreprocessMode
+	ctx                  context.Context
 }
 
 type preprocessJob struct {
@@ -133,6 +160,9 @@ type Pool struct {
 	cachedEncFFmpeg string
 	cachedEncoders  []string
 	targetFPS       int
+
+	obsAssetProbed    func(asset Asset)
+	obsSourceReplaced func(assetID, effectivePath string)
 
 	nextSeq atomic.Uint64
 	wg      sync.WaitGroup
@@ -822,6 +852,261 @@ func (p *Pool) RemoveUnused() int {
 	return p.Remove(unused)
 }
 
+// SetProjectObserver registers additional callbacks for asset probe completion and
+// preprocessed source replacement (used by the shell to persist project state).
+func (p *Pool) SetProjectObserver(onProbed func(asset Asset), onSourceReplaced func(assetID, effectivePath string)) {
+	p.mu.Lock()
+	p.obsAssetProbed = onProbed
+	p.obsSourceReplaced = onSourceReplaced
+	p.mu.Unlock()
+}
+
+// Clear cancels active work and resets the pool to an empty state.
+func (p *Pool) Clear() {
+	p.ReplaceWithProject(nil, TargetFPSAuto)
+}
+
+// ReplaceWithProject replaces the pool contents with saved project asset specs,
+// marking missing source files immediately without dropping them and queuing available
+// files for background inspection/cache verification.
+func (p *Pool) ReplaceWithProject(specs []ProjectAssetSpec, targetFPS int) (missingCount int) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0
+	}
+
+	cancels := make([]context.CancelFunc, 0, len(p.jobCancels)+len(p.prepCancels))
+	for id, cancel := range p.jobCancels {
+		cancels = append(cancels, cancel)
+		delete(p.jobCancels, id)
+	}
+	for id, entry := range p.prepCancels {
+		cancels = append(cancels, entry.cancel)
+		delete(p.prepCancels, id)
+	}
+
+	p.assets = nil
+	clear(p.byID)
+	clear(p.byKey)
+	p.queue = nil
+	p.prepQueue = nil
+	p.prepBatchTotal = 0
+	p.prepBatchDone = 0
+	p.targetFPS = NormalizeTargetFPS(targetFPS)
+
+	needBroadcast := false
+	for _, spec := range specs {
+		id := strings.TrimSpace(spec.ID)
+		rawPath := strings.TrimSpace(spec.Path)
+		if id == "" || rawPath == "" {
+			continue
+		}
+		if _, dup := p.byID[id]; dup {
+			continue
+		}
+		cleaned := filepath.Clean(rawPath)
+		key := NormalizePathKey(cleaned)
+		if _, dup := p.byKey[key]; dup {
+			continue
+		}
+
+		if after, ok := strings.CutPrefix(id, "asset-"); ok {
+			if n, err := strconv.ParseUint(after, 10, 64); err == nil {
+				for {
+					cur := p.nextSeq.Load()
+					if cur >= n || p.nextSeq.CompareAndSwap(cur, n) {
+						break
+					}
+				}
+			}
+		}
+
+		name := strings.TrimSpace(spec.Name)
+		if name == "" {
+			name = filepath.Base(cleaned)
+		}
+
+		var prepPath string
+		var prepMode PreprocessMode
+		if hint := strings.TrimSpace(spec.PreprocessedPath); hint != "" {
+			if st, err := os.Stat(hint); err == nil && !st.IsDir() && st.Size() > 0 {
+				prepPath = filepath.Clean(hint)
+				prepMode = spec.PreprocessMode
+			}
+		}
+
+		info, statErr := os.Stat(cleaned)
+		if statErr != nil || info.IsDir() {
+			missingCount++
+			asset := &Asset{
+				ID:      id,
+				Path:    cleaned,
+				NormKey: key,
+				Name:    name,
+				Status:  HealthError,
+				ErrKind: ProbeErrFileNotFound,
+				ErrDetail: func() string {
+					if statErr != nil {
+						return statErr.Error()
+					}
+					return "path is a directory"
+				}(),
+				Probe: ProbeResult{
+					Duration: max(spec.Duration, 0),
+				},
+			}
+			p.assets = append(p.assets, asset)
+			p.byID[id] = asset
+			p.byKey[key] = asset
+			continue
+		}
+
+		jobCtx, jobCancel := context.WithCancel(p.rootCtx)
+		asset := &Asset{
+			ID:               id,
+			Path:             cleaned,
+			NormKey:          key,
+			Name:             name,
+			Status:           HealthPending,
+			PreprocessedPath: prepPath,
+			PreprocessMode:   prepMode,
+			Probe: ProbeResult{
+				Duration: max(spec.Duration, 0),
+			},
+		}
+		p.assets = append(p.assets, asset)
+		p.byID[id] = asset
+		p.byKey[key] = asset
+		p.jobCancels[id] = jobCancel
+		p.queue = append(p.queue, poolJob{
+			assetID:              id,
+			filePath:             cleaned,
+			hintPreprocessedPath: prepPath,
+			hintPreprocessMode:   prepMode,
+			ctx:                  jobCtx,
+		})
+		needBroadcast = true
+	}
+
+	p.sortAssetsLocked()
+	p.recomputeSpecMismatchLocked()
+	if needBroadcast {
+		p.cond.Broadcast()
+	}
+	p.idleCond.Broadcast()
+	p.prepIdleCond.Broadcast()
+	p.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+	p.notifyChange()
+	return missingCount
+}
+
+// RelocateAsset updates an existing asset's source path to newPath, resets stale errors/cache,
+// and queues fresh background inspection.
+func (p *Pool) RelocateAsset(assetID, newPath string) (Asset, error) {
+	trimmed := strings.TrimSpace(newPath)
+	info, statErr := os.Stat(trimmed)
+	if statErr != nil || info.IsDir() {
+		return Asset{}, fmt.Errorf("%w: %q", ErrMissingAssetFile, trimmed)
+	}
+
+	cleaned := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	newKey := NormalizePathKey(cleaned)
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return Asset{}, errors.New("media pool is closed")
+	}
+	a, ok := p.byID[assetID]
+	if !ok {
+		p.mu.Unlock()
+		return Asset{}, fmt.Errorf("%w: %q", ErrAssetNotFound, assetID)
+	}
+	if existing, dup := p.byKey[newKey]; dup && existing.ID != assetID {
+		p.mu.Unlock()
+		return Asset{}, fmt.Errorf("%w: %q", ErrDuplicateAssetPath, cleaned)
+	}
+
+	var cancels []context.CancelFunc
+	if cancel, hasJob := p.jobCancels[assetID]; hasJob {
+		cancels = append(cancels, cancel)
+		delete(p.jobCancels, assetID)
+	}
+	if entry, hasPrep := p.prepCancels[assetID]; hasPrep {
+		cancels = append(cancels, entry.cancel)
+		delete(p.prepCancels, assetID)
+		if (a.PreprocessState == PreprocessQueued || a.PreprocessState == PreprocessRunning) && p.prepBatchTotal > p.prepBatchDone {
+			p.prepBatchTotal--
+		}
+	}
+
+	filteredQ := p.queue[:0]
+	for _, job := range p.queue {
+		if job.assetID != assetID {
+			filteredQ = append(filteredQ, job)
+		}
+	}
+	p.queue = filteredQ
+
+	filteredPrepQ := p.prepQueue[:0]
+	for _, job := range p.prepQueue {
+		if job.assetID != assetID {
+			filteredPrepQ = append(filteredPrepQ, job)
+		}
+	}
+	p.prepQueue = filteredPrepQ
+
+	if a.NormKey != "" {
+		delete(p.byKey, a.NormKey)
+	}
+	a.Path = cleaned
+	a.NormKey = newKey
+	a.Name = filepath.Base(cleaned)
+	a.Status = HealthPending
+	a.Probe = ProbeResult{}
+	a.SpecMismatch = false
+	a.NeedsUnify = false
+	a.ThumbPath = ""
+	a.ErrKind = ""
+	a.ErrDetail = ""
+	a.RawLog = ""
+	a.PreprocessedPath = ""
+	a.PreprocessMode = PreprocessNone
+	a.PreprocessState = PreprocessIdle
+	a.PreprocessPercent = 0
+	a.PreprocessEncoder = ""
+	a.PreprocessErr = ""
+	a.PreprocessRawLog = ""
+	p.byKey[newKey] = a
+
+	jobCtx, jobCancel := context.WithCancel(p.rootCtx)
+	p.jobCancels[assetID] = jobCancel
+	p.queue = append(p.queue, poolJob{
+		assetID:  assetID,
+		filePath: cleaned,
+		ctx:      jobCtx,
+	})
+	p.sortAssetsLocked()
+	p.recomputeSpecMismatchLocked()
+	p.cond.Broadcast()
+	cp := *a
+	p.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+	p.notifyChange()
+	return cp, nil
+}
+
 // WaitIdle blocks until all queued and in-flight inspection jobs finish or ctx is canceled.
 func (p *Pool) WaitIdle(ctx context.Context) error {
 	return p.waitCondIdle(ctx, p.idleCond, func() bool {
@@ -972,6 +1257,8 @@ func (p *Pool) processJob(job poolJob) {
 			}
 		}
 
+		var probedCopy Asset
+		var hasProbed bool
 		p.mu.Lock()
 		if a, ok := p.byID[job.assetID]; ok {
 			a.Status = HealthError
@@ -979,8 +1266,13 @@ func (p *Pool) processJob(job poolJob) {
 			a.ErrDetail = probeErr.Error()
 			a.RawLog = rawLog
 			p.recomputeSpecMismatchLocked()
+			probedCopy = copyAssetSnapshot(*a)
+			hasProbed = true
 		}
 		p.mu.Unlock()
+		if hasProbed {
+			p.notifyAssetProbed(probedCopy)
+		}
 		p.notifyChange()
 		return
 	}
@@ -990,13 +1282,36 @@ func (p *Pool) processJob(job poolJob) {
 	var cachedMode PreprocessMode
 	var cachedProbe ProbeResult
 	var cacheHit bool
-	if statErr == nil && p.opts.CacheDir != "" {
+	if statErr == nil && job.hintPreprocessedPath != "" {
+		if st, err := os.Stat(job.hintPreprocessedPath); err == nil && !st.IsDir() && st.Size() > 0 {
+			if hintedProbe, hErr := p.opts.ProbeFunc(job.ctx, bins.FFprobe, job.hintPreprocessedPath); hErr == nil {
+				p.mu.Lock()
+				targetFPS := p.targetFPS
+				p.mu.Unlock()
+				if hintedProbe.Health != HealthError && hintedProbe.Health != HealthTranscode && !fpsDiffersFromTarget(hintedProbe, targetFPS) {
+					cachedPath = job.hintPreprocessedPath
+					cachedMode = job.hintPreprocessMode
+					if cachedMode == PreprocessNone {
+						cachedMode = PreprocessTranscode
+					}
+					cachedProbe = hintedProbe
+					cacheHit = true
+				}
+			}
+			if job.ctx.Err() != nil {
+				return
+			}
+		}
+	}
+	if !cacheHit && statErr == nil && p.opts.CacheDir != "" {
 		cachedPath, cachedMode, cachedProbe, cacheHit = p.tryAttachExistingPreprocessCache(job.ctx, bins, job.filePath, info, res)
 		if job.ctx.Err() != nil {
 			return
 		}
 	}
 
+	var probedCopy Asset
+	var hasProbed bool
 	p.mu.Lock()
 	if a, ok := p.byID[job.assetID]; ok {
 		if cacheHit {
@@ -1015,13 +1330,20 @@ func (p *Pool) processJob(job poolJob) {
 		} else {
 			a.Probe = res
 			a.Status = res.Health
+			a.PreprocessedPath = ""
+			a.PreprocessMode = PreprocessNone
 		}
 		a.ErrKind = ""
 		a.ErrDetail = ""
 		a.RawLog = ""
 		p.recomputeSpecMismatchLocked()
+		probedCopy = copyAssetSnapshot(*a)
+		hasProbed = true
 	}
 	p.mu.Unlock()
+	if hasProbed {
+		p.notifyAssetProbed(probedCopy)
+	}
 	p.notifyChange()
 
 	if p.opts.CacheDir == "" || p.opts.ThumbFunc == nil || bins.FFmpeg == "" || statErr != nil {
@@ -1344,6 +1666,7 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 
 	var replacedPath string
 	var onReplaced func(string, string)
+	var obsReplaced func(string, string)
 
 	p.mu.Lock()
 	curEntry, stillActive := p.prepCancels[job.assetID]
@@ -1361,11 +1684,17 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 		p.recomputeSpecMismatchLocked()
 		replacedPath = res.OutputPath
 		onReplaced = p.opts.OnSourceReplaced
+		obsReplaced = p.obsSourceReplaced
 	}
 	p.mu.Unlock()
 
-	if replacedPath != "" && onReplaced != nil {
-		onReplaced(job.assetID, replacedPath)
+	if replacedPath != "" {
+		if onReplaced != nil {
+			onReplaced(job.assetID, replacedPath)
+		}
+		if obsReplaced != nil {
+			obsReplaced(job.assetID, replacedPath)
+		}
 	}
 	p.notifyChange()
 }
@@ -1582,4 +1911,26 @@ func (p *Pool) notifyChange() {
 	if p.opts.OnChange != nil && p.rootCtx.Err() == nil {
 		p.opts.OnChange()
 	}
+}
+
+func (p *Pool) notifyAssetProbed(asset Asset) {
+	if p.rootCtx.Err() != nil {
+		return
+	}
+	if p.opts.OnAssetProbed != nil {
+		p.opts.OnAssetProbed(asset)
+	}
+	p.mu.Lock()
+	obs := p.obsAssetProbed
+	p.mu.Unlock()
+	if obs != nil {
+		obs(asset)
+	}
+}
+
+func copyAssetSnapshot(a Asset) Asset {
+	if len(a.Probe.Reasons) > 0 {
+		a.Probe.Reasons = append([]HealthReason(nil), a.Probe.Reasons...)
+	}
+	return a
 }
