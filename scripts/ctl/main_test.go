@@ -81,3 +81,12 @@ func TestWritePortableZip(t *testing.T) {
 		t.Error("portable zip missing portable marker file")
 	}
 }
+
+func TestBuildLDFlags(t *testing.T) {
+	if got, want := buildLDFlags("0.1.0", "windows"), "-H=windowsgui -X tiny-cut/internal/app.Version=0.1.0"; got != want {
+		t.Errorf("windows ldflags = %q, want %q", got, want)
+	}
+	if got, want := buildLDFlags("0.1.0", "linux"), "-X tiny-cut/internal/app.Version=0.1.0"; got != want {
+		t.Errorf("linux ldflags = %q, want %q", got, want)
+	}
+}

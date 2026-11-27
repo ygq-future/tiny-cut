@@ -82,9 +82,42 @@ func WindowOptionsWithShell(meta Metadata, shell *appUI.ShellState) mygo.WindowO
 	}
 }
 
+type windowPresenter interface {
+	IsMinimized() bool
+	Restore()
+	Show()
+	Focus()
+}
+
+func presentWindow(win windowPresenter) {
+	if win == nil {
+		return
+	}
+	if win.IsMinimized() {
+		win.Restore()
+	}
+	win.Show()
+	win.Focus()
+}
+
+func configureAppIdentity(meta Metadata) {
+	name := meta.Name
+	if name == "" {
+		name = Name
+	}
+	mygo.App.SetName(name)
+	if meta.Version != "" {
+		mygo.App.SetVersion(meta.Version)
+	}
+}
+
 // Run starts the MyGo desktop application shell.
 func Run() error {
 	meta := NewMetadata()
+	configureAppIdentity(meta)
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
 
 	paths, err := ResolveCurrentDataPaths()
 	if err != nil {
@@ -171,8 +204,19 @@ func Run() error {
 		PlayFile:     playFile,
 	})
 
+	var mainWin *mygo.Window
+	mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		if mainWin != nil {
+			presentWindow(mainWin)
+		}
+	})
+
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(WindowOptionsWithShell(meta, shell))
+		mainWin = win
+		win.OnClosed(func() {
+			mainWin = nil
+		})
 		applyProcessWindowIcons()
 		var forceClosing atomic.Bool
 		win.OnClose(func(e *mygo.CloseEvent) {
@@ -303,8 +347,7 @@ func Run() error {
 			{
 				Label: i18n.T(trayLang, i18n.KeyTrayShow),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					win.Show()
-					win.Focus()
+					presentWindow(win)
 				},
 			},
 			mygo.Separator(),
@@ -316,8 +359,7 @@ func Run() error {
 						win.Close()
 						return
 					}
-					win.Show()
-					win.Focus()
+					presentWindow(win)
 				},
 			},
 		})
@@ -330,8 +372,7 @@ func Run() error {
 		})
 		if tray != nil {
 			tray.OnClick(func() {
-				win.Show()
-				win.Focus()
+				presentWindow(win)
 			})
 		}
 	})

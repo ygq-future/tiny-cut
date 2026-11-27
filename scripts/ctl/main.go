@@ -350,6 +350,14 @@ func cmdTest(root string, verbose bool) error {
 	return nil
 }
 
+func buildLDFlags(ver, goos string) string {
+	base := fmt.Sprintf("-X tiny-cut/internal/app.Version=%s", ver)
+	if goos == "windows" {
+		return "-H=windowsgui " + base
+	}
+	return base
+}
+
 func cmdBuild(root string, verbose bool) error {
 	ver, err := readVersion(root)
 	if err != nil {
@@ -359,7 +367,7 @@ func cmdBuild(root string, verbose bool) error {
 	if err := os.MkdirAll(filepath.Dir(binOut), 0o755); err != nil {
 		return err
 	}
-	ldflags := fmt.Sprintf("-X tiny-cut/internal/app.Version=%s", ver)
+	ldflags := buildLDFlags(ver, runtime.GOOS)
 	out, err := execCaptured(root, "go", "build", "-ldflags", ldflags, "-o", binOut, "./cmd/tiny-cut")
 	if err != nil {
 		fmt.Fprint(os.Stderr, out)
