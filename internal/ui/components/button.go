@@ -37,6 +37,7 @@ type ButtonOptions struct {
 	Variant   ButtonVariant
 	Size      ButtonSize
 	Disabled  bool
+	Active    bool
 	FillWidth bool
 }
 
@@ -105,10 +106,17 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 	default:
 		bg := pal.SurfaceElevated
 		border := pal.Border
-		if pressed {
+		switch {
+		case pressed:
 			bg = pal.ControlPressed
 			border = pal.BorderHover
-		} else if hovered {
+		case opts.Active:
+			bg = pal.BadgeBg
+			border = pal.BorderHover
+			if hovered {
+				bg = pal.ControlHover
+			}
+		case hovered:
 			bg = pal.ControlHover
 			border = pal.BorderHover
 		}

@@ -950,6 +950,8 @@ func TestTimelineUI_HorizontalScrollbarHoverAndDrag(t *testing.T) {
 	tester.SetLocale("zh-CN")
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
+	shell.Timeline().ZoomByCenter(4.0, time.Now(), false)
+	tester.Frame()
 
 	vp := shell.Timeline().DisplayViewport()
 	if vp.ContentWidth(shell.Timeline().TotalDuration()) <= vp.Width {
@@ -1030,6 +1032,12 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 	if widthPx < timelineTrimMinVisualPx-0.5 {
 		t.Fatalf("expected trimmed clip to keep >= %.1fpx visual width at low zoom, got %.2fpx (dur=%v pps=%.2f)",
 			timelineTrimMinVisualPx, widthPx, clips[0].Duration(), vp.PixelsPerSecond)
+	}
+	settledVP := shell.Timeline().DisplayViewport()
+	minTrimRightX := settledVP.TimeToX(clips[0].TimelineEnd) - 1
+	_, minHitClip, minEdge, minHit := hitTestClip(clips, settledVP, minTrimRightX, float64(shell.Timeline().lastLaneTop+shell.Timeline().lastClipH*0.5), shell.Timeline().lastLaneTop, shell.Timeline().lastClipH)
+	if !minHit || minHitClip.ID != clips[0].ID || minEdge != trimEdgeRight {
+		t.Fatalf("expected min-trimmed clip to keep active right trim hotzone, got hit=%v id=%q edge=%v", minHit, minHitClip.ID, minEdge)
 	}
 
 	// Part 2: Left-edge trim visual anchoring & no-op when dragging left past SourceIn == 0.
@@ -1136,8 +1144,10 @@ func TestTimelineUI_ScrollbarToggleDoesNotChangeTrackGeometry(t *testing.T) {
 	tester.SetLocale("zh-CN")
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
+	shell.Timeline().ZoomByCenter(4.0, time.Now(), false)
+	tester.Frame()
 
-	// At default 40 px/s, 120s overflows viewport -> scrollbar is visible.
+	// Zoomed in at 4x -> overflows viewport -> scrollbar is visible.
 	vpOver := shell.Timeline().DisplayViewport()
 	if vpOver.ContentWidth(shell.Timeline().TotalDuration()) <= vpOver.Width {
 		t.Fatalf("expected overflow so scrollbar renders: contentW=%v vpW=%v",
@@ -1315,5 +1325,190 @@ func TestTimelineUI_SelectionShortcutsShiftRangeCtrlAAndEscape(t *testing.T) {
 	tester.Frame()
 	if got := shell.Timeline().ClipCount(); got != 0 {
 		t.Fatalf("expected Delete after Ctrl+A to delete all 4 timeline clips, remaining=%d", got)
+	}
+}
+
+func TestTimelineUI_FirstInsertAutoFitsLongClip(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"long.mp4":  {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+		"short.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"long.mp4":  10 * time.Minute,
+		"short.mp4": 5 * time.Second,
+	}, true)
+
+	// Long clip inserted into an empty track should auto-fit to 100% of viewport width.
+	shellLong, poolLong := setupPreviewTestShell(t, specs, factory)
+	testerLong := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shellLong)
+	}, 1280, 760)
+	testerLong.SetLocale("zh-CN")
+	testerLong.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	testerLong.Frame()
+
+	longID := assetIDByBaseName(poolLong, "long.mp4")
+	if !shellLong.Timeline().AppendAsset(longID) {
+		t.Fatal("failed to append long.mp4")
+	}
+	testerLong.Frame()
+	vpLong := shellLong.Timeline().DisplayViewport()
+	if vpLong.ScrollX != 0 || math.Abs(vpLong.ContentWidth(10*time.Minute)-vpLong.Width) > 1.5 {
+		t.Fatalf("expected 10m first insert to auto-fit ~%.2fpx, got contentW=%.2f ScrollX=%.2f",
+			vpLong.Width, vpLong.ContentWidth(10*time.Minute), vpLong.ScrollX)
+	}
+
+	// Short clip inserted into an empty track should cap at DefaultPixelsPerSecond.
+	shellShort, poolShort := setupPreviewTestShell(t, specs, factory)
+	testerShort := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shellShort)
+	}, 1280, 760)
+	testerShort.SetLocale("zh-CN")
+	testerShort.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	testerShort.Frame()
+
+	shortID := assetIDByBaseName(poolShort, "short.mp4")
+	if !shellShort.Timeline().AppendAsset(shortID) {
+		t.Fatal("failed to append short.mp4")
+	}
+	testerShort.Frame()
+	vpShort := shellShort.Timeline().DisplayViewport()
+	if vpShort.PixelsPerSecond != timeline.DefaultPixelsPerSecond {
+		t.Fatalf("expected 5s first insert to keep DefaultPixelsPerSecond (%v), got %v",
+			timeline.DefaultPixelsPerSecond, vpShort.PixelsPerSecond)
+	}
+}
+
+func TestTimelineUI_FitToggleAndDoubleClickFocusNarrowClip(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"long.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Minute, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"long.mp4": 10 * time.Minute,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	longID := assetIDByBaseName(pool, "long.mp4")
+	if !shell.Timeline().AppendAsset(longID) {
+		t.Fatal("failed to append long.mp4")
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// Split at 30s and 33s to produce a narrow 3s middle clip.
+	now := tester.Now()
+	shell.Timeline().SetPlayhead(30 * time.Second)
+	if !shell.Timeline().SplitAtPlayhead(now, false) {
+		t.Fatal("failed to split at 30s")
+	}
+	shell.Timeline().SetPlayhead(33 * time.Second)
+	if !shell.Timeline().SplitAtPlayhead(now, false) {
+		t.Fatal("failed to split at 33s")
+	}
+	tester.Frame()
+
+	// Zoom into a local region around the middle clip before pressing Fit.
+	shell.Timeline().ZoomByCenter(25.0, tester.Now(), false)
+	shell.Timeline().ScrollBy(400)
+	tester.Frame()
+	localVP := shell.Timeline().DisplayViewport()
+
+	// First F press: fit overview and enter toggle-active state.
+	tester.Key(0, mygoui.KeyF)
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+
+	if !shell.Timeline().IsFitToggleActive() {
+		t.Fatal("expected IsFitToggleActive() == true after pressing F from zoomed view")
+	}
+	fitVP := shell.Timeline().DisplayViewport()
+	if fitVP.PixelsPerSecond >= localVP.PixelsPerSecond*0.5 {
+		t.Fatalf("expected Fit overview PPS (%v) to be much smaller than local PPS (%v)", fitVP.PixelsPerSecond, localVP.PixelsPerSecond)
+	}
+
+	// Narrow 3s clip under Fit must have < 24px width and disable trim edge hotzones.
+	clips := shell.Timeline().Clips()
+	if len(clips) != 3 {
+		t.Fatalf("expected 3 clips after 2 splits, got %d", len(clips))
+	}
+	narrowClip := clips[1]
+	narrowWidthPx := narrowClip.Duration().Seconds() * fitVP.PixelsPerSecond
+	if narrowWidthPx >= timelineTrimHotzoneMinClipPx {
+		t.Fatalf("expected narrow 3s clip width %.2fpx < %.1fpx in Fit overview", narrowWidthPx, timelineTrimHotzoneMinClipPx)
+	}
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	canvasLeftX := float32(1280) - float32(fitVP.Width)
+	laneTop := shell.Timeline().lastLaneTop
+	clipH := shell.Timeline().lastClipH
+	laneMidY := fitRect.Y + fitRect.H + 5 + laneTop + clipH*0.5
+	narrowStartX := fitVP.TimeToX(narrowClip.TimelineStart)
+	_, hitClip, edge, hit := hitTestClip(clips, fitVP, narrowStartX+0.5, float64(laneTop+clipH*0.5), laneTop, clipH)
+	if !hit || hitClip.ID != narrowClip.ID || edge != trimEdgeNone {
+		t.Fatalf("expected narrow clip hit with trimEdgeNone, got hit=%v id=%q edge=%v", hit, hitClip.ID, edge)
+	}
+
+	// Second F press: restore exact prior local zoom & scroll.
+	tester.Key(0, mygoui.KeyF)
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+
+	if shell.Timeline().IsFitToggleActive() {
+		t.Fatal("expected IsFitToggleActive() == false after toggling Fit off")
+	}
+	restoredVP := shell.Timeline().DisplayViewport()
+	if math.Abs(restoredVP.PixelsPerSecond-localVP.PixelsPerSecond) > 1e-2 || math.Abs(restoredVP.ScrollX-localVP.ScrollX) > 1.5 {
+		t.Fatalf("expected second F press to restore localVP %+v, got %+v", localVP, restoredVP)
+	}
+
+	// Entering Fit and manually zooming clears the Fit toggle state.
+	tester.Key(0, mygoui.KeyF)
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+	if !shell.Timeline().IsFitToggleActive() {
+		t.Fatal("expected IsFitToggleActive() == true before manual zoom")
+	}
+	shell.Timeline().ZoomByCenter(1.25, tester.Now(), false)
+	tester.Frame()
+	if shell.Timeline().IsFitToggleActive() {
+		t.Fatal("expected manual zoom to clear IsFitToggleActive()")
+	}
+
+	// Re-enter Fit overview, then double-click the narrow 3s clip to zoom and center onto it.
+	tester.Key(0, mygoui.KeyF)
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+	fitVP = shell.Timeline().DisplayViewport()
+	narrowMidX := canvasLeftX + float32(fitVP.TimeToX(narrowClip.TimelineStart+narrowClip.Duration()/2))
+	tester.ClickAt(narrowMidX, laneMidY)
+	tester.Advance(100 * time.Millisecond)
+	tester.ClickAt(narrowMidX, laneMidY)
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	tester.Frame()
+
+	if shell.Timeline().IsFitToggleActive() {
+		t.Fatal("expected double-click focus to clear IsFitToggleActive()")
+	}
+	if sel := shell.Timeline().SelectedClipIDs(); !slices.Equal(sel, []string{narrowClip.ID}) {
+		t.Fatalf("expected double-click to select narrow clip %q, got %v", narrowClip.ID, sel)
+	}
+	focusedVP := shell.Timeline().DisplayViewport()
+	focusedNarrowW := narrowClip.Duration().Seconds() * focusedVP.PixelsPerSecond
+	if focusedNarrowW < focusedVP.Width*0.45 {
+		t.Fatalf("expected double-click focus to zoom narrow clip to ~55%% of viewport (%.1fpx), got %.1fpx",
+			focusedVP.Width*0.55, focusedNarrowW)
+	}
+	focusedMidX := focusedVP.TimeToX(narrowClip.TimelineStart + narrowClip.Duration()/2)
+	if math.Abs(focusedMidX-focusedVP.Width*0.5) > 2.0 {
+		t.Fatalf("expected double-click focused clip centered at ~%.1fpx, got %.1fpx", focusedVP.Width*0.5, focusedMidX)
 	}
 }

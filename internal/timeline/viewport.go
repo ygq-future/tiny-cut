@@ -132,6 +132,30 @@ func (v *Viewport) FitToWindow(total time.Duration) {
 	v.PixelsPerSecond = ClampPPS(v.Width / total.Seconds())
 }
 
+// FitInitial adjusts an empty timeline's initial zoom so long clips fit cleanly in view
+// while short clips retain at most DefaultPixelsPerSecond.
+func (v *Viewport) FitInitial(total time.Duration) {
+	v.ScrollX = 0
+	if total <= 0 || v.Width <= 0 {
+		v.PixelsPerSecond = DefaultPixelsPerSecond
+		return
+	}
+	fitPPS := ClampPPS(v.Width / total.Seconds())
+	v.PixelsPerSecond = min(fitPPS, DefaultPixelsPerSecond)
+}
+
+// FocusRange zooms and centers the viewport around [start, start+dur] within total.
+func (v *Viewport) FocusRange(start, dur, total time.Duration) {
+	if dur <= 0 || v.Width <= 0 {
+		return
+	}
+	targetPPS := ClampPPS((v.Width * 0.55) / dur.Seconds())
+	v.PixelsPerSecond = targetPPS
+	centerSec := start.Seconds() + dur.Seconds()*0.5
+	v.ScrollX = centerSec*targetPPS - v.Width*0.5
+	v.ClampScroll(total)
+}
+
 // RulerTick represents one major or minor tick along the timeline ruler.
 type RulerTick struct {
 	Time  time.Duration

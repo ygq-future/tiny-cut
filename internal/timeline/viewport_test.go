@@ -102,3 +102,33 @@ func TestViewport_RulerTicksBoundedAndInsertSlot(t *testing.T) {
 		t.Fatalf("expected slot 2 at x=200 for localX=175, got %+v", slot)
 	}
 }
+
+func TestViewport_FitInitialAndFocusRange(t *testing.T) {
+	vp := NewViewport(1000)
+
+	// Long clip auto-fits into 100% of viewport width.
+	vp.FitInitial(10 * time.Minute)
+	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(10*time.Minute)-1000) > 1e-6 {
+		t.Fatalf("FitInitial(10m) = %+v contentW=%.2f want=1000", vp, vp.ContentWidth(10*time.Minute))
+	}
+
+	// Short clip caps at DefaultPixelsPerSecond instead of over-zooming.
+	vp.FitInitial(5 * time.Second)
+	if vp.ScrollX != 0 || vp.PixelsPerSecond != DefaultPixelsPerSecond {
+		t.Fatalf("FitInitial(5s) = %+v, want PPS=%v ScrollX=0", vp, DefaultPixelsPerSecond)
+	}
+
+	// FocusRange zooms and centers a short segment inside a long timeline.
+	total := 10 * time.Minute
+	start := 300 * time.Second
+	dur := 4 * time.Second
+	vp.FocusRange(start, dur, total)
+	wantPPS := ClampPPS((1000.0 * 0.55) / dur.Seconds())
+	if math.Abs(vp.PixelsPerSecond-wantPPS) > 1e-6 {
+		t.Fatalf("FocusRange PPS = %.4f, want %.4f", vp.PixelsPerSecond, wantPPS)
+	}
+	centerX := vp.TimeToX(start + dur/2)
+	if math.Abs(centerX-500.0) > 1.0 {
+		t.Fatalf("FocusRange centerX = %.2f, want ~500", centerX)
+	}
+}

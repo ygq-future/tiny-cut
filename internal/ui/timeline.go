@@ -82,6 +82,9 @@ type TimelineState struct {
 	mu                sync.Mutex
 	targetVP          timeline.Viewport
 	displayVP         timeline.Viewport
+	fitToggleActive   bool
+	fitPrevPPS        float64
+	fitPrevScrollX    float64
 	animActive        bool
 	animStart         time.Time
 	animDur           time.Duration
@@ -259,6 +262,47 @@ func (s *TimelineState) DisplayViewport() timeline.Viewport {
 	return s.displayVP
 }
 
+// IsFitToggleActive reports whether the Fit button is currently in overview-toggle state
+// with a saved local viewport ready to restore on the next Fit press.
+func (s *TimelineState) IsFitToggleActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fitToggleActive
+}
+
+func (s *TimelineState) clearFitToggleLocked() {
+	s.fitToggleActive = false
+	s.fitPrevPPS = 0
+	s.fitPrevScrollX = 0
+}
+
+func (s *TimelineState) applyViewportTransitionLocked(fromPPS, fromScrollX float64, dur time.Duration, now time.Time, animate bool) {
+	if !animate || now.IsZero() {
+		s.displayVP = s.targetVP
+		s.animActive = false
+		return
+	}
+	s.animActive = true
+	s.animStart = now
+	s.animDur = dur
+	s.animFromPPS = fromPPS
+	s.animToPPS = s.targetVP.PixelsPerSecond
+	s.animFromScrollX = fromScrollX
+	s.animToScrollX = s.targetVP.ScrollX
+	s.animAnchored = false
+}
+
+func (s *TimelineState) syncViewportAfterInsertLocked(prevCount int, total time.Duration) bool {
+	s.clearFitToggleLocked()
+	if prevCount != 0 || total <= 0 {
+		return false
+	}
+	s.targetVP.FitInitial(total)
+	s.displayVP = s.targetVP
+	s.animActive = false
+	return true
+}
+
 // DragInsertPreview reports whether a media drag is hovering the track and its target slot.
 func (s *TimelineState) DragInsertPreview() (bool, timeline.InsertSlot) {
 	s.mu.Lock()
@@ -416,12 +460,17 @@ func (s *TimelineState) AppendAsset(assetID string) bool {
 	s.history.Push(timelineHistoryEntry{Before: before, After: after})
 
 	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
 	s.mu.Lock()
+	vpChanged := s.syncViewportAfterInsertLocked(len(prevClips), total)
 	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, true)
 	s.selectionAnchorID = inserted[0].ID
 	s.autoFollowPaused = false
 	s.mu.Unlock()
 
+	if vpChanged {
+		s.notifyViewportChanged()
+	}
 	s.notifyClipsChanged()
 	return true
 }
@@ -465,12 +514,17 @@ func (s *TimelineState) InsertAssetsAt(index int, assetIDs []string) int {
 	s.history.Push(timelineHistoryEntry{Before: before, After: after})
 
 	newClips := s.track.Clips()
+	total := s.track.TotalDuration()
 	s.mu.Lock()
+	vpChanged := s.syncViewportAfterInsertLocked(len(prevClips), total)
 	s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, true)
 	s.selectionAnchorID = inserted[0].ID
 	s.autoFollowPaused = false
 	s.mu.Unlock()
 
+	if vpChanged {
+		s.notifyViewportChanged()
+	}
 	s.notifyClipsChanged()
 	return len(inserted)
 }
@@ -812,6 +866,7 @@ func (s *TimelineState) ZoomAt(anchorX, factor float64, now time.Time, animate b
 		s.mu.Unlock()
 		return
 	}
+	s.clearFitToggleLocked()
 	fromPPS := s.displayVP.PixelsPerSecond
 	fromScrollX := s.displayVP.ScrollX
 	var anchorTimeSec float64
@@ -861,6 +916,7 @@ func (s *TimelineState) ScrollBy(deltaX float64) {
 	total := s.track.TotalDuration()
 	s.mu.Lock()
 	s.autoFollowPaused = true
+	s.clearFitToggleLocked()
 	s.targetVP.ScrollBy(deltaX, total)
 	s.displayVP = s.targetVP
 	s.animActive = false
@@ -874,6 +930,7 @@ func (s *TimelineState) SetScrollX(scrollX float64) {
 	total := s.track.TotalDuration()
 	s.mu.Lock()
 	s.autoFollowPaused = true
+	s.clearFitToggleLocked()
 	s.targetVP.ScrollX = scrollX
 	s.targetVP.ClampScroll(total)
 	s.displayVP = s.targetVP
@@ -892,25 +949,81 @@ func (s *TimelineState) FitToWindow(now time.Time, animate bool) {
 		return
 	}
 	s.autoFollowPaused = false
+	s.clearFitToggleLocked()
 	fromPPS := s.displayVP.PixelsPerSecond
 	fromScrollX := s.displayVP.ScrollX
 	s.targetVP.FitToWindow(total)
-	if !animate || now.IsZero() {
-		s.displayVP = s.targetVP
-		s.animActive = false
-	} else {
-		s.animActive = true
-		s.animStart = now
-		s.animDur = theme.Motion.Standard
-		s.animFromPPS = fromPPS
-		s.animToPPS = s.targetVP.PixelsPerSecond
-		s.animFromScrollX = fromScrollX
-		s.animToScrollX = s.targetVP.ScrollX
-		s.animAnchored = false
-	}
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
 	s.mu.Unlock()
 	s.notifyViewportChanged()
 	s.invalidate()
+}
+
+// ToggleFitToWindow switches between fitting the full timeline in view and restoring
+// the prior local zoom/scroll position captured before entering Fit mode.
+func (s *TimelineState) ToggleFitToWindow(now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return
+	}
+	s.autoFollowPaused = false
+	fromPPS := s.displayVP.PixelsPerSecond
+	fromScrollX := s.displayVP.ScrollX
+
+	switch {
+	case total <= 0:
+		s.clearFitToggleLocked()
+		s.targetVP.FitToWindow(total)
+	case s.fitToggleActive:
+		s.targetVP.PixelsPerSecond = timeline.ClampPPS(s.fitPrevPPS)
+		s.targetVP.ScrollX = s.fitPrevScrollX
+		s.targetVP.ClampScroll(total)
+		s.clearFitToggleLocked()
+	default:
+		fitVP := s.targetVP
+		fitVP.FitToWindow(total)
+		ppsDiffRatio := math.Abs(s.targetVP.PixelsPerSecond-fitVP.PixelsPerSecond) / max(fitVP.PixelsPerSecond, 1e-6)
+		scrollDiff := math.Abs(s.targetVP.ScrollX - fitVP.ScrollX)
+		if ppsDiffRatio > 0.02 || scrollDiff > 2.0 {
+			s.fitPrevPPS = s.targetVP.PixelsPerSecond
+			s.fitPrevScrollX = s.targetVP.ScrollX
+			s.fitToggleActive = true
+		} else {
+			s.clearFitToggleLocked()
+		}
+		s.targetVP = fitVP
+	}
+
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+// FocusClip zooms and centers the viewport around clipID so narrow clips are easy to inspect and trim.
+func (s *TimelineState) FocusClip(clipID string, now time.Time, animate bool) bool {
+	clip, ok := s.track.ClipByID(clipID)
+	if !ok {
+		return false
+	}
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return false
+	}
+	s.autoFollowPaused = false
+	s.clearFitToggleLocked()
+	fromPPS := s.displayVP.PixelsPerSecond
+	fromScrollX := s.displayVP.ScrollX
+	s.targetVP.FocusRange(clip.TimelineStart, clip.Duration(), total)
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+	return true
 }
 
 // SetPlayhead clamps t to [0, TotalDuration()], updates the playhead, and invalidates the UI.
@@ -946,6 +1059,7 @@ func (s *TimelineState) LoadProject(clips []timeline.Clip, playhead time.Duratio
 	clampedPlayhead := s.track.Playhead()
 
 	s.mu.Lock()
+	s.clearFitToggleLocked()
 	if zoomPPS > 0 {
 		s.targetVP.PixelsPerSecond = timeline.ClampPPS(zoomPPS)
 		s.targetVP.ScrollX = max(scrollX, 0)
@@ -1288,7 +1402,7 @@ func RenderTimeline(
 		case delEnabled && len(s.track.SelectedClipIDs()) > 0 && (c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace)):
 			s.DeleteSelected(now, !instant)
 		case !trimActive && !reorderActive && len(clips) > 0 && c.Shortcut(0, mygoui.KeyF):
-			s.FitToWindow(now, !instant)
+			s.ToggleFitToWindow(now, !instant)
 		}
 
 		clips = s.track.Clips()
@@ -1470,8 +1584,9 @@ func renderTimelineToolbar(
 					Variant:  components.ButtonDefault,
 					Size:     components.ButtonSize2XS,
 					Disabled: clipCount == 0,
+					Active:   s.IsFitToggleActive(),
 				}).Clicked() {
-					s.FitToWindow(c.Now(), !c.Instant())
+					s.ToggleFitToWindow(c.Now(), !c.Instant())
 				}
 
 				mygoui.Box(c).Width(1).Height(14).Background(pal.Border)
@@ -1783,6 +1898,17 @@ func renderTimelineCanvas(
 			s.mu.Unlock()
 			curVP := s.DisplayViewport()
 			idx, hitClip, edge, hit := hitTestClip(curClips, curVP, float64(ev.X), float64(ev.Y), laneTop, clipH)
+
+			if hit && ev.Clicks >= 2 && ev.Mods&(mygoui.Shift|mygoui.Ctrl) == 0 && edge == trimEdgeNone {
+				s.track.SelectClip(hitClip.ID, false)
+				s.mu.Lock()
+				s.lastHeldMods = ev.Mods
+				s.selectionAnchorID = hitClip.ID
+				s.reorder = reorderDragState{}
+				s.mu.Unlock()
+				s.FocusClip(hitClip.ID, now, !instant)
+				return true
+			}
 
 			if hit && ev.Mods&(mygoui.Shift|mygoui.Ctrl) != 0 {
 				if ev.Mods&mygoui.Shift != 0 {
@@ -2275,24 +2401,42 @@ func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, laneTop, clipH float32) {
 }
 
 func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (int, timeline.Clip, trimEdge, bool) {
-	if y < float64(laneTop) || y > float64(laneTop+clipH) {
+	if y < float64(laneTop) || y > float64(laneTop+clipH) || len(clips) == 0 {
 		return 0, timeline.Clip{}, trimEdgeNone, false
+	}
+	resolveEdge := func(x0, x1 float64) trimEdge {
+		w := x1 - x0
+		if w < timelineTrimHotzoneMinClipPx {
+			return trimEdgeNone
+		}
+		hz := min(float64(theme.Spacing.TimelineTrimHotzoneWidth), max(w*0.3, 2))
+		if x <= x0+hz {
+			return trimEdgeLeft
+		}
+		if x >= x1-hz {
+			return trimEdgeRight
+		}
+		return trimEdgeNone
 	}
 	for i, c := range clips {
 		x0 := vp.TimeToX(c.TimelineStart)
 		x1 := vp.TimeToX(c.TimelineEnd)
-		if x < x0-2 || x > x1+2 {
-			continue
+		if x >= x0 && x <= x1 {
+			return i, c, resolveEdge(x0, x1), true
 		}
-		w := x1 - x0
-		hz := min(float64(theme.Spacing.TimelineTrimHotzoneWidth), max(w*0.3, 2))
-		if x <= x0+hz {
-			return i, c, trimEdgeLeft, true
-		}
-		if x >= x1-hz {
-			return i, c, trimEdgeRight, true
-		}
-		return i, c, trimEdgeNone, true
+	}
+	first := clips[0]
+	firstX0 := vp.TimeToX(first.TimelineStart)
+	firstX1 := vp.TimeToX(first.TimelineEnd)
+	if x >= firstX0-2 && x < firstX0 {
+		return 0, first, resolveEdge(firstX0, firstX1), true
+	}
+	lastIdx := len(clips) - 1
+	last := clips[lastIdx]
+	lastX0 := vp.TimeToX(last.TimelineStart)
+	lastX1 := vp.TimeToX(last.TimelineEnd)
+	if x > lastX1 && x <= lastX1+2 {
+		return lastIdx, last, resolveEdge(lastX0, lastX1), true
 	}
 	return 0, timeline.Clip{}, trimEdgeNone, false
 }

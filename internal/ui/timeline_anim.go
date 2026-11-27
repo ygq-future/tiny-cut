@@ -14,7 +14,8 @@ const (
 	timelineMakeWayShiftPx       = 10.0
 	timelineReorderLiftY         = -4.0
 	timelineSplitNudgePx         = 2.5
-	timelineTrimMinVisualPx      = 20.0
+	timelineTrimMinVisualPx      = 24.0
+	timelineTrimHotzoneMinClipPx = 18.0
 )
 
 // TrimHUDState describes the active trim edge overlay state.
