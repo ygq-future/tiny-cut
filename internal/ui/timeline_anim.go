@@ -90,11 +90,8 @@ type trimDragState struct {
 	active     bool
 	clipID     string
 	edge       trimEdge
-	origIndex  int
-	origStart  time.Duration
-	origEnd    time.Duration
+	origDur    time.Duration
 	sourceDur  time.Duration
-	origStarts map[string]float64
 	pps        float64
 	anchorX    float64
 	origIn     time.Duration
@@ -123,42 +120,6 @@ func minInteractiveTrimDuration(pps float64, sourceDur, origDur time.Duration) t
 		minDur = sourceDur
 	}
 	return max(minDur, time.Millisecond)
-}
-
-// activeVisualSpan returns the on-screen (startSec, durSec) of the clip currently being trimmed.
-// Left-edge trims anchor the right edge at origEnd so dragging right cuts the head under the cursor
-// and dragging left extends the head leftward (clamped at 0s); right-edge trims anchor the left edge.
-func (tr trimDragState) activeVisualSpan(curClip timeline.Clip) (startSec, durSec float64) {
-	durSec = curClip.Duration().Seconds()
-	if tr.edge == trimEdgeLeft {
-		startSec = tr.origEnd.Seconds() - durSec
-		if startSec < 0 {
-			startSec = 0
-		}
-		return startSec, durSec
-	}
-	return tr.origStart.Seconds(), durSec
-}
-
-// clipVisualSpan resolves the visual (startSec, durSec) for any clip during an active trim drag.
-// Neighboring clips stay visually anchored while trimming inward and reflow smoothly on release.
-func (tr trimDragState) clipVisualSpan(idx int, clip, trimmedClip timeline.Clip) (startSec, durSec float64) {
-	if clip.ID == tr.clipID {
-		return tr.activeVisualSpan(trimmedClip)
-	}
-	origStartSec, ok := tr.origStarts[clip.ID]
-	if !ok {
-		origStartSec = clip.TimelineStart.Seconds()
-	}
-	durSec = clip.Duration().Seconds()
-	if idx > tr.origIndex {
-		trimStart, trimDur := tr.activeVisualSpan(trimmedClip)
-		overflow := (trimStart + trimDur) - tr.origEnd.Seconds()
-		if overflow > 0 {
-			return origStartSec + overflow, durSec
-		}
-	}
-	return origStartSec, durSec
 }
 
 type reorderDragState struct {

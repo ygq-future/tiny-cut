@@ -12,6 +12,8 @@ const (
 	MinPixelsPerSecond = 0.05
 	// MaxPixelsPerSecond allows sub-frame-level inspection when zoomed in.
 	MaxPixelsPerSecond = 600.0
+	// FitRightMarginPx keeps a subtle right breathing margin so window resize edges remain easy to avoid.
+	FitRightMarginPx = 12.0
 )
 
 // Viewport maps between timeline durations and horizontal canvas DIP coordinates.
@@ -122,6 +124,13 @@ func (v *Viewport) ScrollBy(deltaX float64, total time.Duration) {
 	v.ClampScroll(total)
 }
 
+func (v Viewport) fitUsableWidth() float64 {
+	if v.Width > FitRightMarginPx*2 {
+		return v.Width - FitRightMarginPx
+	}
+	return v.Width
+}
+
 // FitToWindow adjusts PixelsPerSecond and resets ScrollX so total fits the viewport width cleanly.
 func (v *Viewport) FitToWindow(total time.Duration) {
 	v.ScrollX = 0
@@ -129,7 +138,7 @@ func (v *Viewport) FitToWindow(total time.Duration) {
 		v.PixelsPerSecond = DefaultPixelsPerSecond
 		return
 	}
-	v.PixelsPerSecond = ClampPPS(v.Width / total.Seconds())
+	v.PixelsPerSecond = ClampPPS(v.fitUsableWidth() / total.Seconds())
 }
 
 // FitInitial adjusts an empty timeline's initial zoom so long clips fit cleanly in view
@@ -140,7 +149,7 @@ func (v *Viewport) FitInitial(total time.Duration) {
 		v.PixelsPerSecond = DefaultPixelsPerSecond
 		return
 	}
-	fitPPS := ClampPPS(v.Width / total.Seconds())
+	fitPPS := ClampPPS(v.fitUsableWidth() / total.Seconds())
 	v.PixelsPerSecond = min(fitPPS, DefaultPixelsPerSecond)
 }
 

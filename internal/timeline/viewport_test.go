@@ -35,15 +35,16 @@ func TestViewport_ZoomAnchorScrollAndFit(t *testing.T) {
 	}
 
 	// FitToWindow for both short (10s) and long (90min) durations.
+	wantFitWidth := 1000.0 - FitRightMarginPx
 	vp.FitToWindow(10 * time.Second)
-	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(10*time.Second)-1000) > 1e-6 {
-		t.Fatalf("FitToWindow(10s) failed: %+v contentW=%.2f", vp, vp.ContentWidth(10*time.Second))
+	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(10*time.Second)-wantFitWidth) > 1e-6 {
+		t.Fatalf("FitToWindow(10s) failed: %+v contentW=%.2f want=%.2f", vp, vp.ContentWidth(10*time.Second), wantFitWidth)
 	}
 
 	longTotal := 90 * time.Minute
 	vp.FitToWindow(longTotal)
-	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(longTotal)-1000) > 1e-6 {
-		t.Fatalf("FitToWindow(90m) failed: %+v contentW=%.2f", vp, vp.ContentWidth(longTotal))
+	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(longTotal)-wantFitWidth) > 1e-6 {
+		t.Fatalf("FitToWindow(90m) failed: %+v contentW=%.2f want=%.2f", vp, vp.ContentWidth(longTotal), wantFitWidth)
 	}
 
 	// Scroll clamping boundaries.
@@ -106,10 +107,11 @@ func TestViewport_RulerTicksBoundedAndInsertSlot(t *testing.T) {
 func TestViewport_FitInitialAndFocusRange(t *testing.T) {
 	vp := NewViewport(1000)
 
-	// Long clip auto-fits into 100% of viewport width.
+	// Long clip auto-fits into viewport width minus FitRightMarginPx.
+	wantLongW := 1000.0 - FitRightMarginPx
 	vp.FitInitial(10 * time.Minute)
-	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(10*time.Minute)-1000) > 1e-6 {
-		t.Fatalf("FitInitial(10m) = %+v contentW=%.2f want=1000", vp, vp.ContentWidth(10*time.Minute))
+	if vp.ScrollX != 0 || math.Abs(vp.ContentWidth(10*time.Minute)-wantLongW) > 1e-6 {
+		t.Fatalf("FitInitial(10m) = %+v contentW=%.2f want=%.2f", vp, vp.ContentWidth(10*time.Minute), wantLongW)
 	}
 
 	// Short clip caps at DefaultPixelsPerSecond instead of over-zooming.

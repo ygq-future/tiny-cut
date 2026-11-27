@@ -288,8 +288,10 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 	if vp.Width <= 0 {
 		t.Fatalf("expected positive timeline viewport width, got %v", vp.Width)
 	}
-	if diff := math.Abs(vp.ContentWidth(time.Hour) - vp.Width); diff > 1.5 {
-		t.Fatalf("expected Fit (F) to span viewport width %.2f, got contentW=%.2f", vp.Width, vp.ContentWidth(time.Hour))
+	wantFitW := vp.Width - timeline.FitRightMarginPx
+	if diff := math.Abs(vp.ContentWidth(time.Hour) - wantFitW); diff > 1.5 {
+		t.Fatalf("expected Fit (F) to span ~%.2f (viewport %.2f - %.0fpx margin), got contentW=%.2f",
+			wantFitW, vp.Width, timeline.FitRightMarginPx, vp.ContentWidth(time.Hour))
 	}
 	if vp.ScrollX != 0 {
 		t.Fatalf("expected ScrollX=0 after Fit, got %v", vp.ScrollX)
@@ -1040,20 +1042,24 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 		t.Fatalf("expected min-trimmed clip to keep active right trim hotzone, got hit=%v id=%q edge=%v", minHit, minHitClip.ID, minEdge)
 	}
 
-	// Part 2: Left-edge trim visual anchoring & no-op when dragging left past SourceIn == 0.
+	// Part 2: Live magnetic ripple on both left-edge and right-edge trims, plus no-op when dragging left past SourceIn == 0.
 	shortSpecs := map[string]media.ProbeResult{
 		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
 		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"c.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
 	}
 	shortFactory := newFakePlayerFactory(map[string]time.Duration{
 		"a.mp4": 10 * time.Second,
 		"b.mp4": 10 * time.Second,
+		"c.mp4": 10 * time.Second,
 	}, true)
 	shell2, pool2 := setupPreviewTestShell(t, shortSpecs, shortFactory)
 	shortA := assetIDByBaseName(pool2, "a.mp4")
 	shortB := assetIDByBaseName(pool2, "b.mp4")
+	shortC := assetIDByBaseName(pool2, "c.mp4")
 	shell2.Timeline().AppendAsset(shortA)
 	shell2.Timeline().AppendAsset(shortB)
+	shell2.Timeline().AppendAsset(shortC)
 
 	tester2 := mygoui.NewTester(func(c *mygoui.Context) {
 		RenderShell(c, shell2)
@@ -1072,8 +1078,9 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 	canvasLeft2 := float32(1280) - float32(vp2.Width)
 	laneMidY2 := fitRect2.Y + fitRect2.H + 5 + shell2.Timeline().lastLaneTop + shell2.Timeline().lastClipH*0.5
 
-	// Drag clip B left edge LEFT when SourceIn == 0 -> must be a complete no-op.
+	// 1. Drag clip B left edge LEFT when SourceIn == 0 -> must be a complete no-op.
 	bLeftX := canvasLeft2 + float32(vp2.TimeToX(10*time.Second)) + 3
+	dx1s := float32(vp2.PixelsPerSecond)
 	dx2s := float32(2.0 * vp2.PixelsPerSecond)
 	tester2.Press(bLeftX, laneMidY2)
 	tester2.Advance(50 * time.Millisecond)
@@ -1088,43 +1095,72 @@ func TestTimelineUI_TrimMinimumVisualWidthAndLeftEdgeAnchoring(t *testing.T) {
 		t.Fatalf("expected clip B unchanged after dragging left past SourceIn=0, got %+v", got)
 	}
 
-	// Drag clip B left edge RIGHT by +3s -> visual left edge & HUD must move right to 13s while right edge stays at 20s.
+	// 2. Drag clip B left edge RIGHT by +3s -> clip A stays [0..10s], clip B shrinks to [10..17s], clip C pulls left live to [17..27s].
 	dx3s := float32(3.0 * vp2.PixelsPerSecond)
 	tester2.Press(bLeftX, laneMidY2)
 	tester2.Advance(50 * time.Millisecond)
 	tester2.Move(bLeftX+dx3s, laneMidY2)
 	tester2.Frame()
 	hud := shell2.Timeline().TrimHUD()
-	wantAnchorX := vp2.TimeToX(13 * time.Second)
-	if !hud.Active || hud.SourceTime != 3*time.Second || math.Abs(hud.AnchorX-wantAnchorX) > 2.0 {
-		t.Fatalf("expected left-trim HUD anchored at moving left edge (~%.1fpx), got %+v", wantAnchorX, hud)
+	wantAnchorX := vp2.TimeToX(10 * time.Second)
+	if !hud.Active || hud.SourceTime != 3*time.Second || hud.Delta != 3*time.Second || math.Abs(hud.AnchorX-wantAnchorX) > 2.0 {
+		t.Fatalf("expected left-trim HUD anchored at 10s (~%.1fpx), got %+v", wantAnchorX, hud)
+	}
+	liveClips := shell2.Timeline().Clips()
+	assertGaplessClips(t, liveClips, "a.mp4", "b.mp4", "c.mp4")
+	if liveClips[0].TimelineEnd != 10*time.Second || liveClips[1].TimelineStart != 10*time.Second || liveClips[1].TimelineEnd != 17*time.Second || liveClips[2].TimelineStart != 17*time.Second || liveClips[2].TimelineEnd != 27*time.Second {
+		t.Fatalf("expected live magnetic pull during left-edge trim right: %+v", liveClips)
 	}
 	tester2.Release(bLeftX+dx3s, laneMidY2)
 	tester2.Frame()
-	// Releasing an inward left-trim triggers smooth magnetic reflow animation.
-	if !shell2.Timeline().HasActiveAnimations() {
-		t.Fatal("expected smooth magnetic reflow animation after releasing inward left-trim")
+	shell2.Timeline().mu.Lock()
+	clipAnimCount := len(shell2.Timeline().clipAnims)
+	shell2.Timeline().mu.Unlock()
+	if clipAnimCount != 0 {
+		t.Fatalf("expected no clip snap-back reflow animations after releasing live magnetic left-trim, got %d", clipAnimCount)
 	}
-	tester2.Advance(theme.Motion.Smooth + 20*time.Millisecond)
-	tester2.Frame()
 
-	// Now clip B has SourceIn=3s at [10s..17s]. Drag its left edge LEFT by -2s -> visual left edge moves LEFT to 8s, restoring SourceIn=1s!
-	bLeftX = canvasLeft2 + float32(vp2.TimeToX(10*time.Second)) + 3
+	// 3. Drag clip B left edge LEFT by -2s -> clip A stays [0..10s] (never overlapped), clip B grows to [10..19s], clip C pushes right live to [19..29s].
 	tester2.Press(bLeftX, laneMidY2)
 	tester2.Advance(50 * time.Millisecond)
 	tester2.Move(bLeftX-dx2s, laneMidY2)
 	tester2.Frame()
 	hud = shell2.Timeline().TrimHUD()
-	wantRestoredAnchorX := vp2.TimeToX(8 * time.Second)
-	if !hud.Active || hud.SourceTime != 1*time.Second || hud.Delta != -2*time.Second || math.Abs(hud.AnchorX-wantRestoredAnchorX) > 2.0 {
-		t.Fatalf("expected leftward head-restore HUD anchored left at ~%.1fpx (SourceIn=1s, Delta=-2s), got %+v", wantRestoredAnchorX, hud)
+	if !hud.Active || hud.SourceTime != 1*time.Second || hud.Delta != -2*time.Second || math.Abs(hud.AnchorX-wantAnchorX) > 2.0 {
+		t.Fatalf("expected leftward head-restore HUD anchored at 10s (~%.1fpx, SourceIn=1s, Delta=-2s), got %+v", wantAnchorX, hud)
+	}
+	liveClips = shell2.Timeline().Clips()
+	assertGaplessClips(t, liveClips, "a.mp4", "b.mp4", "c.mp4")
+	if liveClips[0].TimelineEnd != 10*time.Second || liveClips[1].TimelineStart != 10*time.Second || liveClips[1].TimelineEnd != 19*time.Second || liveClips[2].TimelineStart != 19*time.Second || liveClips[2].TimelineEnd != 29*time.Second {
+		t.Fatalf("expected live magnetic push right during left-edge extend left: %+v", liveClips)
 	}
 	tester2.Release(bLeftX-dx2s, laneMidY2)
-	tester2.Advance(theme.Motion.Smooth + 20*time.Millisecond)
 	tester2.Frame()
 	if got := shell2.Timeline().Clips()[1]; got.SourceIn != 1*time.Second || got.SourceOut != 10*time.Second || got.Duration() != 9*time.Second {
 		t.Fatalf("expected clip B restored to SourceIn=1s SourceOut=10s dur=9s, got %+v", got)
 	}
+
+	// 4. Drag clip B right edge LEFT (-2s) then RIGHT (+1s) -> clip C follows live in both directions.
+	bRightX := canvasLeft2 + float32(vp2.TimeToX(19*time.Second)) - 3
+	tester2.Press(bRightX, laneMidY2)
+	tester2.Advance(50 * time.Millisecond)
+	tester2.Move(bRightX-dx2s, laneMidY2)
+	tester2.Frame()
+	liveClips = shell2.Timeline().Clips()
+	assertGaplessClips(t, liveClips, "a.mp4", "b.mp4", "c.mp4")
+	if liveClips[1].TimelineEnd != 17*time.Second || liveClips[2].TimelineStart != 17*time.Second || liveClips[2].TimelineEnd != 27*time.Second {
+		t.Fatalf("expected clip C to pull left live during right-edge trim left: %+v", liveClips)
+	}
+	tester2.Move(bRightX-dx1s, laneMidY2)
+	tester2.Frame()
+	liveClips = shell2.Timeline().Clips()
+	assertGaplessClips(t, liveClips, "a.mp4", "b.mp4", "c.mp4")
+	if liveClips[1].TimelineEnd != 18*time.Second || liveClips[2].TimelineStart != 18*time.Second || liveClips[2].TimelineEnd != 28*time.Second {
+		t.Fatalf("expected clip C to push right live during right-edge trim right: %+v", liveClips)
+	}
+	tester2.Release(bRightX-dx1s, laneMidY2)
+	tester2.Frame()
+	assertGaplessClips(t, shell2.Timeline().Clips(), "a.mp4", "b.mp4", "c.mp4")
 }
 
 func TestTimelineUI_ScrollbarToggleDoesNotChangeTrackGeometry(t *testing.T) {
@@ -1353,9 +1389,10 @@ func TestTimelineUI_FirstInsertAutoFitsLongClip(t *testing.T) {
 	}
 	testerLong.Frame()
 	vpLong := shellLong.Timeline().DisplayViewport()
-	if vpLong.ScrollX != 0 || math.Abs(vpLong.ContentWidth(10*time.Minute)-vpLong.Width) > 1.5 {
+	wantLongW := vpLong.Width - timeline.FitRightMarginPx
+	if vpLong.ScrollX != 0 || math.Abs(vpLong.ContentWidth(10*time.Minute)-wantLongW) > 1.5 {
 		t.Fatalf("expected 10m first insert to auto-fit ~%.2fpx, got contentW=%.2f ScrollX=%.2f",
-			vpLong.Width, vpLong.ContentWidth(10*time.Minute), vpLong.ScrollX)
+			wantLongW, vpLong.ContentWidth(10*time.Minute), vpLong.ScrollX)
 	}
 
 	// Short clip inserted into an empty track should cap at DefaultPixelsPerSecond.

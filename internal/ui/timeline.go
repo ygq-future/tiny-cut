@@ -1365,12 +1365,18 @@ func RenderTimeline(
 		switch {
 		case (trimActive || reorderActive) && c.Shortcut(0, mygoui.KeyEscape):
 			if trimActive {
+				prevClips := s.track.Clips()
 				s.mu.Lock()
 				snap := s.trim.beforeSnap
+				prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
 				s.trim = trimDragState{}
 				s.trimHUDAnim.setTarget(0, now, theme.Motion.Fast, !instant)
 				s.mu.Unlock()
 				s.track.Restore(snap)
+				newClips := s.track.Clips()
+				s.mu.Lock()
+				s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, !instant)
+				s.mu.Unlock()
 				if s.onTrimPreviewEnd != nil {
 					s.onTrimPreviewEnd(now)
 				}
@@ -1957,10 +1963,6 @@ func renderTimelineCanvas(
 					cutSource = hitClip.SourceOut
 					anchorX = curVP.TimeToX(hitClip.TimelineEnd)
 				}
-				origStarts := make(map[string]float64, len(curClips))
-				for _, c := range curClips {
-					origStarts[c.ID] = c.TimelineStart.Seconds()
-				}
 				lockedPPS := timeline.ClampPPS(curVP.PixelsPerSecond)
 				s.mu.Lock()
 				clear(s.clipAnims)
@@ -1970,11 +1972,8 @@ func renderTimelineCanvas(
 					active:     true,
 					clipID:     hitClip.ID,
 					edge:       edge,
-					origIndex:  idx,
-					origStart:  hitClip.TimelineStart,
-					origEnd:    hitClip.TimelineEnd,
+					origDur:    hitClip.Duration(),
 					sourceDur:  hitClip.SourceDuration,
-					origStarts: origStarts,
 					pps:        lockedPPS,
 					anchorX:    float64(ev.X),
 					origIn:     hitClip.SourceIn,
@@ -2046,13 +2045,12 @@ func renderTimelineCanvas(
 				}
 				deltaSec := (float64(ev.X) - trimState.anchorX) / pps
 				deltaDur := time.Duration(deltaSec * float64(time.Second))
-				minDur := minInteractiveTrimDuration(pps, trimState.sourceDur, trimState.origEnd-trimState.origStart)
+				minDur := minInteractiveTrimDuration(pps, trimState.sourceDur, trimState.origDur)
 				if trimState.edge == trimEdgeLeft {
 					maxIn := max(trimState.origOut-minDur, 0)
 					targetIn := min(max(trimState.origIn+deltaDur, 0), maxIn)
 					if updated, ok := s.track.TrimLeft(trimState.clipID, targetIn); ok {
-						visStart, _ := trimState.activeVisualSpan(updated)
-						hudX := visStart*pps - curVP.ScrollX
+						hudX := updated.TimelineStart.Seconds()*pps - curVP.ScrollX
 						s.mu.Lock()
 						s.trim.lastSource = updated.SourceIn
 						s.trim.lastDelta = updated.SourceIn - trimState.origIn
@@ -2067,8 +2065,7 @@ func renderTimelineCanvas(
 					minOut := min(trimState.origIn+minDur, trimState.sourceDur)
 					targetOut := max(min(trimState.origOut+deltaDur, trimState.sourceDur), minOut)
 					if updated, ok := s.track.TrimRight(trimState.clipID, targetOut); ok {
-						visStart, visDur := trimState.activeVisualSpan(updated)
-						hudX := (visStart+visDur)*pps - curVP.ScrollX
+						hudX := updated.TimelineEnd.Seconds()*pps - curVP.ScrollX
 						s.mu.Lock()
 						s.trim.lastSource = updated.SourceOut
 						s.trim.lastDelta = updated.SourceOut - trimState.origOut
@@ -2170,21 +2167,28 @@ func renderTimelineCanvas(
 				s.mu.Unlock()
 
 				if ev.Canceled {
+					prevClips := s.track.Clips()
+					s.mu.Lock()
+					prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
+					s.mu.Unlock()
 					s.track.Restore(trimState.beforeSnap)
+					newClips := s.track.Clips()
+					s.mu.Lock()
+					s.scheduleClipReflowLocked(prevClips, prevPos, newClips, now, !instant)
+					s.mu.Unlock()
+					s.notifyClipsChanged()
 				} else if curClip, ok := s.track.ClipByID(trimState.clipID); ok && (curClip.SourceIn != trimState.origIn || curClip.SourceOut != trimState.origOut) {
 					after := s.track.Snapshot()
 					s.history.Push(timelineHistoryEntry{Before: trimState.beforeSnap, After: after})
-					curClips := s.track.Clips()
-					prevPos := make(map[string][2]float64, len(curClips))
-					for i, c := range curClips {
-						st, du := trimState.clipVisualSpan(i, c, curClip)
-						prevPos[c.ID] = [2]float64{st, du}
-					}
 					totalDur := s.track.TotalDuration()
 					s.mu.Lock()
+					fromScrollX := s.displayVP.ScrollX
 					s.targetVP.ClampScroll(totalDur)
-					s.displayVP.ClampScroll(totalDur)
-					s.scheduleClipReflowLocked(curClips, prevPos, curClips, now, !instant)
+					if math.Abs(s.targetVP.ScrollX-fromScrollX) > 0.5 {
+						s.applyViewportTransitionLocked(s.displayVP.PixelsPerSecond, fromScrollX, theme.Motion.Fast, now, !instant)
+					} else {
+						s.displayVP.ClampScroll(totalDur)
+					}
 					s.mu.Unlock()
 					s.notifyClipsChanged()
 				}
@@ -2580,24 +2584,11 @@ func drawTimelineSurface(
 		}
 	}
 
-	// 2. Active clips (during trim, keep trimmed clip anchored visually; draw leftward-extended clip on top)
+	// 2. Active clips (magnetic positions stay gapless during live trim and animate on reflow)
 	var (
-		draggedClip      *timeline.Clip
-		draggedAltColor  bool
-		trimmedClip      timeline.Clip
-		hasTrimmedClip   bool
-		overlayTrimClip  *timeline.Clip
-		overlayTrimIndex int
+		draggedClip     *timeline.Clip
+		draggedAltColor bool
 	)
-	if trimState.active {
-		for _, c := range clips {
-			if c.ID == trimState.clipID {
-				trimmedClip = c
-				hasTrimmedClip = true
-				break
-			}
-		}
-	}
 
 	drawActiveClip := func(i int, clip timeline.Clip, startSec, durSec float64, yOff, alpha float32) {
 		makeWayShift := float32(0)
@@ -2686,23 +2677,13 @@ func drawTimelineSurface(
 		durSec := clip.Duration().Seconds()
 		yOff := float32(0)
 		alpha := float32(1)
-		if hasTrimmedClip {
-			startSec, durSec = trimState.clipVisualSpan(i, clip, trimmedClip)
-			if clip.ID == trimState.clipID && trimState.edge == trimEdgeLeft && startSec < trimState.origStart.Seconds()-1e-4 {
-				cCopy := clip
-				overlayTrimClip = &cCopy
-				overlayTrimIndex = i
-				continue
+		if !trimState.active {
+			if anim, ok := clipAnimCopy[clip.ID]; ok {
+				startSec, durSec, yOff, alpha, _ = anim.eval(now)
 			}
-		} else if anim, ok := clipAnimCopy[clip.ID]; ok {
-			startSec, durSec, yOff, alpha, _ = anim.eval(now)
 		}
 
 		drawActiveClip(i, clip, startSec, durSec, yOff, alpha)
-	}
-	if overlayTrimClip != nil {
-		st, du := trimState.activeVisualSpan(*overlayTrimClip)
-		drawActiveClip(overlayTrimIndex, *overlayTrimClip, st, du, 0, 1)
 	}
 
 	// 3. Split seam flash
