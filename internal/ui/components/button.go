@@ -118,15 +118,18 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 			}
 		case ButtonTitleBar:
 			targetBG = mygoui.Transparent
-			if pressed {
+			switch {
+			case pressed:
 				targetBG = pal.ControlPressed.Alpha(0.88)
-			} else if hovered {
+			case hovered:
 				targetBG = pal.ControlHover.Alpha(0.76)
+			case opts.Active:
+				targetBG = pal.ControlHover.Alpha(0.55)
 			}
 			targetFG = pal.TitleBarButtonText
 			if opts.Disabled {
 				targetFG = pal.TextMuted
-			} else if hovered || pressed {
+			} else if hovered || pressed || opts.Active {
 				targetFG = pal.Text
 			}
 		default:

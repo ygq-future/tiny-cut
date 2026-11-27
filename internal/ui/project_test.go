@@ -369,11 +369,24 @@ func TestShellProject_SaveSaveAsOpenDropAndDirtyIndicator(t *testing.T) {
 	shell.Timeline().AppendAsset(pool.Snapshot()[0].ID)
 	tester.Frame()
 
-	if !shell.ProjectDirty() || !tester.HasText("•") {
-		t.Fatalf("expected dirty indicator • after edit; dirty=%v texts=%v", shell.ProjectDirty(), tester.Texts())
+	if !shell.ProjectDirty() {
+		t.Fatal("expected project dirty after edit")
+	}
+	unsavedLabel := i18n.T(i18n.LangZhCN, i18n.KeyProjectStatusUnsaved)
+	savedLabel := i18n.T(i18n.LangZhCN, i18n.KeyProjectStatusSaved)
+	unsavedRect, ok := tester.Find(unsavedLabel)
+	if !ok {
+		t.Fatalf("expected unsaved status dot %q in title bar", unsavedLabel)
+	}
+	if _, ok := tester.Find(savedLabel); ok {
+		t.Fatalf("did not expect saved status dot %q while dirty", savedLabel)
+	}
+	unsavedPx := tester.Image().RGBAAt(int(unsavedRect.X+unsavedRect.W*0.5), int(unsavedRect.Y+unsavedRect.H*0.5))
+	if unsavedPx.R <= unsavedPx.B || unsavedPx.G <= unsavedPx.B {
+		t.Fatalf("expected yellow/amber unsaved dot pixel, got RGBA=%+v", unsavedPx)
 	}
 
-	// Ctrl+S when untitled invokes Save As picker -> saves proj1 and clears dirty indicator.
+	// Ctrl+S when untitled invokes Save As picker -> saves proj1 and turns title bar status dot green without banner.
 	tester.Key(mygoui.Ctrl, mygoui.KeyS)
 	select {
 	case <-saveDone:
@@ -384,16 +397,30 @@ func TestShellProject_SaveSaveAsOpenDropAndDirtyIndicator(t *testing.T) {
 		return shell.ProjectPath() == proj1 && !shell.ProjectDirty()
 	})
 	tester.Frame()
-	if !tester.HasText("first.tinycut.json") || tester.HasText("•") {
+	if !tester.HasText("first.tinycut.json") {
 		t.Fatalf("expected clean title bar with first.tinycut.json; texts=%v", tester.Texts())
 	}
+	if _, ok := tester.Find(unsavedLabel); ok {
+		t.Fatalf("did not expect unsaved dot %q after save", unsavedLabel)
+	}
+	savedRect, ok := tester.Find(savedLabel)
+	if !ok {
+		t.Fatalf("expected saved status dot %q in title bar", savedLabel)
+	}
+	savedPx := tester.Image().RGBAAt(int(savedRect.X+savedRect.W*0.5), int(savedRect.Y+savedRect.H*0.5))
+	if savedPx.G <= savedPx.R || savedPx.G <= savedPx.B {
+		t.Fatalf("expected green saved dot pixel, got RGBA=%+v", savedPx)
+	}
 
-	// Trim clip -> dirty returns -> Ctrl+S saves directly without calling picker.
+	// Trim clip -> dirty returns (yellow dot) -> Ctrl+S saves directly without calling picker.
 	clipID := shell.Timeline().Clips()[0].ID
 	shell.Timeline().TrimClipRight(clipID, 6*time.Second, time.Now(), false)
 	tester.Frame()
-	if !shell.ProjectDirty() || !tester.HasText("•") {
-		t.Fatal("expected dirty indicator after trim")
+	if !shell.ProjectDirty() {
+		t.Fatal("expected dirty state after trim")
+	}
+	if _, ok := tester.Find(unsavedLabel); !ok {
+		t.Fatalf("expected yellow unsaved dot %q after trim", unsavedLabel)
 	}
 	tester.Key(mygoui.Ctrl, mygoui.KeyS)
 	tester.Frame()
@@ -750,9 +777,23 @@ func TestShellProject_RecoveryBannerKeepsTimelinePinnedAndAnimates(t *testing.T)
 			fitWithBanner.Y, fitWithoutBanner.Y)
 	}
 
-	// Saving triggers project notice banner entry with smooth downward height expansion.
-	if err := shell.SaveProjectToPath(filepath.Join(t.TempDir(), "anim.tinycut.json")); err != nil {
+	// Saving turns status dot green without showing any project saved banner.
+	savedPath := filepath.Join(t.TempDir(), "anim.tinycut.json")
+	if err := shell.SaveProjectToPath(savedPath); err != nil {
 		t.Fatalf("SaveProjectToPath failed: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyProjectStatusSaved)); !ok {
+		t.Fatal("expected green saved status dot in title bar after SaveProjectToPath")
+	}
+	mediaBinTitleAfterSave, ok := tester.Find(mediaTitleLabel)
+	if !ok || math.Abs(float64(mediaBinTitleAfterSave.Y-mediaBinTitleCollapsed.Y)) > 0.5 {
+		t.Fatalf("expected no banner expansion after saving: collapsedY=%v afterSave=%+v", mediaBinTitleCollapsed.Y, mediaBinTitleAfterSave)
+	}
+
+	// Opening the project triggers the notice banner entry with smooth downward height expansion.
+	if err := shell.OpenProjectFile(savedPath); err != nil {
+		t.Fatalf("OpenProjectFile failed: %v", err)
 	}
 	tester.Frame()
 	if !tester.FramePending() {
@@ -787,8 +828,8 @@ func TestShellProject_RecoveryBannerKeepsTimelinePinnedAndAnimates(t *testing.T)
 		t.Fatalf("expected settled expand Y (%v) to match banner-visible Y (%v)",
 			mediaBinTitleEnterSettled.Y, mediaBinTitleWithBanner.Y)
 	}
-	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyProjectSavedNotice, "anim.tinycut.json")) {
-		t.Fatalf("expected project saved notice text after expand settles; texts=%v", tester.Texts())
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyProjectOpenedNotice, "anim.tinycut.json")) {
+		t.Fatalf("expected project opened notice text after expand settles; texts=%v", tester.Texts())
 	}
 }
 

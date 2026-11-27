@@ -47,6 +47,7 @@ type Settings struct {
 	AfterExport      AfterExportAction `json:"after_export"`
 	LastExportDir    string            `json:"last_export_dir,omitempty"`
 	RecentProjects   []string          `json:"recent_projects,omitempty"`
+	InspectorOpen    bool              `json:"inspector_open"`
 }
 
 // Default returns the canonical default settings.
@@ -59,6 +60,7 @@ func Default() Settings {
 		AutoCheckUpdates: true,
 		DefaultExportDir: ExportDirSource,
 		AfterExport:      AfterExportReveal,
+		InspectorOpen:    true,
 	}
 }
 

@@ -600,6 +600,32 @@ func (s *ShellState) TimelineHeight() float32 {
 	return s.timelineHeight
 }
 
+// InspectorOpen reports whether the right collapsible status & inspector panel is expanded.
+func (s *ShellState) InspectorOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current.InspectorOpen
+}
+
+// SetInspectorOpen updates and persists the right inspector panel open state.
+func (s *ShellState) SetInspectorOpen(open bool) {
+	s.mu.Lock()
+	changed := s.current.InspectorOpen != open
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
+	s.updateSettings(func(st *settings.Settings) {
+		st.InspectorOpen = open
+	})
+	s.Invalidate()
+}
+
+// ToggleInspector flips the right inspector panel open state.
+func (s *ShellState) ToggleInspector() {
+	s.SetInspectorOpen(!s.InspectorOpen())
+}
+
 // SetPickFiles registers the native file dialog callback for adding media assets.
 func (s *ShellState) SetPickFiles(fn func() ([]string, error)) {
 	if s.mediaBin != nil {
@@ -924,7 +950,7 @@ func (s *ShellState) SaveProjectToPath(path string) error {
 	s.projectDirty = false
 	s.recoveredBannerOpen = false
 	s.recoveredMissing = 0
-	s.projectNotice = localizedMsg{key: i18n.KeyProjectSavedNotice, args: []any{project.DisplayName(target)}}
+	s.projectNotice = localizedMsg{}
 	s.projectNoticeDanger = false
 	s.projectNoticeActionPath = ""
 	saver := s.autosaver
@@ -1595,6 +1621,9 @@ func (s *ShellState) clearCache(services mygoui.Services) {
 			active = append(active, s.timeline.ActiveFilmstripPaths()...)
 			active = append(active, s.timeline.ActiveWaveformPaths()...)
 		}
+		if s.export != nil {
+			active = append(active, s.export.ActiveInputPaths()...)
+		}
 		res, err := media.CleanUnusedCache(s.cfg.CacheDir, active)
 		if err != nil {
 			applog.Error("clean unused cache failed", "dir", s.cfg.CacheDir, "err", err)
@@ -1786,6 +1815,8 @@ func renderWorkspace(
 			s.TriggerOpenProject()
 		case c.Shortcut(mygoui.Ctrl, mygoui.KeyE):
 			s.export.Open()
+		case c.Shortcut(mygoui.Ctrl, mygoui.KeyI):
+			s.ToggleInspector()
 		case c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ) || c.Shortcut(mygoui.Ctrl, mygoui.KeyY):
 			s.timeline.Redo(c.Now(), !c.Instant())
 		case c.Shortcut(mygoui.Ctrl, mygoui.KeyZ):
@@ -1866,13 +1897,39 @@ func renderWorkspace(
 		rightCol.Children(func() {
 			hActive := false
 
-			mygoui.Box(c).
+			availRightW := winW - effectiveSidebarW - 1
+			inspectorFits := winW <= 0 || availRightW >= theme.Spacing.PreviewMinWidth+theme.Spacing.InspectorMinWidth+1
+			effectiveInspectorW := theme.Spacing.InspectorDefaultWidth
+			if winW > 0 && inspectorFits {
+				maxInspectorW := availRightW - theme.Spacing.PreviewMinWidth - 1
+				effectiveInspectorW = clampFloat32(
+					theme.Spacing.InspectorDefaultWidth,
+					theme.Spacing.InspectorMinWidth,
+					max(theme.Spacing.InspectorMinWidth, maxInspectorW),
+				)
+			}
+			inspectorVisible := s.InspectorOpen() && inspectorFits
+
+			mygoui.Row(c).
+				Key("workspace-upper-right").
 				FillWidth().
 				Grow(1).
 				Shrink(1).
 				Clip().
+				AlignItems(mygoui.Stretch).
 				Children(func() {
-					RenderPreview(c, s.preview, pal, lang, childShortcuts)
+					mygoui.Box(c).
+						Key("workspace-preview-pane").
+						Grow(1).
+						Shrink(1).
+						MinWidth(0).
+						FillHeight().
+						Clip().
+						Children(func() {
+							RenderPreview(c, s.preview, pal, lang, childShortcuts, !inspectorVisible)
+						})
+
+					renderInspectorPane(c, s, pal, lang, inspectorVisible, effectiveInspectorW)
 				})
 
 			hDiv := mygoui.Box(c).FillWidth().Height(1).Shrink(0)
@@ -2011,13 +2068,19 @@ func renderTitleBar(
 						TruncateMiddle().
 						FontSize(theme.Typography.SizeSM).
 						TextColor(pal.TextMuted)
+					statusColor := pal.Success
+					statusText := i18n.T(lang, i18n.KeyProjectStatusSaved)
 					if projDirty {
-						mygoui.Text(c, "•").
-							SingleLine().
-							FontSize(theme.Typography.SizeSM).
-							FontWeight(theme.Typography.WeightSemibold).
-							TextColor(pal.Text)
+						statusColor = pal.Warning
+						statusText = i18n.T(lang, i18n.KeyProjectStatusUnsaved)
 					}
+					statusDot := mygoui.Box(c).
+						Key("tb-project-status-dot").
+						Size(theme.Spacing.StatusDotSize, theme.Spacing.StatusDotSize).
+						Radius(theme.Radius.Pill).
+						Background(statusColor).
+						Label(statusText)
+					components.Tooltip(c, pal, statusDot, statusText, "")
 				})
 				exportRunning := s.export != nil && s.export.Running()
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
@@ -2065,8 +2128,18 @@ func renderTitleBar(
 					}
 				})
 
-			// Right zone: compact one-click dark/light toggle, settings trigger, and embedded window controls
+			// Right zone: inspector toggle, dark/light toggle, settings trigger, and embedded window controls
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyInspectorToggle), components.ButtonOptions{
+					Key:      "tb-inspector",
+					Variant:  components.ButtonTitleBar,
+					Size:     components.ButtonSizeXS,
+					Active:   s.InspectorOpen(),
+					Tooltip:  i18n.T(lang, i18n.KeyTooltipToggleInspector),
+					Shortcut: "Ctrl+I",
+				}).Clicked() {
+					s.ToggleInspector()
+				}
 				toggleKey := i18n.KeyToggleThemeDark
 				toggleTooltipKey := i18n.KeyTooltipToggleThemeDark
 				if pal.Dark {

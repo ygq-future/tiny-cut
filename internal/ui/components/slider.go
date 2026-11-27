@@ -24,7 +24,10 @@ type SliderOptions struct {
 	Shortcut     string
 	Disabled     bool
 	FillWidth    bool
+	Vertical     bool
 	NonFocusable bool
+	CutoutBg     mygoui.Color
+	OnDragChange func(dragging bool)
 	OnChange     func(value float64, final bool)
 }
 
@@ -32,15 +35,34 @@ type nonFocusableSliderState struct {
 	dragging bool
 }
 
+func quantizeSliderFrac(frac, lo, hi, step float64) float64 {
+	frac = min(max(frac, 0), 1)
+	next := lo + frac*(hi-lo)
+	if step > 0 {
+		steps := math.Round((next - lo) / step)
+		next = lo + steps*step
+	}
+	return min(max(next, lo), hi)
+}
+
 // Slider renders a monochrome slider built on SliderBase (or a non-focus-stealing
-// Box+RoleSlider when NonFocusable is true) with a crisp track, active fill bar,
-// and circular thumb that stays inside the control bounds.
+// Box+RoleSlider when NonFocusable or Vertical is true) with a crisp track, active
+// fill bar, and circular thumb that stays inside the control bounds.
 func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64, opts SliderOptions) mygoui.Element {
+	nonFocusable := opts.NonFocusable || opts.Vertical
+	width := opts.Width
 	height := opts.Height
-	if height <= 0 {
+	if opts.Vertical {
+		if width <= 0 {
+			width = theme.Spacing.SliderHeight
+		}
+		if height <= 0 {
+			height = theme.Spacing.VolumeSliderHeight
+		}
+	} else if height <= 0 {
 		height = theme.Spacing.SliderHeight
 	}
-	padX := sliderThumbRadius
+	pad := sliderThumbRadius
 	curVal := lo
 	if value != nil {
 		curVal = *value
@@ -49,17 +71,13 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 	var el mygoui.Element
 	buildSlider := func() mygoui.Element {
 		var s mygoui.Element
-		if opts.NonFocusable {
+		if nonFocusable {
 			s = mygoui.Box(c).
-				Height(height).
-				Padding(0, padX).
 				Role(mygoui.RoleSlider).
 				Range(lo, hi, curVal).
 				Disabled(opts.Disabled)
 		} else {
 			s = mygoui.SliderBase(c, value, lo, hi).
-				Height(height).
-				Padding(0, padX).
 				Disabled(opts.Disabled)
 			if opts.Step > 0 {
 				s = s.Step(opts.Step)
@@ -69,10 +87,15 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 			}
 		}
 
-		if opts.FillWidth {
-			s = s.FillWidth()
-		} else if opts.Width > 0 {
-			s = s.Width(opts.Width)
+		if opts.Vertical {
+			s = s.Width(width).Height(height).Padding(pad, 0)
+		} else {
+			s = s.Height(height).Padding(0, pad)
+			if opts.FillWidth {
+				s = s.FillWidth()
+			} else if width > 0 {
+				s = s.Width(width)
+			}
 		}
 		if opts.Label != "" {
 			s = s.Label(opts.Label)
@@ -87,10 +110,13 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 	var wrap mygoui.Element
 	if hasTooltip {
 		wrap = mygoui.Box(c).Shrink(0)
-		if opts.FillWidth {
+		switch {
+		case opts.Vertical:
+			wrap = wrap.Width(width).Height(height)
+		case opts.FillWidth:
 			wrap = wrap.FillWidth()
-		} else if opts.Width > 0 {
-			wrap = wrap.Width(opts.Width)
+		case width > 0:
+			wrap = wrap.Width(width)
 		}
 		wrap.Children(func() {
 			el = buildSlider()
@@ -99,33 +125,28 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 		el = buildSlider()
 	}
 
-	if opts.NonFocusable && !opts.Disabled && value != nil && hi > lo {
+	if nonFocusable && !opts.Disabled && value != nil && hi > lo {
 		st := mygoui.Local(el, "slider-drag", func() nonFocusableSliderState {
 			return nonFocusableSliderState{}
 		})
 		bounds := el.Bounds()
 		services := c.Services()
-		applyAtX := func(localX float32, final bool) {
-			trackW := bounds.W - 2*padX
-			if trackW <= 0 {
-				return
+		applyAtPointer := func(localX, localY float32, final bool) {
+			var frac float64
+			if opts.Vertical {
+				trackH := bounds.H - 2*pad
+				if trackH <= 0 {
+					return
+				}
+				frac = 1 - float64((localY-pad)/trackH)
+			} else {
+				trackW := bounds.W - 2*pad
+				if trackW <= 0 {
+					return
+				}
+				frac = float64((localX - pad) / trackW)
 			}
-			frac := float64((localX - padX) / trackW)
-			if frac < 0 {
-				frac = 0
-			} else if frac > 1 {
-				frac = 1
-			}
-			next := lo + frac*(hi-lo)
-			if opts.Step > 0 {
-				steps := math.Round((next - lo) / opts.Step)
-				next = lo + steps*opts.Step
-			}
-			if next < lo {
-				next = lo
-			} else if next > hi {
-				next = hi
-			}
+			next := quantizeSliderFrac(frac, lo, hi, opts.Step)
 			changed := *value != next
 			if changed {
 				*value = next
@@ -144,21 +165,27 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 					return false
 				}
 				st.dragging = true
-				applyAtX(ev.X, false)
+				if opts.OnDragChange != nil {
+					opts.OnDragChange(true)
+				}
+				applyAtPointer(ev.X, ev.Y, false)
 				return true
 			case mygoui.InputPointerMove:
 				if !st.dragging {
 					return false
 				}
-				applyAtX(ev.X, false)
+				applyAtPointer(ev.X, ev.Y, false)
 				return true
 			case mygoui.InputPointerUp:
 				if !st.dragging {
 					return false
 				}
 				st.dragging = false
+				if opts.OnDragChange != nil {
+					opts.OnDragChange(false)
+				}
 				if !ev.Canceled {
-					applyAtX(ev.X, true)
+					applyAtPointer(ev.X, ev.Y, true)
 				}
 				return true
 			}
@@ -182,11 +209,12 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 		}
 	}
 
+	cutoutBg := pal.Surface
+	if opts.CutoutBg.A > 0 {
+		cutoutBg = opts.CutoutBg
+	}
+
 	el.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
-		trackW := r.W - 2*padX
-		if trackW <= 0 || r.H <= 0 {
-			return
-		}
 		frac := float32(0)
 		if hi > lo && value != nil {
 			frac = float32((*value - lo) / (hi - lo))
@@ -197,49 +225,81 @@ func Slider(c *mygoui.Context, pal theme.Palette, value *float64, lo, hi float64
 			}
 		}
 
-		trackX := r.X + padX
-		trackY := r.Y + (r.H-sliderTrackHeight)*0.5
-		p.Fill(mygoui.Rect{
-			X: trackX,
-			Y: trackY,
-			W: trackW,
-			H: sliderTrackHeight,
-		}, pal.SliderTrack, sliderTrackHeight*0.5)
+		thumbRad := sliderThumbRadius + (sliderThumbHoverRad-sliderThumbRadius)*hoverAnim
+		cutoutRad := thumbRad + 1.5
+		fillColor := pal.SliderFill
+		thumbColor := pal.SliderThumb
+		if opts.Disabled {
+			fillColor = pal.TextMuted
+			thumbColor = pal.TextMuted
+		}
 
-		fillW := trackW * frac
-		if fillW > 0 {
-			fillColor := pal.SliderFill
-			if opts.Disabled {
-				fillColor = pal.TextMuted
+		var thumbCX, thumbCY float32
+		if opts.Vertical {
+			trackH := r.H - 2*pad
+			if trackH <= 0 || r.W <= 0 {
+				return
 			}
+			trackX := r.X + (r.W-sliderTrackHeight)*0.5
+			trackY := r.Y + pad
 			p.Fill(mygoui.Rect{
 				X: trackX,
 				Y: trackY,
-				W: fillW,
+				W: sliderTrackHeight,
+				H: trackH,
+			}, pal.SliderTrack, sliderTrackHeight*0.5)
+
+			fillH := trackH * frac
+			fillTop := trackY + trackH - fillH
+			if fillH > 0 {
+				p.Fill(mygoui.Rect{
+					X: trackX,
+					Y: fillTop,
+					W: sliderTrackHeight,
+					H: fillH,
+				}, fillColor, sliderTrackHeight*0.5)
+			}
+			thumbCX = float32(math.Round(float64(r.X + r.W*0.5)))
+			thumbCY = float32(math.Round(float64(fillTop)))
+		} else {
+			trackW := r.W - 2*pad
+			if trackW <= 0 || r.H <= 0 {
+				return
+			}
+			trackX := r.X + pad
+			trackY := r.Y + (r.H-sliderTrackHeight)*0.5
+			p.Fill(mygoui.Rect{
+				X: trackX,
+				Y: trackY,
+				W: trackW,
 				H: sliderTrackHeight,
-			}, fillColor, sliderTrackHeight*0.5)
+			}, pal.SliderTrack, sliderTrackHeight*0.5)
+
+			fillW := trackW * frac
+			if fillW > 0 {
+				p.Fill(mygoui.Rect{
+					X: trackX,
+					Y: trackY,
+					W: fillW,
+					H: sliderTrackHeight,
+				}, fillColor, sliderTrackHeight*0.5)
+			}
+			thumbCX = float32(math.Round(float64(trackX + fillW)))
+			thumbCY = float32(math.Round(float64(r.Y + r.H*0.5)))
 		}
 
-		thumbRad := sliderThumbRadius + (sliderThumbHoverRad-sliderThumbRadius)*hoverAnim
-		thumbCX := float32(math.Round(float64(trackX + fillW)))
-		thumbCY := float32(math.Round(float64(r.Y + r.H*0.5)))
-		cutoutRad := thumbRad + 1.5
 		p.Fill(mygoui.Rect{
 			X: thumbCX - cutoutRad,
 			Y: thumbCY - cutoutRad,
 			W: cutoutRad * 2,
 			H: cutoutRad * 2,
-		}, pal.Surface, cutoutRad)
+		}, cutoutBg, cutoutRad)
 
 		thumbRect := mygoui.Rect{
 			X: thumbCX - thumbRad,
 			Y: thumbCY - thumbRad,
 			W: thumbRad * 2,
 			H: thumbRad * 2,
-		}
-		thumbColor := pal.SliderThumb
-		if opts.Disabled {
-			thumbColor = pal.TextMuted
 		}
 		p.Fill(thumbRect, thumbColor, thumbRad)
 	})

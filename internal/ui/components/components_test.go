@@ -510,3 +510,69 @@ func TestSlider_LightAndDarkThemeRender(t *testing.T) {
 		}
 	}
 }
+
+func TestVerticalSliderDragAndDragChangeCallback(t *testing.T) {
+	pal := theme.Resolve(theme.ModeDark, true)
+	val := 0.5
+	var dragEvents []bool
+	var changes []struct {
+		v     float64
+		final bool
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		mygoui.Column(c).Background(pal.Surface).Padding(theme.Spacing.SM).Children(func() {
+			Slider(c, pal, &val, 0, 1, SliderOptions{
+				Vertical:     true,
+				Width:        theme.Spacing.SliderHeight,
+				Height:       theme.Spacing.VolumeSliderHeight,
+				Step:         0.02,
+				Label:        "VerticalSlider",
+				CutoutBg:     pal.SurfaceElevated,
+				OnDragChange: func(dragging bool) { dragEvents = append(dragEvents, dragging) },
+				OnChange: func(v float64, final bool) {
+					changes = append(changes, struct {
+						v     float64
+						final bool
+					}{v: v, final: final})
+				},
+			})
+		})
+	}, 80, 140)
+	tester.Frame()
+
+	rect, ok := tester.Find("VerticalSlider")
+	if !ok {
+		t.Fatal("expected VerticalSlider rendered")
+	}
+	if rect.H <= rect.W {
+		t.Fatalf("expected vertical dimensions (H > W), got %+v", rect)
+	}
+
+	cx := rect.X + rect.W*0.5
+	topY := rect.Y + 6
+	midY := rect.Y + rect.H*0.5
+	botY := rect.Y + rect.H - 6
+
+	tester.Press(cx, topY)
+	if val != 1.0 {
+		t.Fatalf("expected pressing top of vertical slider -> 1.0, got %v", val)
+	}
+	tester.Move(cx, midY)
+	if val < 0.45 || val > 0.55 {
+		t.Fatalf("expected dragging to middle -> ~0.5, got %v", val)
+	}
+	tester.Move(cx, botY)
+	tester.Release(cx, botY)
+	tester.Frame()
+
+	if val != 0.0 {
+		t.Fatalf("expected releasing at bottom -> 0.0, got %v", val)
+	}
+	if len(dragEvents) < 2 || !dragEvents[0] || dragEvents[len(dragEvents)-1] {
+		t.Fatalf("expected OnDragChange [true, ..., false], got %+v", dragEvents)
+	}
+	if len(changes) == 0 || !changes[len(changes)-1].final || changes[len(changes)-1].v != 0.0 {
+		t.Fatalf("expected final OnChange(0.0, true), got %+v", changes)
+	}
+}

@@ -369,8 +369,11 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 	if !tester.HasText(timeline.FormatTimecode(playhead)) {
 		t.Fatalf("expected toolbar to display tabular playhead timecode %s", timeline.FormatTimecode(playhead))
 	}
-	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewTrackClip, "hour_clip.mp4")) {
-		t.Fatalf("expected preview area to switch to timeline clip on track interaction; texts=%v", tester.Texts())
+	if shell.Preview().Mode() != PreviewModeTrack {
+		t.Fatalf("expected preview mode PreviewModeTrack on track interaction, got %v", shell.Preview().Mode())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyInspectorModeTrack)) || !tester.HasText("hour_clip.mp4") {
+		t.Fatalf("expected inspector to display track preview clip hour_clip.mp4; texts=%v", tester.Texts())
 	}
 }
 
@@ -2182,4 +2185,63 @@ func TestTimelineUI_ManyClipsFilmstripLoadingPreservesWaveformCache(t *testing.T
 		t.Fatalf("expected filmstrip loads not to invalidate waveform path cache: before=%d after=%d",
 			rebuildsBeforeFilmstrips, got)
 	}
+}
+
+func TestTimelineUI_KeyDDeletesOnlySelectedClips(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 4 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 4 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 4 * time.Second,
+		"b.mp4": 4 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	shell.Timeline().AppendAsset(assetIDByBaseName(pool, "a.mp4"))
+	shell.Timeline().AppendAsset(assetIDByBaseName(pool, "b.mp4"))
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// Select media asset in left bin while no timeline clip is selected -> KeyD does nothing.
+	if err := tester.Click("a.mp4"); err != nil {
+		t.Fatalf("click a.mp4 failed: %v", err)
+	}
+	tester.Key(0, mygoui.KeyD)
+	tester.Frame()
+	if len(pool.Snapshot()) != 2 || len(shell.Timeline().Clips()) != 2 {
+		t.Fatalf("expected KeyD with no selected timeline clip to preserve media bin (2) and timeline (2), got pool=%d clips=%d",
+			len(pool.Snapshot()), len(shell.Timeline().Clips()))
+	}
+
+	// Select the 2nd timeline clip and press KeyD -> deletes selected clip with gapless reflow.
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	laneMidY := fitRect.Y + fitRect.H + 5 + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+	clip1MidX := canvasLeftX + float32(vp.TimeToX(6*time.Second))
+	tester.ClickAt(clip1MidX, laneMidY)
+	tester.Frame()
+
+	tester.Key(0, mygoui.KeyD)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	clips := shell.Timeline().Clips()
+	assertGaplessClips(t, clips, "a.mp4")
+
+	// Undo restores the deleted clip cleanly.
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+	assertGaplessClips(t, shell.Timeline().Clips(), "a.mp4", "b.mp4")
 }

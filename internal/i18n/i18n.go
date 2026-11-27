@@ -179,15 +179,11 @@ const (
 	KeyTimelineZoomIn         Key = "timeline.zoom_in"
 	KeyTimelineZoomOut        Key = "timeline.zoom_out"
 	KeyTimelineFitWindow      Key = "timeline.fit_window"
-	KeyPreviewTrackClip       Key = "preview.track_clip"
 
 	// Center Preview & Playback (Slice 04)
-	KeyPreviewAssetMode        Key = "preview.asset_mode"
 	KeyPreviewBackToTrack      Key = "preview.back_to_track"
 	KeyPreviewPlay             Key = "preview.play"
 	KeyPreviewPause            Key = "preview.pause"
-	KeyPreviewStepBack         Key = "preview.step_back"
-	KeyPreviewStepForward      Key = "preview.step_forward"
 	KeyPreviewMute             Key = "preview.mute"
 	KeyPreviewUnmute           Key = "preview.unmute"
 	KeyPreviewVolume           Key = "preview.volume"
@@ -267,7 +263,8 @@ const (
 	KeyProjectRecoveredMissing      Key = "project.recovered_missing"
 	KeyProjectResetWorkspace        Key = "project.reset_workspace"
 	KeyProjectBannerDismiss         Key = "project.banner_dismiss"
-	KeyProjectSavedNotice           Key = "project.saved_notice"
+	KeyProjectStatusSaved           Key = "project.status.saved"
+	KeyProjectStatusUnsaved         Key = "project.status.unsaved"
 	KeyProjectOpenedNotice          Key = "project.opened_notice"
 	KeyProjectOpenedMissing         Key = "project.opened_missing"
 	KeyProjectErrOpen               Key = "project.err_open"
@@ -345,13 +342,10 @@ const (
 	KeyTooltipPreviewBackToTrack   Key = "tooltip.preview.back_to_track"
 	KeyTooltipPreviewPlay          Key = "tooltip.preview.play"
 	KeyTooltipPreviewPause         Key = "tooltip.preview.pause"
-	KeyTooltipPreviewStepBack      Key = "tooltip.preview.step_back"
-	KeyTooltipPreviewStepForward   Key = "tooltip.preview.step_forward"
 	KeyTooltipPreviewSpeed         Key = "tooltip.preview.speed"
 	KeyTooltipPreviewSnapshot      Key = "tooltip.preview.snapshot"
 	KeyTooltipPreviewMute          Key = "tooltip.preview.mute"
 	KeyTooltipPreviewUnmute        Key = "tooltip.preview.unmute"
-	KeyTooltipPreviewVolume        Key = "tooltip.preview.volume"
 	KeyTooltipTimelineSplit        Key = "tooltip.timeline.split"
 	KeyTooltipTimelineRippleLeft   Key = "tooltip.timeline.ripple_left"
 	KeyTooltipTimelineRippleRight  Key = "tooltip.timeline.ripple_right"
@@ -364,6 +358,69 @@ const (
 	KeyTooltipTargetFPS            Key = "tooltip.timeline.target_fps"
 	KeyTooltipTimelineExport       Key = "tooltip.timeline.export"
 	KeyShortcutCtrlWheel           Key = "shortcut.ctrl_wheel"
+
+	// Right Collapsible Inspector & Status Drawer
+	KeyInspectorTitle              Key = "inspector.title"
+	KeyInspectorToggle             Key = "inspector.toggle"
+	KeyTooltipToggleInspector      Key = "tooltip.inspector.toggle"
+	KeyTooltipCollapseInspector    Key = "tooltip.inspector.collapse"
+	KeyInspectorSectionPreview     Key = "inspector.section.preview"
+	KeyInspectorModeTrack          Key = "inspector.mode.track"
+	KeyInspectorModeAsset          Key = "inspector.mode.asset"
+	KeyInspectorPreviewIdle        Key = "inspector.preview.idle"
+	KeyInspectorSourceTime         Key = "inspector.preview.source_time"
+	KeyInspectorAssetPos           Key = "inspector.preview.asset_pos"
+	KeyInspectorDecodeSource       Key = "inspector.preview.decode_source"
+	KeyInspectorDecodeOriginal     Key = "inspector.preview.decode_original"
+	KeyInspectorDecodeCache        Key = "inspector.preview.decode_cache"
+	KeyInspectorSectionClip        Key = "inspector.section.clip"
+	KeyInspectorMultiSelected      Key = "inspector.clip.multi_selected"
+	KeyInspectorClipRange          Key = "inspector.clip.range"
+	KeyInspectorClipDuration       Key = "inspector.clip.duration"
+	KeyInspectorTrackRange         Key = "inspector.clip.track_range"
+	KeyInspectorSectionMedia       Key = "inspector.section.media"
+	KeyInspectorResolution         Key = "inspector.media.resolution"
+	KeyInspectorFrameRate          Key = "inspector.media.frame_rate"
+	KeyInspectorVideoCodec         Key = "inspector.media.video_codec"
+	KeyInspectorBitrate            Key = "inspector.media.bitrate"
+	KeyInspectorAudio              Key = "inspector.media.audio"
+	KeyInspectorNoAudio            Key = "inspector.media.no_audio"
+	KeyInspectorContainer          Key = "inspector.media.container"
+	KeyInspectorTimelineRefs       Key = "inspector.media.timeline_refs"
+	KeyInspectorReasonVFR          Key = "inspector.reason.vfr"
+	KeyInspectorReasonContainer    Key = "inspector.reason.container"
+	KeyInspectorReasonVideoCodec   Key = "inspector.reason.video_codec"
+	KeyInspectorReasonAudioCodec   Key = "inspector.reason.audio_codec"
+	KeyInspectorReasonTimestamp    Key = "inspector.reason.timestamp"
+	KeyInspectorReasonSpecMismatch Key = "inspector.reason.spec_mismatch"
+	KeyInspectorSectionExport      Key = "inspector.section.export"
+	KeyInspectorExportEmpty        Key = "inspector.export.empty"
+	KeyInspectorExportTarget       Key = "inspector.export.target"
+	KeyInspectorExportClips        Key = "inspector.export.clips"
+	KeyInspectorExportMode         Key = "inspector.export.mode"
+	KeyInspectorExportEncoder      Key = "inspector.export.encoder"
+	KeyInspectorExportLossless     Key = "inspector.export.lossless"
+	KeyInspectorExportReencode     Key = "inspector.export.reencode"
+	KeyInspectorExportMissing      Key = "inspector.export.missing"
+	KeyInspectorExportReasonVFR    Key = "inspector.export.reason_vfr"
+	KeyInspectorExportReasonCodec  Key = "inspector.export.reason_codec"
+	KeyInspectorExportReasonSpec   Key = "inspector.export.reason_spec"
+	KeyInspectorExportReasonAudio  Key = "inspector.export.reason_audio"
+	KeyInspectorExportBrowse       Key = "inspector.export.browse"
+	KeyInspectorExportLosslessSw   Key = "inspector.export.lossless_switch"
+	KeyInspectorExportAction       Key = "inspector.export.action"
+	KeyInspectorExportCancel       Key = "inspector.export.cancel"
+	KeyInspectorExportReveal       Key = "inspector.export.reveal"
+	KeyInspectorExportPlay         Key = "inspector.export.play"
+	KeyInspectorExportSnapshot     Key = "inspector.export.snapshot_note"
+	KeyInspectorPreprocessActive   Key = "inspector.export.preprocess_active"
+	KeyInspectorSectionShortcuts   Key = "inspector.section.shortcuts"
+	KeyInspectorShortcutPlay       Key = "inspector.shortcut.play"
+	KeyInspectorShortcutSplit      Key = "inspector.shortcut.split"
+	KeyInspectorShortcutRipple     Key = "inspector.shortcut.ripple"
+	KeyInspectorShortcutStep       Key = "inspector.shortcut.step"
+	KeyInspectorShortcutSnapshot   Key = "inspector.shortcut.snapshot"
+	KeyInspectorShortcutInspector  Key = "inspector.shortcut.inspector"
 )
 
 var catalogs = map[Language]map[Key]string{
@@ -522,14 +579,10 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineZoomIn:         "+",
 		KeyTimelineZoomOut:        "−",
 		KeyTimelineFitWindow:      "适应",
-		KeyPreviewTrackClip:       "轨道预览: %s",
 
-		KeyPreviewAssetMode:        "预览素材: %s",
 		KeyPreviewBackToTrack:      "返回轨道",
 		KeyPreviewPlay:             "播放",
 		KeyPreviewPause:            "暂停",
-		KeyPreviewStepBack:         "后退 1 帧",
-		KeyPreviewStepForward:      "前进 1 帧",
 		KeyPreviewMute:             "静音",
 		KeyPreviewUnmute:           "取消静音",
 		KeyPreviewVolume:           "音量",
@@ -606,7 +659,8 @@ var catalogs = map[Language]map[Key]string{
 		KeyProjectRecoveredMissing:      "已恢复上次未完成的剪辑（%d 个素材文件缺失）",
 		KeyProjectResetWorkspace:        "清空重新开始",
 		KeyProjectBannerDismiss:         "知道了",
-		KeyProjectSavedNotice:           "已保存工程：%s",
+		KeyProjectStatusSaved:           "已保存",
+		KeyProjectStatusUnsaved:         "未保存更改",
 		KeyProjectOpenedNotice:          "已打开工程：%s",
 		KeyProjectOpenedMissing:         "已打开工程：%s（%d 个素材文件缺失，可重新定位或移除）",
 		KeyProjectErrOpen:               "打开工程失败：%s",
@@ -681,13 +735,10 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewBackToTrack:   "返回时间轴轨道预览",
 		KeyTooltipPreviewPlay:          "播放",
 		KeyTooltipPreviewPause:         "暂停",
-		KeyTooltipPreviewStepBack:      "后退 1 帧",
-		KeyTooltipPreviewStepForward:   "前进 1 帧",
 		KeyTooltipPreviewSpeed:         "调整播放倍速",
 		KeyTooltipPreviewSnapshot:      "保存当前画面为完整图片",
 		KeyTooltipPreviewMute:          "静音",
 		KeyTooltipPreviewUnmute:        "取消静音",
-		KeyTooltipPreviewVolume:        "调整预览音量",
 		KeyTooltipTimelineSplit:        "在播放头处切分片段",
 		KeyTooltipTimelineRippleLeft:   "波纹裁剪片段左侧",
 		KeyTooltipTimelineRippleRight:  "波纹裁剪片段右侧",
@@ -700,6 +751,68 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipTargetFPS:            "设置工程统一目标帧率",
 		KeyTooltipTimelineExport:       "导出合并后的视频",
 		KeyShortcutCtrlWheel:           "Ctrl+滚轮",
+
+		KeyInspectorTitle:              "状态与检查器",
+		KeyInspectorToggle:             "状态",
+		KeyTooltipToggleInspector:      "展开或收起右侧状态与检查器面板",
+		KeyTooltipCollapseInspector:    "收起右侧面板",
+		KeyInspectorSectionPreview:     "预览状态",
+		KeyInspectorModeTrack:          "轨道预览",
+		KeyInspectorModeAsset:          "素材预览",
+		KeyInspectorPreviewIdle:        "未加载预览画面",
+		KeyInspectorSourceTime:         "源时间码",
+		KeyInspectorAssetPos:           "素材进度",
+		KeyInspectorDecodeSource:       "解码源",
+		KeyInspectorDecodeOriginal:     "原始文件",
+		KeyInspectorDecodeCache:        "预处理缓存",
+		KeyInspectorSectionClip:        "当前片段",
+		KeyInspectorMultiSelected:      "已选 %d 个片段",
+		KeyInspectorClipRange:          "裁剪区间",
+		KeyInspectorClipDuration:       "片段时长",
+		KeyInspectorTrackRange:         "轨道位置",
+		KeyInspectorSectionMedia:       "媒体规格",
+		KeyInspectorResolution:         "分辨率",
+		KeyInspectorFrameRate:          "帧率",
+		KeyInspectorVideoCodec:         "视频",
+		KeyInspectorBitrate:            "码率",
+		KeyInspectorAudio:              "音频",
+		KeyInspectorNoAudio:            "无音轨",
+		KeyInspectorContainer:          "容器",
+		KeyInspectorTimelineRefs:       "轨道引用",
+		KeyInspectorReasonVFR:          "可变帧率 (VFR)",
+		KeyInspectorReasonContainer:    "容器不兼容原生预览",
+		KeyInspectorReasonVideoCodec:   "视频编码非 H.264",
+		KeyInspectorReasonAudioCodec:   "音频编码不兼容",
+		KeyInspectorReasonTimestamp:    "时间戳异常",
+		KeyInspectorReasonSpecMismatch: "与主规格不一致",
+		KeyInspectorSectionExport:      "快速导出",
+		KeyInspectorExportEmpty:        "将素材加入轨道后显示导出规格",
+		KeyInspectorExportTarget:       "目标规格",
+		KeyInspectorExportClips:        "片段 / 时长",
+		KeyInspectorExportMode:         "导出方式",
+		KeyInspectorExportEncoder:      "编码器",
+		KeyInspectorExportLossless:     "支持无损直拼 (-c copy)",
+		KeyInspectorExportReencode:     "统一重编码 (防冻帧)",
+		KeyInspectorExportMissing:      "%d 个片段文件缺失",
+		KeyInspectorExportReasonVFR:    "含可变帧率素材，将转为恒定帧率",
+		KeyInspectorExportReasonCodec:  "含非 H.264 编码，将统一转码",
+		KeyInspectorExportReasonSpec:   "片段分辨率或帧率不一致",
+		KeyInspectorExportReasonAudio:  "片段音轨规格不一致",
+		KeyInspectorExportBrowse:       "选择",
+		KeyInspectorExportLosslessSw:   "极速无损",
+		KeyInspectorExportAction:       "立即导出",
+		KeyInspectorExportCancel:       "终止导出",
+		KeyInspectorExportReveal:       "打开目录",
+		KeyInspectorExportPlay:         "播放",
+		KeyInspectorExportSnapshot:     "已锁定导出快照，可继续浏览或编辑",
+		KeyInspectorPreprocessActive:   "后台预处理 %d/%d",
+		KeyInspectorSectionShortcuts:   "快捷操作",
+		KeyInspectorShortcutPlay:       "播放 / 暂停",
+		KeyInspectorShortcutSplit:      "切分片段",
+		KeyInspectorShortcutRipple:     "裁左 / 裁右",
+		KeyInspectorShortcutStep:       "逐帧微调",
+		KeyInspectorShortcutSnapshot:   "画面截帧",
+		KeyInspectorShortcutInspector:  "收起 / 展开状态栏",
 	},
 	LangEnUS: {
 		KeyAppName:              "TinyCut",
@@ -856,14 +969,10 @@ var catalogs = map[Language]map[Key]string{
 		KeyTimelineZoomIn:         "+",
 		KeyTimelineZoomOut:        "−",
 		KeyTimelineFitWindow:      "Fit",
-		KeyPreviewTrackClip:       "Timeline: %s",
 
-		KeyPreviewAssetMode:        "Previewing media: %s",
 		KeyPreviewBackToTrack:      "Back to Timeline",
 		KeyPreviewPlay:             "Play",
 		KeyPreviewPause:            "Pause",
-		KeyPreviewStepBack:         "Previous frame",
-		KeyPreviewStepForward:      "Next frame",
 		KeyPreviewMute:             "Mute",
 		KeyPreviewUnmute:           "Unmute",
 		KeyPreviewVolume:           "Volume",
@@ -940,7 +1049,8 @@ var catalogs = map[Language]map[Key]string{
 		KeyProjectRecoveredMissing:      "Restored previous session (%d missing media file(s))",
 		KeyProjectResetWorkspace:        "Clear & Start Fresh",
 		KeyProjectBannerDismiss:         "Dismiss",
-		KeyProjectSavedNotice:           "Saved project: %s",
+		KeyProjectStatusSaved:           "Saved",
+		KeyProjectStatusUnsaved:         "Unsaved changes",
 		KeyProjectOpenedNotice:          "Opened project: %s",
 		KeyProjectOpenedMissing:         "Opened project: %s (%d missing media file(s))",
 		KeyProjectErrOpen:               "Failed to open project: %s",
@@ -1015,13 +1125,10 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewBackToTrack:   "Return to timeline preview",
 		KeyTooltipPreviewPlay:          "Play",
 		KeyTooltipPreviewPause:         "Pause",
-		KeyTooltipPreviewStepBack:      "Step back 1 frame",
-		KeyTooltipPreviewStepForward:   "Step forward 1 frame",
 		KeyTooltipPreviewSpeed:         "Playback speed",
 		KeyTooltipPreviewSnapshot:      "Save current frame as full-resolution image",
 		KeyTooltipPreviewMute:          "Mute",
 		KeyTooltipPreviewUnmute:        "Unmute",
-		KeyTooltipPreviewVolume:        "Preview volume",
 		KeyTooltipTimelineSplit:        "Split clip at playhead",
 		KeyTooltipTimelineRippleLeft:   "Ripple trim clip start to playhead",
 		KeyTooltipTimelineRippleRight:  "Ripple trim clip end to playhead",
@@ -1034,6 +1141,68 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipTargetFPS:            "Set project target frame rate",
 		KeyTooltipTimelineExport:       "Export timeline video",
 		KeyShortcutCtrlWheel:           "Ctrl+Wheel",
+
+		KeyInspectorTitle:              "Inspector",
+		KeyInspectorToggle:             "Inspector",
+		KeyTooltipToggleInspector:      "Toggle right status & inspector panel",
+		KeyTooltipCollapseInspector:    "Collapse right panel",
+		KeyInspectorSectionPreview:     "Preview",
+		KeyInspectorModeTrack:          "Track Preview",
+		KeyInspectorModeAsset:          "Asset Preview",
+		KeyInspectorPreviewIdle:        "No active preview",
+		KeyInspectorSourceTime:         "Source TC",
+		KeyInspectorAssetPos:           "Position",
+		KeyInspectorDecodeSource:       "Source",
+		KeyInspectorDecodeOriginal:     "Original",
+		KeyInspectorDecodeCache:        "Preprocessed",
+		KeyInspectorSectionClip:        "Active Clip",
+		KeyInspectorMultiSelected:      "%d clips selected",
+		KeyInspectorClipRange:          "Trim Range",
+		KeyInspectorClipDuration:       "Duration",
+		KeyInspectorTrackRange:         "Track Range",
+		KeyInspectorSectionMedia:       "Media Specs",
+		KeyInspectorResolution:         "Resolution",
+		KeyInspectorFrameRate:          "Frame Rate",
+		KeyInspectorVideoCodec:         "Video",
+		KeyInspectorBitrate:            "Bitrate",
+		KeyInspectorAudio:              "Audio",
+		KeyInspectorNoAudio:            "No audio",
+		KeyInspectorContainer:          "Container",
+		KeyInspectorTimelineRefs:       "Track Refs",
+		KeyInspectorReasonVFR:          "Variable frame rate (VFR)",
+		KeyInspectorReasonContainer:    "Non-native container",
+		KeyInspectorReasonVideoCodec:   "Non-H.264 video codec",
+		KeyInspectorReasonAudioCodec:   "Non-native audio codec",
+		KeyInspectorReasonTimestamp:    "Timestamp anomaly",
+		KeyInspectorReasonSpecMismatch: "Spec mismatch",
+		KeyInspectorSectionExport:      "Quick Export",
+		KeyInspectorExportEmpty:        "Add clips to timeline to inspect export readiness",
+		KeyInspectorExportTarget:       "Target",
+		KeyInspectorExportClips:        "Clips",
+		KeyInspectorExportMode:         "Pipeline",
+		KeyInspectorExportEncoder:      "Encoder",
+		KeyInspectorExportLossless:     "Lossless copy ready",
+		KeyInspectorExportReencode:     "Standard re-encode",
+		KeyInspectorExportMissing:      "%d missing clip(s)",
+		KeyInspectorExportReasonVFR:    "Contains VFR clips; will normalize to CFR",
+		KeyInspectorExportReasonCodec:  "Contains non-H.264 clips; will re-encode",
+		KeyInspectorExportReasonSpec:   "Clip resolution or FPS mismatch",
+		KeyInspectorExportReasonAudio:  "Clip audio stream mismatch",
+		KeyInspectorExportBrowse:       "Choose",
+		KeyInspectorExportLosslessSw:   "Lossless Copy",
+		KeyInspectorExportAction:       "Export Now",
+		KeyInspectorExportCancel:       "Stop Export",
+		KeyInspectorExportReveal:       "Reveal",
+		KeyInspectorExportPlay:         "Play",
+		KeyInspectorExportSnapshot:     "Export snapshot locked; you can keep editing",
+		KeyInspectorPreprocessActive:   "Preprocessing %d/%d",
+		KeyInspectorSectionShortcuts:   "Shortcuts",
+		KeyInspectorShortcutPlay:       "Play / Pause",
+		KeyInspectorShortcutSplit:      "Split clip",
+		KeyInspectorShortcutRipple:     "Trim left / right",
+		KeyInspectorShortcutStep:       "Step frame",
+		KeyInspectorShortcutSnapshot:   "Capture frame",
+		KeyInspectorShortcutInspector:  "Toggle inspector",
 	},
 }
 

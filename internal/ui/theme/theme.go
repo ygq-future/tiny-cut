@@ -113,6 +113,9 @@ type SpacingTokens struct {
 	SidebarDefaultWidth   float32
 	SidebarMinWidth       float32
 	SidebarMaxWidth       float32
+	InspectorDefaultWidth float32
+	InspectorMinWidth     float32
+	PreviewMinWidth       float32
 	ConfirmListMaxHeight  float32
 	TimelineDefaultHeight float32
 	TimelineMinHeight     float32
@@ -149,11 +152,10 @@ type SpacingTokens struct {
 	TimelineTrimHotzoneWidth        float32
 	TimelineTrimHandleWidth         float32
 	PreviewControlBarHeight         float32
-	VolumeSliderWidth               float32
+	VolumePopoverWidth              float32
+	VolumeSliderHeight              float32
 	TransportBtnSize                float32
 	SliderHeight                    float32
-	AssetScrubHeight                float32
-	AssetScrubBarHeight             float32
 	ProjectBannerHeight             float32
 	SpeedBtnMinWidth                float32
 	SpeedBtnHeight                  float32
@@ -220,6 +222,9 @@ var Spacing = SpacingTokens{
 	SidebarDefaultWidth:             300,
 	SidebarMinWidth:                 300,
 	SidebarMaxWidth:                 520,
+	InspectorDefaultWidth:           256,
+	InspectorMinWidth:               224,
+	PreviewMinWidth:                 320,
 	ConfirmListMaxHeight:            200,
 	TimelineDefaultHeight:           194,
 	TimelineMinHeight:               194,
@@ -254,11 +259,10 @@ var Spacing = SpacingTokens{
 	TimelineTrimHotzoneWidth:        8,
 	TimelineTrimHandleWidth:         2,
 	PreviewControlBarHeight:         40,
-	VolumeSliderWidth:               88,
-	TransportBtnSize:                28,
+	VolumePopoverWidth:              40,
+	VolumeSliderHeight:              96,
+	TransportBtnSize:                24,
 	SliderHeight:                    20,
-	AssetScrubHeight:                18,
-	AssetScrubBarHeight:             28,
 	ProjectBannerHeight:             28,
 	SpeedBtnMinWidth:                38,
 	SpeedBtnHeight:                  20,

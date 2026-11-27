@@ -14,8 +14,8 @@ import (
 
 const (
 	scrubMaxCachedReaders     = 3
-	scrubForwardFastWindow    = 600 * time.Millisecond
-	scrubForwardFastMaxFrames = 16
+	scrubForwardFastWindow    = 1200 * time.Millisecond
+	scrubForwardFastMaxFrames = 48
 	scrubForwardExactWindow   = 400 * time.Millisecond
 	scrubExactMaxFrames       = 240
 	scrubExactMaxWall         = 600 * time.Millisecond

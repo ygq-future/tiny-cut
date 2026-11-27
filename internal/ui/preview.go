@@ -18,19 +18,23 @@ import (
 )
 
 const (
-	previewScrubThrottle         = 40 * time.Millisecond
-	previewScrubSettleDelay      = 120 * time.Millisecond
-	previewFineJumpStep          = 1 * time.Second
-	previewJumpStep              = 5 * time.Second
-	previewPrewarmLead           = 2 * time.Second
-	previewSameFileContiguousEps = 40 * time.Millisecond
-	previewMaxBoundaryOvershoot  = 50 * time.Millisecond
-	previewStandbySeekTolerance  = 20 * time.Millisecond
-	previewMonotonicJitterGuard  = 100 * time.Millisecond
-	previewTickInterval          = 16 * time.Millisecond
-	previewVolumeStep            = 0.05
-	previewMinRate               = 0.5
-	previewMaxRate               = 4.0
+	previewScrubThrottle            = 40 * time.Millisecond
+	previewScrubSettleDelay         = 120 * time.Millisecond
+	previewFineJumpStep             = 1 * time.Second
+	previewJumpStep                 = 5 * time.Second
+	previewPrewarmLead              = 2 * time.Second
+	previewSameFileContiguousEps    = 40 * time.Millisecond
+	previewMaxBoundaryOvershoot     = 50 * time.Millisecond
+	previewStandbySeekTolerance     = 20 * time.Millisecond
+	previewMonotonicJitterGuard     = 100 * time.Millisecond
+	previewTickInterval             = 16 * time.Millisecond
+	previewVolumeStep               = 0.05
+	previewMinRate                  = 0.5
+	previewMaxRate                  = 4.0
+	previewNativeMaxRate            = 3.0
+	previewFastForwardFrameInterval = 33 * time.Millisecond
+	previewFastForwardMaxTickDt     = 100 * time.Millisecond
+	previewFastForwardStallTimeout  = 300 * time.Millisecond
 )
 
 // PlaybackRatePresets defines the standard monochrome speed selector presets.
@@ -216,6 +220,15 @@ type PreviewState struct {
 	hasPendingScrubFrame bool
 	pendingScrubFrame    media.ScrubFrame
 
+	fastForwardActive   bool
+	ffLastTickAt        time.Time
+	ffLastReqAt         time.Time
+	ffDecodeInFlight    bool
+	ffNeedExactSync     bool
+	ffLastPath          string
+	ffLastClipID        string
+	ffLastDispatchedSrc time.Duration
+
 	// Main-thread-only YUV bitmap state (accessed exclusively in consumeScrubBitmap during RenderPreview).
 	scrubBitmap      *mygoui.Bitmap
 	scrubBitmapReady bool
@@ -319,13 +332,7 @@ func (s *PreviewState) SetRate(r float64) {
 		s.mu.Unlock()
 		return
 	}
-	s.rate = norm
-	if s.active != nil {
-		s.active.player.SetRate(norm)
-	}
-	if s.standby != nil {
-		s.standby.player.SetRate(norm)
-	}
+	s.applyRateChangeLocked(norm)
 	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
 	if notify != nil {
@@ -364,13 +371,7 @@ func (s *PreviewState) StepRate(dir int) float64 {
 			}
 		}
 	}
-	s.rate = next
-	if s.active != nil {
-		s.active.player.SetRate(next)
-	}
-	if s.standby != nil {
-		s.standby.player.SetRate(next)
-	}
+	s.applyRateChangeLocked(next)
 	notify := s.playbackNotifyLocked()
 	s.mu.Unlock()
 	if notify != nil {
@@ -378,6 +379,56 @@ func (s *PreviewState) StepRate(dir int) float64 {
 	}
 	s.invalidate()
 	return next
+}
+
+func (s *PreviewState) applyRateChangeLocked(next float64) {
+	s.rate = next
+	if s.active != nil {
+		s.active.player.SetRate(next)
+	}
+	if s.standby != nil {
+		s.standby.player.SetRate(next)
+	}
+	if !s.playing {
+		return
+	}
+	if !s.fastForwardActive {
+		if s.active != nil && !s.active.hasPendingSeek && s.active.player.Ready() {
+			if s.mode == PreviewModeAsset {
+				dur := s.assetDurationLocked(s.assetID)
+				pos := max(s.active.player.Position(), 0)
+				if dur > 0 {
+					pos = min(pos, dur)
+				}
+				s.assetPos = pos
+			} else if s.timeline != nil {
+				if loc, ok := s.timeline.MapTimelineToClip(s.timeline.Playhead()); ok && loc.Clip.ID == s.active.clipID {
+					srcPos := min(max(s.active.player.Position(), loc.Clip.SourceIn), loc.Clip.SourceOut)
+					s.timeline.SetPlayheadQuiet(loc.Clip.TimelineStart + (srcPos - loc.Clip.SourceIn))
+				}
+			}
+		}
+		if effPath, clipID, srcTime, ok := s.resolveCurrentFastForwardTargetLocked(); ok && s.shouldUseFastForwardLocked(effPath) {
+			s.enterFastForwardLocked(effPath, clipID, srcTime, time.Time{})
+		}
+		return
+	}
+	if next <= previewNativeMaxRate {
+		s.clearFastForwardLocked()
+		s.cancelScrubLocked()
+		s.playerSyncDirty = false
+		if s.mode == PreviewModeAsset {
+			s.syncAssetToTimeLocked(s.assetPos)
+		} else if s.timeline != nil {
+			s.syncTrackToTimeLocked(s.timeline.Playhead())
+		}
+		if s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
+			if s.active.player.Ready() {
+				s.showingScrubFrame = false
+			}
+		}
+	}
 }
 
 // PlaybackError returns the latest playback error message, if any.
@@ -410,7 +461,7 @@ func (s *PreviewState) CurrentSnapshotSource() (SnapshotSource, bool) {
 	if s.mode == PreviewModeAsset {
 		assetID = s.assetID
 		ts = s.assetPos
-		if s.playing && s.active != nil && s.active.assetID == assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
+		if s.playing && !s.fastForwardActive && s.active != nil && s.active.assetID == assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
 			ts = s.active.player.Position()
 		}
 	} else {
@@ -485,7 +536,7 @@ func (s *PreviewState) PlaybackSnapshot() (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pos := s.assetPos
-	if s.mode == PreviewModeAsset && s.playing && s.active != nil && s.active.assetID == s.assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
+	if s.mode == PreviewModeAsset && s.playing && !s.fastForwardActive && s.active != nil && s.active.assetID == s.assetID && !s.active.hasPendingSeek && s.active.player.Ready() {
 		pos = max(s.active.player.Position(), 0)
 	}
 	return s.mode, s.assetID, pos, s.volume, s.muted, s.rate, s.playing || s.pendingAutoPlay
@@ -572,6 +623,7 @@ func (s *PreviewState) EnterAssetMode(assetID string) {
 		return
 	}
 	s.pauseLocked()
+	s.clearFastForwardLocked()
 	s.pendingAutoPlay = false
 	s.closeStandbyLocked()
 	s.clearScrubDisplayLocked()
@@ -632,6 +684,7 @@ func (s *PreviewState) EnterTrackMode() {
 	wasAsset := s.mode == PreviewModeAsset
 	if wasAsset {
 		s.pauseLocked()
+		s.clearFastForwardLocked()
 		s.closeStandbyLocked()
 	} else if s.playing {
 		s.mode = PreviewModeTrack
@@ -689,9 +742,21 @@ func (s *PreviewState) Play() {
 		}
 		if s.assetPos >= dur {
 			s.assetPos = 0
-			s.playerSyncDirty = false
-			s.syncAssetToTimeLocked(0)
-		} else if s.active == nil || s.active.assetID != s.assetID || s.playerSyncDirty {
+		}
+		if effPath, ok := s.effectiveAssetPath(s.assetID); ok && s.shouldUseFastForwardLocked(effPath) {
+			s.playing = true
+			s.pendingAutoPlay = false
+			s.enterFastForwardLocked(effPath, "", s.assetPos, time.Time{})
+			notify := s.playbackNotifyLocked()
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			s.invalidate()
+			return
+		}
+		s.clearFastForwardLocked()
+		if s.assetPos == 0 || s.active == nil || s.active.assetID != s.assetID || s.playerSyncDirty {
 			s.playerSyncDirty = false
 			s.syncAssetToTimeLocked(s.assetPos)
 		}
@@ -729,24 +794,39 @@ func (s *PreviewState) Play() {
 	}
 	playhead := s.timeline.Playhead()
 	if playhead >= total {
+		playhead = 0
 		s.timeline.SetPlayheadQuiet(0)
+	}
+	loc, ok := s.timeline.MapTimelineToClip(playhead)
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.mu.Unlock()
+		return
+	}
+	if s.shouldUseFastForwardLocked(effPath) {
+		s.playing = true
+		s.pendingAutoPlay = false
+		s.enterFastForwardLocked(effPath, loc.Clip.ID, loc.SourceTime, time.Time{})
+		onResume := s.onResumeAutoFollow
+		notify := s.playbackNotifyLocked()
+		s.mu.Unlock()
+		if onResume != nil {
+			onResume()
+		}
+		if notify != nil {
+			notify()
+		}
+		s.invalidate()
+		return
+	}
+	s.clearFastForwardLocked()
+	if playhead == 0 || s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath || s.playerSyncDirty {
 		s.playerSyncDirty = false
-		s.syncTrackToTimeLocked(0)
-	} else {
-		loc, ok := s.timeline.MapTimelineToClip(playhead)
-		if !ok {
-			s.mu.Unlock()
-			return
-		}
-		effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
-		if !pathOK {
-			s.mu.Unlock()
-			return
-		}
-		if s.active == nil || s.active.clipID != loc.Clip.ID || s.active.path != effPath || s.playerSyncDirty {
-			s.playerSyncDirty = false
-			s.syncTrackToTimeLocked(playhead)
-		}
+		s.syncTrackToTimeLocked(playhead)
 	}
 	if s.active == nil {
 		s.showingScrubFrame = false
@@ -783,8 +863,17 @@ func (s *PreviewState) Pause() {
 	}
 	wasTrack := s.mode == PreviewModeTrack
 	wasPlaying := s.playing
+	wasFastForward := s.fastForwardActive
 	s.pendingAutoPlay = false
 	s.pauseLocked()
+	s.clearFastForwardLocked()
+	if wasFastForward {
+		if s.mode == PreviewModeAsset {
+			s.requestAssetScrubExactLocked(s.assetPos)
+		} else if s.timeline != nil {
+			s.requestTrackScrubExactLocked(s.timeline.Playhead())
+		}
+	}
 	s.stopAudioScrubLocked()
 	onSettled := s.onPlayheadSettled
 	notify := s.playbackNotifyLocked()
@@ -811,6 +900,7 @@ func (s *PreviewState) Reset() {
 	}
 	s.pendingAutoPlay = false
 	s.pauseLocked()
+	s.clearFastForwardLocked()
 	s.closeStandbyLocked()
 	s.closeActiveLocked()
 	s.clearScrubDisplayLocked()
@@ -843,6 +933,7 @@ func (s *PreviewState) StepFrame(dir int) {
 		return
 	}
 	s.pauseLocked()
+	s.clearFastForwardLocked()
 	s.closeStandbyLocked()
 	s.playErr = ""
 
@@ -921,6 +1012,7 @@ func (s *PreviewState) Jump(delta time.Duration) {
 		return
 	}
 	wasPlaying := s.playing
+	wasFastForward := s.fastForwardActive
 	s.closeStandbyLocked()
 	s.playErr = ""
 
@@ -934,7 +1026,23 @@ func (s *PreviewState) Jump(delta time.Duration) {
 		s.assetPos = next
 		if next >= dur && wasPlaying {
 			s.pauseLocked()
+			s.clearFastForwardLocked()
 			wasPlaying = false
+		}
+		if wasPlaying {
+			if p, ok := s.effectiveAssetPath(s.assetID); ok && s.shouldUseFastForwardLocked(p) {
+				s.enterFastForwardLocked(p, "", next, time.Time{})
+				notify := s.playbackNotifyLocked()
+				s.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
+				s.invalidate()
+				return
+			}
+			if wasFastForward {
+				s.clearFastForwardLocked()
+			}
 		}
 		s.requestAssetAudioScrubLocked(next)
 		if !wasPlaying && s.requestAssetScrubExactLocked(next) {
@@ -969,7 +1077,37 @@ func (s *PreviewState) Jump(delta time.Duration) {
 	next := s.timeline.StepPlayhead(delta)
 	if next >= total && wasPlaying {
 		s.pauseLocked()
+		s.clearFastForwardLocked()
 		wasPlaying = false
+	}
+	if wasPlaying {
+		if loc, ok := s.timeline.MapTimelineToClip(next); ok {
+			if p, pathOK := s.effectiveAssetPath(loc.Clip.AssetID); pathOK && s.shouldUseFastForwardLocked(p) {
+				s.enterFastForwardLocked(p, loc.Clip.ID, loc.SourceTime, time.Time{})
+				onResume := s.onResumeAutoFollow
+				onTick := s.onTrackPlaybackTick
+				onSettled := s.onPlayheadSettled
+				notify := s.playbackNotifyLocked()
+				s.mu.Unlock()
+				if onResume != nil {
+					onResume()
+				}
+				if onTick != nil {
+					onTick(next, time.Now())
+				}
+				if onSettled != nil {
+					onSettled(next)
+				}
+				if notify != nil {
+					notify()
+				}
+				s.invalidate()
+				return
+			}
+		}
+		if wasFastForward {
+			s.clearFastForwardLocked()
+		}
 	}
 	s.requestTrackAudioScrubLocked(next)
 	if !wasPlaying && s.requestTrackScrubExactLocked(next) {
@@ -1115,6 +1253,7 @@ func (s *PreviewState) BeginTrackScrub(t time.Duration, now time.Time) {
 	if s.active != nil {
 		s.active.player.Pause()
 	}
+	s.clearFastForwardLocked()
 	s.closeStandbyLocked()
 	s.mode = PreviewModeTrack
 	s.playErr = ""
@@ -1194,9 +1333,23 @@ func (s *PreviewState) EndTrackScrub(t time.Duration, now time.Time) {
 			total := s.timeline.TotalDuration()
 			clamped := s.timeline.SetPlayheadQuiet(t)
 			if total <= 0 || clamped >= total {
+				s.clearFastForwardLocked()
 				s.pauseLocked()
 				s.syncTrackToTimeLocked(total)
+			} else if loc, ok := s.timeline.MapTimelineToClip(clamped); ok {
+				if effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID); pathOK && s.shouldUseFastForwardLocked(effPath) {
+					s.enterFastForwardLocked(effPath, loc.Clip.ID, loc.SourceTime, now)
+				} else {
+					s.clearFastForwardLocked()
+					s.clearScrubDisplayLocked()
+					s.playerSyncDirty = false
+					s.syncTrackToTimeLocked(clamped)
+					if s.active != nil && !s.active.hasPendingSeek {
+						s.active.player.Play()
+					}
+				}
 			} else {
+				s.clearFastForwardLocked()
 				s.clearScrubDisplayLocked()
 				s.playerSyncDirty = false
 				s.syncTrackToTimeLocked(clamped)
@@ -1233,6 +1386,7 @@ func (s *PreviewState) BeginTrimPreview(assetID string, sourceTime time.Duration
 		return
 	}
 	s.pauseLocked()
+	s.clearFastForwardLocked()
 	s.closeStandbyLocked()
 	s.mode = PreviewModeTrack
 	s.playErr = ""
@@ -1345,9 +1499,13 @@ func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
 		if wasPlaying {
 			s.stopAudioScrubLocked()
 			if t >= dur {
+				s.clearFastForwardLocked()
 				s.pauseLocked()
 				s.syncAssetToTimeLocked(dur)
+			} else if effPath, ok := s.effectiveAssetPath(s.assetID); ok && s.shouldUseFastForwardLocked(effPath) {
+				s.enterFastForwardLocked(effPath, "", t, now)
 			} else {
+				s.clearFastForwardLocked()
 				s.clearScrubDisplayLocked()
 				s.playerSyncDirty = false
 				s.syncAssetToTimeLocked(t)
@@ -1425,6 +1583,7 @@ func (s *PreviewState) OnTimelineChanged() {
 	}
 	s.closeStandbyLocked()
 	if s.timeline == nil || s.timeline.ClipCount() == 0 {
+		s.clearFastForwardLocked()
 		s.pauseLocked()
 		s.closeActiveLocked()
 		s.clearScrubDisplayLocked()
@@ -1438,6 +1597,7 @@ func (s *PreviewState) OnTimelineChanged() {
 	playhead := s.timeline.Playhead()
 	loc, ok := s.timeline.MapTimelineToClip(playhead)
 	if !ok {
+		s.clearFastForwardLocked()
 		s.pauseLocked()
 		s.closeActiveLocked()
 		s.clearScrubDisplayLocked()
@@ -1448,6 +1608,7 @@ func (s *PreviewState) OnTimelineChanged() {
 	}
 	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
 	if !pathOK {
+		s.clearFastForwardLocked()
 		s.pauseLocked()
 		s.closeActiveLocked()
 		s.clearScrubDisplayLocked()
@@ -1460,6 +1621,15 @@ func (s *PreviewState) OnTimelineChanged() {
 		s.mu.Unlock()
 		s.Play()
 		return
+	}
+	if wasPlaying && s.fastForwardActive {
+		if s.shouldUseFastForwardLocked(effPath) {
+			s.enterFastForwardLocked(effPath, loc.Clip.ID, loc.SourceTime, time.Time{})
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		s.clearFastForwardLocked()
 	}
 	if !wasPlaying && s.requestTrackScrubExactLocked(playhead) {
 		s.mu.Unlock()
@@ -1557,6 +1727,41 @@ func (s *PreviewState) OnSourceReplaced(assetID, effectivePath string) {
 	delete(s.scrubFailedPaths, media.NormalizePathKey(effectivePath))
 	if s.standby != nil && s.standby.assetID == assetID {
 		s.closeStandbyLocked()
+	}
+	if s.playing && s.fastForwardActive {
+		if s.mode == PreviewModeAsset && s.assetID == assetID {
+			s.clearScrubDisplayLocked()
+			s.playerSyncDirty = false
+			s.closeActiveLocked()
+			if s.shouldUseFastForwardLocked(effectivePath) {
+				s.enterFastForwardLocked(effectivePath, "", s.assetPos, time.Time{})
+			} else {
+				s.clearFastForwardLocked()
+				s.syncAssetToTimeLocked(s.assetPos)
+				if s.active != nil && !s.active.hasPendingSeek {
+					s.active.player.Play()
+				}
+			}
+			return
+		}
+		if s.mode != PreviewModeAsset && s.timeline != nil {
+			pos := s.timeline.Playhead()
+			if loc, ok := s.timeline.MapTimelineToClip(pos); ok && loc.Clip.AssetID == assetID {
+				s.clearScrubDisplayLocked()
+				s.playerSyncDirty = false
+				s.closeActiveLocked()
+				if s.shouldUseFastForwardLocked(effectivePath) {
+					s.enterFastForwardLocked(effectivePath, loc.Clip.ID, loc.SourceTime, time.Time{})
+				} else {
+					s.clearFastForwardLocked()
+					s.syncTrackToTimeLocked(pos)
+					if s.active != nil && !s.active.hasPendingSeek {
+						s.active.player.Play()
+					}
+				}
+				return
+			}
+		}
 	}
 	if s.active != nil && s.active.assetID == assetID && s.active.path != effectivePath {
 		wasPlaying := s.playing
@@ -1659,7 +1864,13 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 	}
 
 	if s.mode == PreviewModeAsset {
-		needNext, nextIn := s.tickAssetLocked()
+		var needNext bool
+		var nextIn time.Duration
+		if s.fastForwardActive {
+			needNext, nextIn = s.tickFastForwardAssetLocked(now)
+		} else {
+			needNext, nextIn = s.tickAssetLocked()
+		}
 		s.mu.Unlock()
 		return needNext, nextIn
 	}
@@ -1669,7 +1880,13 @@ func (s *PreviewState) Tick(now time.Time) (bool, time.Duration) {
 		prevPlayhead = s.timeline.Playhead()
 	}
 	wasPlaying := s.playing
-	needNext, nextIn := s.tickTrackLocked()
+	var needNext bool
+	var nextIn time.Duration
+	if s.fastForwardActive {
+		needNext, nextIn = s.tickFastForwardTrackLocked(now)
+	} else {
+		needNext, nextIn = s.tickTrackLocked()
+	}
 	var onTick func(time.Duration, time.Time)
 	var onSettled func(time.Duration)
 	var newPlayhead time.Duration
@@ -1701,6 +1918,7 @@ func (s *PreviewState) Close() {
 	}
 	s.closed = true
 	s.playing = false
+	s.clearFastForwardLocked()
 	s.scrubSettlePending = false
 	s.showingScrubFrame = false
 	s.hasPendingScrubFrame = false
@@ -1716,6 +1934,191 @@ func (s *PreviewState) Close() {
 	if audioWorker != nil {
 		audioWorker.Close()
 	}
+}
+
+func (s *PreviewState) shouldUseFastForwardLocked(effPath string) bool {
+	return s.rate > previewNativeMaxRate && s.canUseScrubWorkerLocked(effPath)
+}
+
+func (s *PreviewState) clearFastForwardLocked() {
+	s.fastForwardActive = false
+	s.ffDecodeInFlight = false
+	s.ffNeedExactSync = false
+	s.ffLastTickAt = time.Time{}
+	s.ffLastReqAt = time.Time{}
+	s.ffLastPath = ""
+	s.ffLastClipID = ""
+	s.ffLastDispatchedSrc = 0
+}
+
+func (s *PreviewState) enterFastForwardLocked(effPath, clipID string, srcTime time.Duration, now time.Time) {
+	if s.active != nil {
+		s.active.player.Pause()
+	}
+	s.closeStandbyLocked()
+	s.scrubSettlePending = false
+	s.playerSyncDirty = true
+	s.fastForwardActive = true
+	s.ffLastTickAt = now
+	s.ffLastReqAt = now
+	s.ffDecodeInFlight = true
+	s.ffNeedExactSync = false
+	s.ffLastPath = effPath
+	s.ffLastClipID = clipID
+	clampedSrc := max(srcTime, 0)
+	s.ffLastDispatchedSrc = clampedSrc
+	s.scrubWorker.Request(effPath, clampedSrc, media.ScrubExact)
+}
+
+func (s *PreviewState) resolveCurrentFastForwardTargetLocked() (effPath, clipID string, srcTime time.Duration, ok bool) {
+	if s.mode == PreviewModeAsset {
+		p, pathOK := s.effectiveAssetPath(s.assetID)
+		if !pathOK {
+			return "", "", 0, false
+		}
+		return p, "", s.assetPos, true
+	}
+	if s.timeline == nil {
+		return "", "", 0, false
+	}
+	loc, locOK := s.timeline.MapTimelineToClip(s.timeline.Playhead())
+	if !locOK {
+		return "", "", 0, false
+	}
+	p, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		return "", "", 0, false
+	}
+	return p, loc.Clip.ID, loc.SourceTime, true
+}
+
+func (s *PreviewState) dispatchFastForwardDecodeLocked(effPath, clipID string, srcTime time.Duration, now time.Time) {
+	clampedSrc := max(srcTime, 0)
+	if s.ffLastPath != effPath || s.ffLastClipID != clipID {
+		s.ffLastPath = effPath
+		s.ffLastClipID = clipID
+		s.ffNeedExactSync = true
+	}
+	if !s.ffNeedExactSync && absDuration(clampedSrc-s.ffLastDispatchedSrc) <= scrubWorkerDedupTolerance {
+		return
+	}
+	if s.ffDecodeInFlight {
+		if s.ffLastReqAt.IsZero() || now.Sub(s.ffLastReqAt) < previewFastForwardStallTimeout {
+			return
+		}
+	} else if !s.ffLastReqAt.IsZero() && now.Sub(s.ffLastReqAt) < previewFastForwardFrameInterval && !s.ffNeedExactSync {
+		return
+	}
+	mode := media.ScrubFast
+	if s.ffNeedExactSync {
+		mode = media.ScrubExact
+		s.ffNeedExactSync = false
+	}
+	s.ffDecodeInFlight = true
+	s.ffLastReqAt = now
+	s.ffLastDispatchedSrc = clampedSrc
+	s.scrubWorker.Request(effPath, clampedSrc, mode)
+}
+
+func (s *PreviewState) tickFastForwardAssetLocked(now time.Time) (bool, time.Duration) {
+	dur := s.assetDurationLocked(s.assetID)
+	if s.assetScrubbing {
+		return true, previewFastForwardFrameInterval
+	}
+	if dur <= 0 {
+		s.clearFastForwardLocked()
+		s.pauseLocked()
+		return false, 0
+	}
+	effPath, ok := s.effectiveAssetPath(s.assetID)
+	if !ok || !s.shouldUseFastForwardLocked(effPath) {
+		s.clearFastForwardLocked()
+		s.playerSyncDirty = false
+		s.syncAssetToTimeLocked(s.assetPos)
+		if s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		return s.tickAssetLocked()
+	}
+	var dt time.Duration
+	if !s.ffLastTickAt.IsZero() && now.After(s.ffLastTickAt) {
+		dt = min(now.Sub(s.ffLastTickAt), previewFastForwardMaxTickDt)
+	}
+	s.ffLastTickAt = now
+	if dt > 0 {
+		advance := time.Duration(float64(dt) * s.rate)
+		s.assetPos = min(s.assetPos+advance, dur)
+	}
+	if s.assetPos >= dur {
+		s.clearFastForwardLocked()
+		s.playing = false
+		s.assetPos = dur
+		s.requestAssetScrubExactLocked(dur)
+		return false, 0
+	}
+	s.dispatchFastForwardDecodeLocked(effPath, "", s.assetPos, now)
+	return true, previewFastForwardFrameInterval
+}
+
+func (s *PreviewState) tickFastForwardTrackLocked(now time.Time) (bool, time.Duration) {
+	if s.scrubbing {
+		return true, previewFastForwardFrameInterval
+	}
+	if s.timeline == nil {
+		s.clearFastForwardLocked()
+		s.pauseLocked()
+		return false, 0
+	}
+	clips := s.timeline.Clips()
+	if len(clips) == 0 {
+		s.clearFastForwardLocked()
+		s.pauseLocked()
+		s.closeStandbyLocked()
+		s.closeActiveLocked()
+		return false, 0
+	}
+	total := s.timeline.TotalDuration()
+	playhead := s.timeline.Playhead()
+	var dt time.Duration
+	if !s.ffLastTickAt.IsZero() && now.After(s.ffLastTickAt) {
+		dt = min(now.Sub(s.ffLastTickAt), previewFastForwardMaxTickDt)
+	}
+	s.ffLastTickAt = now
+	if dt > 0 {
+		advance := time.Duration(float64(dt) * s.rate)
+		playhead = min(playhead+advance, total)
+		s.timeline.SetPlayheadQuiet(playhead)
+	}
+	if playhead >= total {
+		s.clearFastForwardLocked()
+		s.playing = false
+		s.timeline.SetPlayheadQuiet(total)
+		s.requestTrackScrubExactLocked(total)
+		return false, 0
+	}
+	loc, ok := s.timeline.MapTimelineToClip(playhead)
+	if !ok {
+		s.clearFastForwardLocked()
+		s.pauseLocked()
+		return false, 0
+	}
+	effPath, pathOK := s.effectiveAssetPath(loc.Clip.AssetID)
+	if !pathOK {
+		s.clearFastForwardLocked()
+		s.pauseLocked()
+		return false, 0
+	}
+	if !s.shouldUseFastForwardLocked(effPath) {
+		s.clearFastForwardLocked()
+		s.playerSyncDirty = false
+		s.syncTrackToLocationLocked(loc, effPath)
+		if s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
+		}
+		return s.tickTrackLocked()
+	}
+	s.dispatchFastForwardDecodeLocked(effPath, loc.Clip.ID, loc.SourceTime, now)
+	return true, previewFastForwardFrameInterval
 }
 
 func (s *PreviewState) tickAssetLocked() (bool, time.Duration) {
@@ -2336,7 +2739,7 @@ func (s *PreviewState) requestAssetAudioScrubLocked(t time.Duration) {
 
 func (s *PreviewState) onScrubFrameReady(frame media.ScrubFrame, gen uint64) {
 	s.mu.Lock()
-	if s.closed || (s.playing && !s.scrubbing && !s.assetScrubbing) || s.scrubWorker == nil || gen != s.scrubWorker.Generation() {
+	if s.closed || (s.playing && !s.scrubbing && !s.assetScrubbing && !s.fastForwardActive) || s.scrubWorker == nil || gen != s.scrubWorker.Generation() {
 		worker := s.scrubWorker
 		s.mu.Unlock()
 		if worker != nil {
@@ -2344,6 +2747,7 @@ func (s *PreviewState) onScrubFrameReady(frame media.ScrubFrame, gen uint64) {
 		}
 		return
 	}
+	s.ffDecodeInFlight = false
 	if s.hasPendingScrubFrame {
 		s.scrubWorker.Recycle(s.pendingScrubFrame.Backing())
 	}
@@ -2362,10 +2766,15 @@ func (s *PreviewState) onScrubFrameError(path string, gen uint64, err error) {
 	}
 	s.scrubFailedPaths[media.NormalizePathKey(path)] = true
 	s.scrubSettlePending = false
+	s.ffDecodeInFlight = false
 	s.showingScrubFrame = false
 	s.playerSyncDirty = false
+	wasFastForward := s.fastForwardActive
+	if wasFastForward {
+		s.clearFastForwardLocked()
+	}
 	applog.Warn("fast scrub decoder fell back to media engine", "path", path, "err", err)
-	if !s.playing {
+	if !s.playing || wasFastForward {
 		switch {
 		case s.trimPreviewActive && s.trimAssetID != "":
 			s.syncTrimPreviewLocked(s.trimAssetID, s.trimSourceTime)
@@ -2373,6 +2782,9 @@ func (s *PreviewState) onScrubFrameError(path string, gen uint64, err error) {
 			s.syncAssetToTimeLocked(s.assetPos)
 		case s.timeline != nil:
 			s.syncTrackToTimeLocked(s.timeline.Playhead())
+		}
+		if s.playing && wasFastForward && s.active != nil && !s.active.hasPendingSeek {
+			s.active.player.Play()
 		}
 	}
 	s.mu.Unlock()
@@ -2432,20 +2844,21 @@ func (s *PreviewState) ShowingScrubFrame() bool {
 	return s.showingScrubFrame
 }
 
-func (s *PreviewState) activeVideoSnapshot() (vp *mygoui.VideoPlayer, ready bool, playing bool, playErr string) {
+func (s *PreviewState) activeVideoSnapshot() (vp *mygoui.VideoPlayer, ready bool, playing bool, fastForward bool, playErr string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	playing = s.playing
+	fastForward = s.fastForwardActive
 	playErr = s.playErr
 	if s.active == nil {
-		return nil, false, playing, playErr
+		return nil, false, playing, fastForward, playErr
 	}
 	ready = s.active.player.Ready()
 	if err := s.active.player.Err(); err != nil && playErr == "" {
 		playErr = err.Error()
 	}
 	vp = s.active.player.VideoPlayer()
-	return vp, ready, playing, playErr
+	return vp, ready, playing, fastForward, playErr
 }
 func (s *PreviewState) recordPlaybackErrorLocked(path string, err error) {
 	if err == nil {

@@ -67,11 +67,22 @@ func TestToMyGoThemeAndTokens(t *testing.T) {
 		t.Fatalf("expected TimelineTrimHandleWidth (%v) in (%v, 2.5]",
 			Spacing.TimelineTrimHandleWidth, Spacing.TimelineClipSelectedBorderWidth)
 	}
-	if Spacing.AssetScrubBarHeight <= Spacing.AssetScrubHeight {
-		t.Fatalf("expected AssetScrubBarHeight (%v) > AssetScrubHeight (%v)", Spacing.AssetScrubBarHeight, Spacing.AssetScrubHeight)
-	}
 	if Spacing.TimelineWaveformHeight <= 0 {
 		t.Fatalf("expected TimelineWaveformHeight > 0, got %v", Spacing.TimelineWaveformHeight)
+	}
+	if Spacing.InspectorMinWidth <= 0 || Spacing.InspectorDefaultWidth < Spacing.InspectorMinWidth {
+		t.Fatalf("expected 0 < InspectorMinWidth (%v) <= InspectorDefaultWidth (%v)",
+			Spacing.InspectorMinWidth, Spacing.InspectorDefaultWidth)
+	}
+	if Spacing.PreviewMinWidth <= 0 {
+		t.Fatalf("expected PreviewMinWidth > 0, got %v", Spacing.PreviewMinWidth)
+	}
+	if Spacing.TransportBtnSize <= 0 || Spacing.TransportBtnSize > 24 {
+		t.Fatalf("expected 0 < TransportBtnSize <= 24, got %v", Spacing.TransportBtnSize)
+	}
+	if Spacing.VolumePopoverWidth <= 0 || Spacing.VolumeSliderHeight <= 0 {
+		t.Fatalf("expected VolumePopoverWidth (%v) and VolumeSliderHeight (%v) > 0",
+			Spacing.VolumePopoverWidth, Spacing.VolumeSliderHeight)
 	}
 	if Motion.ProgressSpringDuration <= 0 {
 		t.Fatalf("expected ProgressSpringDuration > 0, got %v", Motion.ProgressSpringDuration)

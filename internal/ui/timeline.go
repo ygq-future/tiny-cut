@@ -1520,7 +1520,7 @@ func RenderTimeline(
 			s.RippleTrimLeftAtPlayhead(now, !instant)
 		case c.Shortcut(0, mygoui.KeyW):
 			s.RippleTrimRightAtPlayhead(now, !instant)
-		case delEnabled && len(s.track.SelectedClipIDs()) > 0 && (c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace)):
+		case !trimActive && !reorderActive && delEnabled && len(s.track.SelectedClipIDs()) > 0 && (c.Shortcut(0, mygoui.KeyDelete) || c.Shortcut(0, mygoui.KeyBackspace) || c.Shortcut(0, mygoui.KeyD)):
 			s.DeleteSelected(now, !instant)
 		case !trimActive && !reorderActive && len(clips) > 0 && c.Shortcut(0, mygoui.KeyF):
 			s.ToggleFitToWindow(now, !instant)
@@ -1672,7 +1672,7 @@ func renderTimelineToolbar(
 					Size:     components.ButtonSize2XS,
 					Disabled: len(s.track.SelectedClipIDs()) == 0,
 					Tooltip:  i18n.T(lang, i18n.KeyTooltipTimelineDelete),
-					Shortcut: "Del",
+					Shortcut: "Del / D",
 				}).Clicked() {
 					s.DeleteSelected(c.Now(), !c.Instant())
 				}

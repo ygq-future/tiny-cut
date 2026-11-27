@@ -35,6 +35,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 		AfterExport:      AfterExportPlay,
 		LastExportDir:    `D:\Exports\tiny-cut`,
 		RecentProjects:   []string{`D:\Projects\a.tinycut.json`, `D:\Projects\b.tinycut.json`},
+		InspectorOpen:    false,
 	}
 
 	if err := Save(path, want); err != nil {
@@ -87,6 +88,9 @@ func TestLoadCorruptAndInvalidFieldsFallback(t *testing.T) {
 	}
 	if !got.AutoCheckUpdates {
 		t.Fatal("expected legacy JSON omitting auto_check_updates to default to true")
+	}
+	if !got.InspectorOpen {
+		t.Fatal("expected legacy JSON omitting inspector_open to default to true")
 	}
 }
 

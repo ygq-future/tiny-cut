@@ -15,7 +15,7 @@ import (
 	"tiny-cut/internal/ui/theme"
 )
 
-// RenderPreview renders the center low-latency video preview stage, mode badge,
+// RenderPreview renders the center low-latency video preview stage,
 // optional standalone asset scrub bar, and compact transport controls.
 func RenderPreview(
 	c *mygoui.Context,
@@ -23,6 +23,7 @@ func RenderPreview(
 	pal theme.Palette,
 	lang i18n.Language,
 	allowShortcuts bool,
+	showBackToTrackInBar bool,
 ) {
 	if s == nil {
 		return
@@ -32,21 +33,22 @@ func RenderPreview(
 		c.After(after)
 	}
 
+	volumeShortcutTriggered := false
 	if allowShortcuts && !c.FocusTakesText() {
 		if c.Shortcut(0, mygoui.KeySpace) && !c.ShortcutRepeated() {
 			s.TogglePlay()
 		}
 		if c.Shortcut(0, mygoui.KeyLeft) {
-			s.StepFrame(-1)
-		}
-		if c.Shortcut(0, mygoui.KeyRight) {
-			s.StepFrame(1)
-		}
-		if c.Shortcut(mygoui.Ctrl, mygoui.KeyLeft) {
 			s.Jump(-previewFineJumpStep)
 		}
-		if c.Shortcut(mygoui.Ctrl, mygoui.KeyRight) {
+		if c.Shortcut(0, mygoui.KeyRight) {
 			s.Jump(previewFineJumpStep)
+		}
+		if c.Shortcut(mygoui.Ctrl, mygoui.KeyLeft) {
+			s.StepFrame(-1)
+		}
+		if c.Shortcut(mygoui.Ctrl, mygoui.KeyRight) {
+			s.StepFrame(1)
 		}
 		if c.Shortcut(mygoui.Shift, mygoui.KeyLeft) {
 			s.Jump(-previewJumpStep)
@@ -56,9 +58,11 @@ func RenderPreview(
 		}
 		if c.Shortcut(0, mygoui.KeyUp) {
 			s.StepVolume(previewVolumeStep)
+			volumeShortcutTriggered = true
 		}
 		if c.Shortcut(0, mygoui.KeyDown) {
 			s.StepVolume(-previewVolumeStep)
+			volumeShortcutTriggered = true
 		}
 		if c.Shortcut(mygoui.Ctrl, mygoui.KeyUp) {
 			s.StepRate(1)
@@ -73,7 +77,7 @@ func RenderPreview(
 
 	mode := s.Mode()
 	pos, total := s.CurrentTime()
-	vp, playerReady, playing, playErr := s.activeVideoSnapshot()
+	vp, playerReady, playing, fastForward, playErr := s.activeVideoSnapshot()
 	scrubBmp := s.consumeScrubBitmap()
 	vol := s.Volume()
 	muted := s.Muted()
@@ -84,9 +88,7 @@ func RenderPreview(
 		hasPlayableSource bool
 		assetItem         media.Asset
 		hasAssetItem      bool
-		trackClipName     string
 		trackClipID       string
-		hasTrackClip      bool
 		hasMissing        bool
 		missingAsset      media.Asset
 	)
@@ -104,8 +106,6 @@ func RenderPreview(
 		}
 	} else if s.timeline != nil && s.timeline.ClipCount() > 0 {
 		if loc, ok := s.timeline.MapTimelineToClip(pos); ok {
-			hasTrackClip = true
-			trackClipName = loc.Clip.Name
 			trackClipID = loc.Clip.ID
 			if s.pool != nil {
 				if a, aOK := s.pool.AssetByID(loc.Clip.AssetID); aOK {
@@ -125,17 +125,16 @@ func RenderPreview(
 	mygoui.Column(c).Fill().Background(pal.PreviewStageBg).Children(func() {
 		renderPreviewStage(
 			c, s, pal, lang,
-			mode, vp, scrubBmp, playerReady, playing, playErr,
+			mode, vp, scrubBmp, playerReady, playing, fastForward, playErr,
 			hasPlayableSource, hasAssetItem, assetItem,
-			hasTrackClip, trackClipName, trackClipID,
+			trackClipID,
 			hasMissing, missingAsset,
 		)
 		showScrub := mode == PreviewModeAsset && hasPlayableSource && total > 0
-		renderAssetScrubBar(c, s, pal, lang, showScrub, pos, total)
-
+		showBackToTrack := showBackToTrackInBar && mode == PreviewModeAsset && s.timeline != nil && s.timeline.ClipCount() > 0
 		renderPreviewControlBar(
 			c, s, pal, lang,
-			playing, hasPlayableSource,
+			playing, hasPlayableSource, showScrub, showBackToTrack, volumeShortcutTriggered,
 			pos, total,
 			vol, muted, effVol, rate,
 		)
@@ -152,12 +151,11 @@ func renderPreviewStage(
 	scrubBmp *mygoui.Bitmap,
 	playerReady bool,
 	playing bool,
+	fastForward bool,
 	playErr string,
 	hasPlayableSource bool,
 	hasAssetItem bool,
 	assetItem media.Asset,
-	hasTrackClip bool,
-	trackClipName string,
 	trackClipID string,
 	hasMissing bool,
 	missingAsset media.Asset,
@@ -181,7 +179,7 @@ func renderPreviewStage(
 
 	stage.Children(func() {
 		if hasPlayableSource {
-			if vp != nil && (playing || scrubBmp == nil) {
+			if vp != nil && ((playing && !fastForward) || scrubBmp == nil) {
 				mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
 			}
 			if scrubBmp != nil {
@@ -218,8 +216,6 @@ func renderPreviewStage(
 		case !hasPlayableSource:
 			renderPreviewEmptyStage(c, pal, lang)
 		}
-
-		renderPreviewModeBadge(c, s, pal, lang, mode, hasAssetItem, assetItem, hasTrackClip, trackClipName)
 	})
 }
 
@@ -320,160 +316,6 @@ func renderPreviewEmptyStage(c *mygoui.Context, pal theme.Palette, lang i18n.Lan
 	})
 }
 
-func renderPreviewModeBadge(
-	c *mygoui.Context,
-	s *PreviewState,
-	pal theme.Palette,
-	lang i18n.Language,
-	mode PreviewMode,
-	hasAssetItem bool,
-	assetItem media.Asset,
-	hasTrackClip bool,
-	trackClipName string,
-) {
-	if mode == PreviewModeAsset && hasAssetItem {
-		hasTrack := s.timeline != nil && s.timeline.ClipCount() > 0
-		mygoui.Row(c).
-			Key("preview-badge-asset").
-			Transition(previewBadgeTransition()).
-			Absolute().
-			Left(theme.Spacing.MD).
-			Top(theme.Spacing.SM).
-			Gap(theme.Spacing.XS).
-			AlignItems(mygoui.Center).
-			Children(func() {
-				mygoui.Row(c).
-					Padding(theme.Spacing.XS, theme.Spacing.SM).
-					Background(pal.PreviewOverlayBg).
-					Border(1, pal.Border).
-					Radius(theme.Radius.Pill).
-					Children(func() {
-						mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewAssetMode, assetItem.Name)).
-							SingleLine().
-							FontSize(theme.Typography.SizeXS).
-							FontWeight(theme.Typography.WeightMedium).
-							TextColor(pal.PreviewOverlayText)
-					})
-				if hasTrack {
-					if components.Button(c, pal, i18n.T(lang, i18n.KeyPreviewBackToTrack), components.ButtonOptions{
-						Key:     "preview-back-to-track",
-						Variant: components.ButtonDefault,
-						Size:    components.ButtonSize2XS,
-						Tooltip: i18n.T(lang, i18n.KeyTooltipPreviewBackToTrack),
-					}).Clicked() {
-						s.EnterTrackMode()
-					}
-				}
-			})
-		return
-	}
-
-	if mode == PreviewModeTrack && hasTrackClip {
-		mygoui.Row(c).
-			Key("preview-badge-track").
-			Transition(previewBadgeTransition()).
-			Absolute().
-			Left(theme.Spacing.MD).
-			Top(theme.Spacing.SM).
-			Padding(theme.Spacing.XS, theme.Spacing.SM).
-			Background(pal.PreviewOverlayBg).
-			Border(1, pal.Border).
-			Radius(theme.Radius.Pill).
-			IgnoreInput(true).
-			Children(func() {
-				mygoui.Text(c, i18n.Tf(lang, i18n.KeyPreviewTrackClip, trackClipName)).
-					SingleLine().
-					FontSize(theme.Typography.SizeXS).
-					FontWeight(theme.Typography.WeightMedium).
-					TextColor(pal.PreviewOverlayText)
-			})
-	}
-}
-
-type lastAssetScrub struct {
-	posSec   float64
-	totalSec float64
-}
-
-func renderAssetScrubBar(
-	c *mygoui.Context,
-	s *PreviewState,
-	pal theme.Palette,
-	lang i18n.Language,
-	visible bool,
-	pos time.Duration,
-	total time.Duration,
-) {
-	wrap := mygoui.Box(c).
-		Key("preview-asset-scrub-wrap").
-		FillWidth().
-		Clip()
-
-	last := mygoui.Local(wrap, "last-scrub", func() lastAssetScrub { return lastAssetScrub{} })
-	if visible && total > 0 {
-		last.posSec = pos.Seconds()
-		last.totalSec = total.Seconds()
-	}
-
-	target := float32(0)
-	dur := theme.Motion.Fast
-	if visible {
-		target = 1
-		dur = theme.Motion.Standard
-	}
-	progress := wrap.Animate("asset-scrub-presence", target, dur)
-	if !visible && progress <= 0.001 {
-		wrap.Height(0)
-		return
-	}
-
-	posSec := last.posSec
-	totalSec := max(last.totalSec, 0.001)
-	barH := theme.Spacing.AssetScrubBarHeight
-	now := c.Now()
-
-	wrap.Height(barH * progress).Opacity(progress).Children(func() {
-		row := mygoui.Row(c).
-			Key("preview-asset-scrub").
-			FillWidth().
-			Height(barH).
-			AlignItems(mygoui.Center).
-			Padding(theme.Spacing.XS, theme.Spacing.MD).
-			Background(pal.Surface).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.Border)
-		if !visible {
-			row = row.IgnoreInput(true)
-		}
-		row.Children(func() {
-			components.Slider(c, pal, &posSec, 0, totalSec, components.SliderOptions{
-				FillWidth:    true,
-				Height:       theme.Spacing.AssetScrubHeight,
-				Label:        i18n.T(lang, i18n.KeyPreviewAssetScrub),
-				NonFocusable: true,
-				OnChange: func(v float64, final bool) {
-					if !visible {
-						return
-					}
-					targetTime := time.Duration(math.Round(v * float64(time.Second)))
-					s.ScrubAsset(targetTime, now, final)
-				},
-			})
-		})
-	})
-}
-
-func previewBadgeTransition() mygoui.ElementTransition {
-	return mygoui.ElementTransition{
-		Duration:     theme.Motion.Fast,
-		Ease:         mygoui.EaseOut,
-		Enter:        &mygoui.Motion{Y: -4, Opacity: 0},
-		ExitDuration: theme.Motion.Fast,
-		ExitEase:     mygoui.EaseOut,
-		Exit:         &mygoui.Motion{Y: -4, Opacity: 0},
-	}
-}
-
 func renderPreviewControlBar(
 	c *mygoui.Context,
 	s *PreviewState,
@@ -481,6 +323,9 @@ func renderPreviewControlBar(
 	lang i18n.Language,
 	playing bool,
 	enabled bool,
+	showScrub bool,
+	showBackToTrack bool,
+	volumeShortcutTriggered bool,
 	pos time.Duration,
 	total time.Duration,
 	vol float64,
@@ -498,18 +343,8 @@ func renderPreviewControlBar(
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(pal.Border).
 		Children(func() {
-			// Left: step back, play/pause, step forward + tabular timecode
-			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
-				transportIconButton(c, pal, "preview-step-back",
-					i18n.T(lang, i18n.KeyPreviewStepBack),
-					i18n.T(lang, i18n.KeyTooltipPreviewStepBack),
-					"←",
-					false, !enabled,
-					func() { s.StepFrame(-1) },
-					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
-						drawStepIcon(p, r, fg, false)
-					})
-
+			// Left: play/pause + tabular timecode
+			mygoui.Row(c).Shrink(0).AlignItems(mygoui.Center).Children(func() {
 				playLabel := i18n.T(lang, i18n.KeyPreviewPlay)
 				playTooltip := i18n.T(lang, i18n.KeyTooltipPreviewPlay)
 				if playing {
@@ -527,19 +362,9 @@ func renderPreviewControlBar(
 							drawPlayIcon(p, r, fg)
 						}
 					})
-
-				transportIconButton(c, pal, "preview-step-forward",
-					i18n.T(lang, i18n.KeyPreviewStepForward),
-					i18n.T(lang, i18n.KeyTooltipPreviewStepForward),
-					"→",
-					false, !enabled,
-					func() { s.StepFrame(1) },
-					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
-						drawStepIcon(p, r, fg, true)
-					})
 			})
 
-			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+			mygoui.Row(c).Shrink(0).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 				mygoui.Text(c, timeline.FormatTimecode(pos)).
 					SingleLine().
 					Font(theme.Typography.MonoFamily).
@@ -562,10 +387,45 @@ func renderPreviewControlBar(
 					TextColor(pal.TextMuted)
 			})
 
-			mygoui.Box(c).Grow(1)
+			if showBackToTrack {
+				if components.Button(c, pal, i18n.T(lang, i18n.KeyPreviewBackToTrack), components.ButtonOptions{
+					Key:     "preview-back-to-track",
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSize2XS,
+					Tooltip: i18n.T(lang, i18n.KeyTooltipPreviewBackToTrack),
+				}).Clicked() {
+					s.EnterTrackMode()
+				}
+			}
 
-			// Right: snapshot, playback speed selector, mute toggle, volume slider, tabular volume percentage
-			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
+			if showScrub {
+				posSec := pos.Seconds()
+				totalSec := max(total.Seconds(), 0.001)
+				now := c.Now()
+				mygoui.Row(c).
+					Key("preview-asset-scrub").
+					Grow(1).
+					Shrink(1).
+					MinWidth(0).
+					AlignItems(mygoui.Center).
+					Children(func() {
+						components.Slider(c, pal, &posSec, 0, totalSec, components.SliderOptions{
+							FillWidth:    true,
+							Height:       theme.Spacing.SliderHeight,
+							Label:        i18n.T(lang, i18n.KeyPreviewAssetScrub),
+							NonFocusable: true,
+							OnChange: func(v float64, final bool) {
+								targetTime := time.Duration(math.Round(v * float64(time.Second)))
+								s.ScrubAsset(targetTime, now, final)
+							},
+						})
+					})
+			} else {
+				mygoui.Box(c).Grow(1)
+			}
+
+			// Right: snapshot, playback speed selector, hover vertical volume control
+			mygoui.Row(c).Shrink(0).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 				transportIconButton(c, pal, "preview-snapshot",
 					i18n.T(lang, i18n.KeyPreviewSnapshot),
 					i18n.T(lang, i18n.KeyTooltipPreviewSnapshot),
@@ -580,45 +440,231 @@ func renderPreviewControlBar(
 
 				renderPlaybackSpeedControl(c, s, pal, lang, rate)
 
-				muteLabel := i18n.T(lang, i18n.KeyPreviewMute)
-				muteTooltip := i18n.T(lang, i18n.KeyTooltipPreviewMute)
-				if muted || effVol == 0 {
-					muteLabel = i18n.T(lang, i18n.KeyPreviewUnmute)
-					muteTooltip = i18n.T(lang, i18n.KeyTooltipPreviewUnmute)
-				}
-				transportIconButton(c, pal, "preview-mute",
-					muteLabel, muteTooltip, "",
-					false, false,
-					func() { s.ToggleMute() },
-					func(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
-						drawVolumeIcon(p, r, fg, muted || effVol == 0)
-					})
-
-				sliderVal := vol
-				if muted {
-					sliderVal = 0
-				}
-				components.Slider(c, pal, &sliderVal, 0, 1, components.SliderOptions{
-					Width:        theme.Spacing.VolumeSliderWidth,
-					Height:       theme.Spacing.SliderHeight,
-					Step:         0.02,
-					Label:        i18n.T(lang, i18n.KeyPreviewVolume),
-					Tooltip:      i18n.T(lang, i18n.KeyTooltipPreviewVolume),
-					Shortcut:     "↑/↓",
-					NonFocusable: true,
-					OnChange: func(v float64, _ bool) {
-						s.SetVolume(v)
-					},
-				})
-
-				mygoui.Text(c, fmt.Sprintf("%3.0f%%", effVol*100)).
-					SingleLine().
-					Font(theme.Typography.MonoFamily).
-					FontFeatures(theme.Typography.TabularNums).
-					FontSize(theme.Typography.SizeXS).
-					TextColor(pal.TextMuted)
+				renderVolumeControl(c, s, pal, lang, vol, muted, effVol, volumeShortcutTriggered)
 			})
 		})
+}
+
+const (
+	volumeHoverCloseGrace      = 140 * time.Millisecond
+	volumeShortcutHoldDuration = 1100 * time.Millisecond
+)
+
+type volumeHoverState struct {
+	open          bool
+	dragging      bool
+	leaveAt       time.Time
+	shortcutUntil time.Time
+}
+
+func renderVolumeControl(
+	c *mygoui.Context,
+	s *PreviewState,
+	pal theme.Palette,
+	lang i18n.Language,
+	vol float64,
+	muted bool,
+	effVol float64,
+	volumeShortcutTriggered bool,
+) {
+	muteLabel := i18n.T(lang, i18n.KeyPreviewMute)
+	muteTooltip := i18n.T(lang, i18n.KeyTooltipPreviewMute)
+	if muted || effVol == 0 {
+		muteLabel = i18n.T(lang, i18n.KeyPreviewUnmute)
+		muteTooltip = i18n.T(lang, i18n.KeyTooltipPreviewUnmute)
+	}
+
+	size := theme.Spacing.TransportBtnSize
+	trigger := mygoui.Box(c).
+		Key("preview-mute").
+		Size(size, size).
+		Radius(theme.Radius.MD).
+		Center().
+		Role(mygoui.RoleButton).
+		Label(muteLabel).
+		Description(muteTooltip + " (↑/↓)").
+		Cursor(mygoui.CursorPointer)
+
+	st := mygoui.Local(trigger, "volume-hover", func() volumeHoverState {
+		return volumeHoverState{}
+	})
+	now := c.Now()
+	if volumeShortcutTriggered {
+		st.shortcutUntil = now.Add(volumeShortcutHoldDuration)
+		st.open = true
+		st.leaveAt = time.Time{}
+		c.After(volumeShortcutHoldDuration)
+	}
+	shortcutActive := !st.shortcutUntil.IsZero() && now.Before(st.shortcutUntil)
+
+	triggerHover := trigger.Hovered()
+	pressed := trigger.Pressed()
+	if triggerHover || st.dragging || shortcutActive {
+		st.open = true
+		st.leaveAt = time.Time{}
+	}
+
+	anim := components.HoverColorAnimation(pressed)
+	targetBG := mygoui.Transparent
+	targetFG := pal.TextMuted
+	switch {
+	case pressed:
+		targetBG = pal.ControlPressed
+		targetFG = pal.Text
+	case triggerHover || st.open:
+		targetBG = pal.ControlHover
+		targetFG = pal.Text
+	}
+	animBG := trigger.AnimateColor("vol-btn-bg", targetBG, anim)
+	if animBG.A > 0 {
+		trigger = trigger.Background(animBG)
+	}
+	fg := trigger.AnimateColor("vol-btn-fg", targetFG, anim)
+
+	handleScroll := func(ev mygoui.InputEvent) bool {
+		if ev.Kind != mygoui.InputScroll || ev.DY == 0 {
+			return false
+		}
+		if ev.DY < 0 {
+			s.StepVolume(previewVolumeStep)
+		} else {
+			s.StepVolume(-previewVolumeStep)
+		}
+		return true
+	}
+
+	trigger.HandleInput(func(ev mygoui.InputEvent) bool {
+		if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+			s.ToggleMute()
+			return true
+		}
+		return handleScroll(ev)
+	})
+	trigger.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
+		drawVolumeIcon(p, r, fg, muted || effVol == 0)
+	})
+
+	target := float32(0)
+	if st.open {
+		target = 1
+	}
+	progress := trigger.Animate("volume-popover-presence", target, theme.Motion.Fast)
+	if !st.open && progress <= 0.001 {
+		return
+	}
+
+	shadowAlpha := float32(0.14)
+	if pal.Dark {
+		shadowAlpha = 0.28
+	}
+	services := c.Services()
+	outerHover := false
+
+	mygoui.Overlay(c, func() {
+		scale := 0.94 + 0.06*progress
+		offsetY := (1 - progress) * 6
+
+		outer := mygoui.Box(c).
+			Key("volume-popover-bridge").
+			AttachTo(trigger, mygoui.AnchorTop, mygoui.AnchorBottom).
+			Padding(0, 0, theme.Spacing.XS, 0)
+		if !st.open {
+			outer = outer.IgnoreInput(true)
+		}
+		if st.open && outer.OverlayShortcut(0, mygoui.KeyEscape) {
+			st.open = false
+			st.dragging = false
+			st.leaveAt = time.Time{}
+			st.shortcutUntil = time.Time{}
+			services.Invalidate()
+		}
+		outer.HandleInput(handleScroll)
+
+		sliderVal := vol
+		if muted {
+			sliderVal = 0
+		}
+
+		outer.Children(func() {
+			mygoui.Column(c).
+				Key("volume-popover-card").
+				Width(theme.Spacing.VolumePopoverWidth).
+				Padding(theme.Spacing.SM, theme.Spacing.XS).
+				Gap(theme.Spacing.XS).
+				AlignItems(mygoui.Center).
+				Background(pal.SurfaceElevated).
+				Border(1, pal.Border).
+				Radius(theme.Radius.MD).
+				Shadow(0, 8, 20, 0, mygoui.RGBA(0, 0, 0, shadowAlpha*progress)).
+				Opacity(progress).
+				Scale(scale, scale).
+				Translate(0, offsetY).
+				Children(func() {
+					mygoui.Text(c, fmt.Sprintf("%.0f%%", effVol*100)).
+						SingleLine().
+						Font(theme.Typography.MonoFamily).
+						FontFeatures(theme.Typography.TabularNums).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.TextMuted)
+
+					components.Slider(c, pal, &sliderVal, 0, 1, components.SliderOptions{
+						Vertical:     true,
+						Width:        theme.Spacing.SliderHeight,
+						Height:       theme.Spacing.VolumeSliderHeight,
+						Step:         0.02,
+						Label:        i18n.T(lang, i18n.KeyPreviewVolume),
+						NonFocusable: true,
+						CutoutBg:     pal.SurfaceElevated,
+						OnDragChange: func(dragging bool) {
+							st.dragging = dragging
+							if dragging {
+								st.open = true
+								st.leaveAt = time.Time{}
+								st.shortcutUntil = time.Time{}
+							}
+							services.Invalidate()
+						},
+						OnChange: func(v float64, _ bool) {
+							s.SetVolume(v)
+						},
+					})
+				})
+		})
+
+		outerHover = outer.Hovered()
+	})
+
+	if st.open {
+		if triggerHover || outerHover || st.dragging {
+			st.leaveAt = time.Time{}
+			st.shortcutUntil = time.Time{}
+			return
+		}
+		if shortcutActive {
+			c.After(st.shortcutUntil.Sub(now))
+			return
+		}
+		if !st.shortcutUntil.IsZero() {
+			st.shortcutUntil = time.Time{}
+			st.open = false
+			st.leaveAt = time.Time{}
+			services.Invalidate()
+			return
+		}
+		if st.leaveAt.IsZero() {
+			st.leaveAt = now
+			c.After(volumeHoverCloseGrace)
+			return
+		}
+		elapsed := now.Sub(st.leaveAt)
+		if elapsed >= volumeHoverCloseGrace {
+			st.open = false
+			st.leaveAt = time.Time{}
+			services.Invalidate()
+			return
+		}
+		c.After(volumeHoverCloseGrace - elapsed)
+	}
 }
 
 func renderPlaybackSpeedControl(
@@ -914,12 +960,12 @@ func transportIconButton(
 }
 
 func drawPlayIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
-	cx := r.X + r.W*0.5 + 1
+	cx := r.X + r.W*0.5 + 0.8
 	cy := r.Y + r.H*0.5
 	path := (&mygoui.Path{}).
-		MoveTo(cx-5, cy-6).
-		LineTo(cx+6, cy).
-		LineTo(cx-5, cy+6).
+		MoveTo(cx-3.8, cy-4.8).
+		LineTo(cx+4.8, cy).
+		LineTo(cx-3.8, cy+4.8).
 		Close()
 	p.FillPath(path, fg)
 }
@@ -927,30 +973,8 @@ func drawPlayIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 func drawPauseIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color) {
 	cx := r.X + r.W*0.5
 	cy := r.Y + r.H*0.5
-	p.Fill(mygoui.Rect{X: cx - 5, Y: cy - 5.5, W: 3.5, H: 11}, fg, 1)
-	p.Fill(mygoui.Rect{X: cx + 1.5, Y: cy - 5.5, W: 3.5, H: 11}, fg, 1)
-}
-
-func drawStepIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color, forward bool) {
-	cx := r.X + r.W*0.5
-	cy := r.Y + r.H*0.5
-	if forward {
-		tri := (&mygoui.Path{}).
-			MoveTo(cx-5.5, cy-4.5).
-			LineTo(cx+1.5, cy).
-			LineTo(cx-5.5, cy+4.5).
-			Close()
-		p.FillPath(tri, fg)
-		p.Fill(mygoui.Rect{X: cx + 2.5, Y: cy - 4.5, W: 2, H: 9}, fg, 0.75)
-		return
-	}
-	p.Fill(mygoui.Rect{X: cx - 4.5, Y: cy - 4.5, W: 2, H: 9}, fg, 0.75)
-	tri := (&mygoui.Path{}).
-		MoveTo(cx+5.5, cy-4.5).
-		LineTo(cx-1.5, cy).
-		LineTo(cx+5.5, cy+4.5).
-		Close()
-	p.FillPath(tri, fg)
+	p.Fill(mygoui.Rect{X: cx - 4.2, Y: cy - 4.5, W: 3, H: 9}, fg, 0.8)
+	p.Fill(mygoui.Rect{X: cx + 1.2, Y: cy - 4.5, W: 3, H: 9}, fg, 0.8)
 }
 
 func drawVolumeIcon(p *mygoui.Painter, r mygoui.Rect, fg mygoui.Color, muted bool) {

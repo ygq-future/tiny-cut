@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -81,6 +82,8 @@ type ExportState struct {
 	eligibility       media.LosslessEligibility
 	lossless          bool
 	outputPath        string
+	customOutputPath  bool
+	defaultExportDir  string
 	preferredEncoder  string
 	progress          media.ExportProgress
 	result            media.ExportResult
@@ -137,48 +140,16 @@ func ResolveDefaultExportDir(
 	return "."
 }
 
-// SetPickSavePath registers the native save-file dialog callback.
-func (s *ExportState) SetPickSavePath(fn func(defaultPath string) (string, error)) {
-	s.mu.Lock()
-	s.pickSavePath = fn
-	s.mu.Unlock()
-}
-
-// SetTaskbarProgress registers the native window taskbar progress callback.
-func (s *ExportState) SetTaskbarProgress(fn func(active bool, fraction float64)) {
-	s.mu.Lock()
-	s.onTaskbarProgress = fn
-	s.mu.Unlock()
-}
-
-// Open snaps the current timeline into export clips, resolves defaults, and opens the export modal.
-// Returns false when the timeline has no valid exportable clips.
-func (s *ExportState) Open() bool {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return false
+func collectTimelineExportClips(
+	pool *media.Pool,
+	tlClips []timeline.Clip,
+) (clips []media.ExportClip, firstSourcePath string, missingClips int) {
+	if pool == nil || len(tlClips) == 0 {
+		return nil, "", 0
 	}
-	if s.open && s.status == ExportRunning {
-		s.mu.Unlock()
-		s.invalidate()
-		return true
-	}
-	s.mu.Unlock()
-
-	if s.cfg.Timeline == nil || s.cfg.Pool == nil {
-		return false
-	}
-	tlClips := s.cfg.Timeline.Clips()
-	if len(tlClips) == 0 {
-		return false
-	}
-
-	exportClips := make([]media.ExportClip, 0, len(tlClips))
-	firstSourcePath := ""
-	missingClips := 0
+	clips = make([]media.ExportClip, 0, len(tlClips))
 	for _, tc := range tlClips {
-		asset, ok := s.cfg.Pool.AssetByID(tc.AssetID)
+		asset, ok := pool.AssetByID(tc.AssetID)
 		if !ok || asset.IsMissing() {
 			missingClips++
 			continue
@@ -194,28 +165,78 @@ func (s *ExportState) Open() bool {
 				firstSourcePath = effPath
 			}
 		}
-		exportClips = append(exportClips, media.ExportClip{
+		clips = append(clips, media.ExportClip{
 			Path:      effPath,
 			SourceIn:  tc.SourceIn,
 			SourceOut: tc.SourceOut,
 			Probe:     asset.Probe,
 		})
 	}
-	if len(exportClips) == 0 && missingClips == 0 {
-		return false
-	}
+	return clips, firstSourcePath, missingClips
+}
 
-	if s.cfg.OnPausePreview != nil {
-		s.cfg.OnPausePreview()
-	}
+// SetPickSavePath registers the native save-file dialog callback.
+func (s *ExportState) SetPickSavePath(fn func(defaultPath string) (string, error)) {
+	s.mu.Lock()
+	s.pickSavePath = fn
+	s.mu.Unlock()
+}
 
+// SetTaskbarProgress registers the native window taskbar progress callback.
+func (s *ExportState) SetTaskbarProgress(fn func(active bool, fraction float64)) {
+	s.mu.Lock()
+	s.onTaskbarProgress = fn
+	s.mu.Unlock()
+}
+
+// ExportInlineSnapshot captures the inspector's live export draft (when idle)
+// or the frozen running job snapshot (when an export is in progress).
+type ExportInlineSnapshot struct {
+	Status           ExportStatus
+	Running          bool
+	Browsing         bool
+	ClipCount        int
+	MissingClips     int
+	Target           media.TargetSpec
+	TotalDur         time.Duration
+	Eligibility      media.LosslessEligibility
+	Lossless         bool
+	OutputPath       string
+	PreferredEncoder string
+	Progress         media.ExportProgress
+	Result           media.ExportResult
+	ErrKind          exportErrorKind
+	ErrDetail        string
+	ActionErr        string
+}
+
+type exportDraft struct {
+	clips        []media.ExportClip
+	missingClips int
+	targetFPS    int
+	target       media.TargetSpec
+	totalDur     time.Duration
+	eligibility  media.LosslessEligibility
+	defaultDir   string
+	encoder      string
+}
+
+func (s *ExportState) computeTimelineDraft(tlClips []timeline.Clip) exportDraft {
+	exportClips, firstSourcePath, missingClips := collectTimelineExportClips(s.cfg.Pool, tlClips)
 	targetFPS := media.TargetFPSAuto
 	if s.cfg.GetTargetFPS != nil {
 		targetFPS = media.NormalizeTargetFPS(s.cfg.GetTargetFPS())
 	}
-	target := media.ResolveExportTargetWithFPS(exportClips, targetFPS)
-	totalDur := media.TotalExportDuration(exportClips)
-	elig := media.CheckLosslessEligibilityForTarget(exportClips, targetFPS)
+	var (
+		target   media.TargetSpec
+		totalDur time.Duration
+		elig     media.LosslessEligibility
+	)
+	if len(exportClips) > 0 {
+		target = media.ResolveExportTargetWithFPS(exportClips, targetFPS)
+		totalDur = media.TotalExportDuration(exportClips)
+		elig = media.CheckLosslessEligibilityForTarget(exportClips, targetFPS)
+	}
 
 	var st settings.Settings
 	if s.cfg.GetSettings != nil {
@@ -224,7 +245,6 @@ func (s *ExportState) Open() bool {
 		st = settings.Default()
 	}
 	dir := ResolveDefaultExportDir(st.DefaultExportDir, st.LastExportDir, firstSourcePath, s.cfg.FallbackDir)
-	outPath := media.NextExportFilePath(dir, s.cfg.Now())
 
 	enc := "libx264"
 	if s.cfg.GetEncoder != nil {
@@ -232,27 +252,206 @@ func (s *ExportState) Open() bool {
 			enc = detected
 		}
 	}
+	return exportDraft{
+		clips:        exportClips,
+		missingClips: missingClips,
+		targetFPS:    targetFPS,
+		target:       target,
+		totalDur:     totalDur,
+		eligibility:  elig,
+		defaultDir:   dir,
+		encoder:      enc,
+	}
+}
+
+func (s *ExportState) inlineSnapshotLocked() ExportInlineSnapshot {
+	return ExportInlineSnapshot{
+		Status:           s.status,
+		Running:          s.status == ExportRunning,
+		Browsing:         s.browsing,
+		ClipCount:        len(s.clips),
+		MissingClips:     s.missingClips,
+		Target:           s.target,
+		TotalDur:         s.totalDur,
+		Eligibility:      s.eligibility,
+		Lossless:         s.lossless,
+		OutputPath:       s.outputPath,
+		PreferredEncoder: s.preferredEncoder,
+		Progress:         s.progress,
+		Result:           s.result,
+		ErrKind:          s.errKind,
+		ErrDetail:        s.errDetail,
+		ActionErr:        s.actionErr,
+	}
+}
+
+// InlineSnapshot synchronizes draft export metadata with the current timeline when idle,
+// or returns the frozen running job snapshot unaffected by concurrent timeline edits.
+func (s *ExportState) InlineSnapshot() ExportInlineSnapshot {
+	s.mu.Lock()
+	if s.closed || s.status == ExportRunning {
+		snap := s.inlineSnapshotLocked()
+		s.mu.Unlock()
+		return snap
+	}
+	s.mu.Unlock()
+
+	var tlClips []timeline.Clip
+	if s.cfg.Timeline != nil {
+		tlClips = s.cfg.Timeline.Clips()
+	}
+	draft := s.computeTimelineDraft(tlClips)
+
+	s.mu.Lock()
+	if s.closed || s.status == ExportRunning {
+		snap := s.inlineSnapshotLocked()
+		s.mu.Unlock()
+		return snap
+	}
+	s.clips = draft.clips
+	s.missingClips = draft.missingClips
+	s.targetFPS = draft.targetFPS
+	s.target = draft.target
+	s.totalDur = draft.totalDur
+	s.eligibility = draft.eligibility
+	s.preferredEncoder = draft.encoder
+	if !s.eligibility.Eligible {
+		s.lossless = false
+	}
+	if !s.customOutputPath && len(draft.clips) > 0 && (s.outputPath == "" || s.defaultExportDir != draft.defaultDir) {
+		s.outputPath = media.NextExportFilePath(draft.defaultDir, s.cfg.Now())
+		s.defaultExportDir = draft.defaultDir
+	}
+	snap := s.inlineSnapshotLocked()
+	s.mu.Unlock()
+	return snap
+}
+
+// StartInline freezes a fresh snapshot of the current timeline and starts export in the background
+// without opening the blocking modal or pausing preview playback.
+func (s *ExportState) StartInline(services mygoui.Services) bool {
+	if s.cfg.Timeline == nil || s.cfg.Pool == nil {
+		return false
+	}
+	tlClips := s.cfg.Timeline.Clips()
+	if len(tlClips) == 0 {
+		return false
+	}
+	draft := s.computeTimelineDraft(tlClips)
+	if len(draft.clips) == 0 && draft.missingClips == 0 {
+		return false
+	}
+
+	s.mu.Lock()
+	if s.closed || s.status == ExportRunning {
+		s.mu.Unlock()
+		return false
+	}
+	s.clips = draft.clips
+	s.missingClips = draft.missingClips
+	s.targetFPS = draft.targetFPS
+	s.target = draft.target
+	s.totalDur = draft.totalDur
+	s.eligibility = draft.eligibility
+	s.preferredEncoder = draft.encoder
+	if !s.eligibility.Eligible {
+		s.lossless = false
+	}
+	needFreshPath := !s.customOutputPath && (s.outputPath == "" || s.defaultExportDir != draft.defaultDir)
+	if !needFreshPath && !s.customOutputPath && s.outputPath != "" {
+		if _, err := os.Stat(s.outputPath); err == nil {
+			needFreshPath = true
+		}
+	}
+	if needFreshPath {
+		s.outputPath = media.NextExportFilePath(draft.defaultDir, s.cfg.Now())
+		s.defaultExportDir = draft.defaultDir
+	}
+	s.mu.Unlock()
+
+	return s.Start(services)
+}
+
+// ActiveInputPaths returns the frozen source paths currently read by a running export job.
+func (s *ExportState) ActiveInputPaths() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.status != ExportRunning || len(s.clips) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.clips))
+	for _, c := range s.clips {
+		if c.Path != "" {
+			out = append(out, c.Path)
+		}
+	}
+	return out
+}
+
+// Open snaps the current timeline into export clips, resolves defaults, and opens the export modal.
+// If an export is already running, it surfaces the running export modal without altering its snapshot.
+// Returns false when the timeline has no valid exportable clips.
+func (s *ExportState) Open() bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	if s.status == ExportRunning {
+		s.open = true
+		s.mu.Unlock()
+		s.invalidate()
+		return true
+	}
+	s.mu.Unlock()
+
+	if s.cfg.Timeline == nil || s.cfg.Pool == nil {
+		return false
+	}
+	tlClips := s.cfg.Timeline.Clips()
+	if len(tlClips) == 0 {
+		return false
+	}
+
+	draft := s.computeTimelineDraft(tlClips)
+	if len(draft.clips) == 0 && draft.missingClips == 0 {
+		return false
+	}
+
+	if s.cfg.OnPausePreview != nil {
+		s.cfg.OnPausePreview()
+	}
+
+	outPath := media.NextExportFilePath(draft.defaultDir, s.cfg.Now())
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return false
 	}
+	if s.status == ExportRunning {
+		s.open = true
+		s.mu.Unlock()
+		s.invalidate()
+		return true
+	}
 	s.open = true
 	s.status = ExportIdle
-	s.clips = exportClips
-	s.targetFPS = targetFPS
-	s.target = target
-	s.totalDur = totalDur
-	s.eligibility = elig
+	s.clips = draft.clips
+	s.targetFPS = draft.targetFPS
+	s.target = draft.target
+	s.totalDur = draft.totalDur
+	s.eligibility = draft.eligibility
 	s.lossless = false
 	s.outputPath = outPath
-	s.preferredEncoder = enc
+	s.customOutputPath = false
+	s.defaultExportDir = draft.defaultDir
+	s.preferredEncoder = draft.encoder
 	s.progress = media.ExportProgress{}
 	s.result = media.ExportResult{}
 	s.errKind = exportErrNone
 	s.errDetail = ""
-	s.missingClips = missingClips
+	s.missingClips = draft.missingClips
 	s.rawLog = ""
 	s.actionErr = ""
 	s.logExpanded = false
@@ -299,6 +498,7 @@ func (s *ExportState) SetOutputPath(path string) {
 		return
 	}
 	s.outputPath = clean
+	s.customOutputPath = true
 	s.mu.Unlock()
 	s.invalidate()
 }
@@ -1179,6 +1379,19 @@ func renderExportCanceledState(
 	})
 }
 
+func exportErrorMessage(lang i18n.Language, errKind exportErrorKind, errDetail string, missingClips int) string {
+	switch errKind {
+	case exportErrNoFFmpeg:
+		return i18n.T(lang, i18n.KeyExportErrNoFFmpeg)
+	case exportErrNoClips:
+		return i18n.T(lang, i18n.KeyExportErrNoClips)
+	case exportErrMissingClips:
+		return i18n.Tf(lang, i18n.KeyExportErrMissingClips, missingClips)
+	default:
+		return i18n.Tf(lang, i18n.KeyExportErrGeneric, errDetail)
+	}
+}
+
 func renderExportFailedState(
 	c *mygoui.Context,
 	s *ExportState,
@@ -1190,17 +1403,7 @@ func renderExportFailedState(
 	logExpanded bool,
 	services mygoui.Services,
 ) {
-	var msg string
-	switch errKind {
-	case exportErrNoFFmpeg:
-		msg = i18n.T(lang, i18n.KeyExportErrNoFFmpeg)
-	case exportErrNoClips:
-		msg = i18n.T(lang, i18n.KeyExportErrNoClips)
-	case exportErrMissingClips:
-		msg = i18n.Tf(lang, i18n.KeyExportErrMissingClips, s.MissingClips())
-	default:
-		msg = i18n.Tf(lang, i18n.KeyExportErrGeneric, errDetail)
-	}
+	msg := exportErrorMessage(lang, errKind, errDetail, s.MissingClips())
 
 	mygoui.Column(c).
 		FillWidth().

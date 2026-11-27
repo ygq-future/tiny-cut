@@ -538,6 +538,11 @@ func TestPreview_ShortcutsSteppingJumpVolumeAndMute(t *testing.T) {
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
 
+	// Volume slider stays collapsed until hovering the volume icon button.
+	if _, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewVolume)); ok {
+		t.Fatal("expected inline volume slider to be hidden until hovering volume icon")
+	}
+
 	// Mute button silences effective volume to 0 while keeping stored volume=1, and does NOT steal Space focus.
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewMute)); err != nil {
 		t.Fatalf("click mute failed: %v", err)
@@ -566,18 +571,56 @@ func TestPreview_ShortcutsSteppingJumpVolumeAndMute(t *testing.T) {
 		t.Fatalf("expected unmute to restore volume 1.0, got muted=%v eff=%v", shell.Preview().Muted(), shell.Preview().EffectiveVolume())
 	}
 
-	// Drag volume slider left to set partial volume.
+	// Hover volume button to reveal vertical volume popover and percentage label.
+	muteRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewMute))
+	if !ok {
+		t.Fatal("expected mute/volume button in transport bar")
+	}
+	muteCX := muteRect.X + muteRect.W*0.5
+	muteCY := muteRect.Y + muteRect.H*0.5
+	tester.Move(muteCX, muteCY)
+	tester.Frame()
+
 	volRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewVolume))
 	if !ok {
-		t.Fatal("expected volume slider in transport bar")
+		t.Fatal("expected vertical volume slider in hover popover")
 	}
-	volMidY := volRect.Y + volRect.H*0.5
-	tester.Press(volRect.X+volRect.W-6, volMidY)
-	tester.Move(volRect.X+6+(volRect.W-12)*0.4, volMidY)
-	tester.Release(volRect.X+6+(volRect.W-12)*0.4, volMidY)
+	if volRect.H <= volRect.W {
+		t.Fatalf("expected vertical volume slider bounds (H > W), got %+v", volRect)
+	}
+	if !tester.HasText("100%") {
+		t.Fatalf("expected 100%% label in hover volume popover, got texts %q", tester.Texts())
+	}
+
+	// Drag vertical volume slider downward to ~40% from bottom.
+	volCX := volRect.X + volRect.W*0.5
+	targetY := volRect.Y + volRect.H - 6 - (volRect.H-12)*0.4
+	tester.Press(volCX, volRect.Y+6)
+	tester.Move(volCX, targetY)
+	tester.Release(volCX, targetY)
 	tester.Frame()
 	if vol := shell.Preview().Volume(); vol <= 0.25 || vol >= 0.55 {
-		t.Fatalf("expected dragged volume around 0.4, got %v", vol)
+		t.Fatalf("expected dragged vertical volume around 0.4, got %v", vol)
+	}
+
+	// Mouse wheel over the volume button/popover steps volume up and down.
+	beforeWheel := shell.Preview().Volume()
+	tester.Wheel(muteCX, muteCY, 0, -40)
+	tester.Frame()
+	if got := shell.Preview().Volume(); math.Abs(got-min(beforeWheel+0.05, 1)) > 1e-6 {
+		t.Fatalf("expected scroll up to raise volume from %v to %v, got %v", beforeWheel, min(beforeWheel+0.05, 1), got)
+	}
+	tester.Wheel(muteCX, muteCY, 0, 40)
+	tester.Frame()
+	if got := shell.Preview().Volume(); math.Abs(got-beforeWheel) > 1e-6 {
+		t.Fatalf("expected scroll down to restore volume %v, got %v", beforeWheel, got)
+	}
+
+	// Moving away closes the hover popover after close grace + exit animation.
+	tester.Move(10, 10)
+	tester.Advance(volumeHoverCloseGrace + theme.Motion.Fast + 40*time.Millisecond)
+	if _, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewVolume)); ok {
+		t.Fatal("expected hover volume slider to dismiss after pointer leaves")
 	}
 
 	// Space pauses playback.
@@ -586,17 +629,27 @@ func TestPreview_ShortcutsSteppingJumpVolumeAndMute(t *testing.T) {
 		t.Fatal("expected Space to pause playback")
 	}
 
-	// Single-frame step forward (30fps) and backward.
+	// Play button uses the compact TransportBtnSize (24x24).
+	playRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewPlay))
+	if !ok {
+		t.Fatal("expected play button in preview control bar")
+	}
+	if playRect.W != theme.Spacing.TransportBtnSize || playRect.H != theme.Spacing.TransportBtnSize {
+		t.Fatalf("expected play button size %vx%v, got %vx%v",
+			theme.Spacing.TransportBtnSize, theme.Spacing.TransportBtnSize, playRect.W, playRect.H)
+	}
+
+	// Single-frame step forward (30fps) and backward with Ctrl+Right / Ctrl+Left.
 	shell.Timeline().SetPlayhead(0)
 	tester.Frame()
-	tester.Key(0, mygoui.KeyRight)
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
 	want30 := timeline.FrameDuration(30)
 	if got := shell.Timeline().Playhead(); got != want30 {
-		t.Fatalf("expected KeyRight step by 30fps frame (%v), got %v", want30, got)
+		t.Fatalf("expected Ctrl+KeyRight step by 30fps frame (%v), got %v", want30, got)
 	}
-	tester.Key(0, mygoui.KeyLeft)
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
 	if got := shell.Timeline().Playhead(); got != 0 {
-		t.Fatalf("expected KeyLeft step back to 0, got %v", got)
+		t.Fatalf("expected Ctrl+KeyLeft step back to 0, got %v", got)
 	}
 
 	// Shift + Right / Left jumps ±5s across clip boundary (0 -> 5s -> 10s -> 15s -> 10s).
@@ -606,19 +659,19 @@ func TestPreview_ShortcutsSteppingJumpVolumeAndMute(t *testing.T) {
 	if got := shell.Timeline().Playhead(); got != 15*time.Second {
 		t.Fatalf("expected 3x Shift+Right to jump to 15s in Clip B, got %v", got)
 	}
-	// Step forward inside 60fps Clip B uses 60fps frame duration.
-	tester.Key(0, mygoui.KeyRight)
+	// Step forward inside 60fps Clip B uses 60fps frame duration via Ctrl+Right.
+	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
 	want60 := 15*time.Second + timeline.FrameDuration(60)
 	if got := shell.Timeline().Playhead(); got != want60 {
-		t.Fatalf("expected KeyRight in 60fps Clip B to land at %v, got %v", want60, got)
+		t.Fatalf("expected Ctrl+KeyRight in 60fps Clip B to land at %v, got %v", want60, got)
 	}
 
-	// Step across boundary backwards (10s - 1 frame lands back in Clip A).
+	// Step across boundary backwards (10s - 1 frame lands back in Clip A via Ctrl+Left).
 	shell.Timeline().SetPlayhead(10 * time.Second)
 	tester.Frame()
-	tester.Key(0, mygoui.KeyLeft)
+	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
 	if got := shell.Timeline().Playhead(); got >= 10*time.Second {
-		t.Fatalf("expected KeyLeft at 10s boundary to step back into Clip A, got %v", got)
+		t.Fatalf("expected Ctrl+KeyLeft at 10s boundary to step back into Clip A, got %v", got)
 	}
 }
 
@@ -643,23 +696,23 @@ func TestPreview_DualModeAssetAndTrackSwitching(t *testing.T) {
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
 
-	// Default mode is Track Preview showing clip_one.mp4.
+	// Default mode is Track Preview showing clip_one.mp4 in the right Inspector (with no floating overlay badge).
 	if shell.Preview().Mode() != PreviewModeTrack {
 		t.Fatalf("expected initial mode PreviewModeTrack, got %v", shell.Preview().Mode())
 	}
-	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewTrackClip, "clip_one.mp4")) {
-		t.Fatalf("expected track badge for clip_one.mp4; texts=%v", tester.Texts())
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyInspectorModeTrack)) || !tester.HasText("clip_one.mp4") {
+		t.Fatalf("expected inspector track mode & clip_one.mp4; texts=%v", tester.Texts())
 	}
 
-	// Single-click clip_two.mp4 in left MediaBin -> enters Asset Mode with clear status badge.
+	// Single-click clip_two.mp4 in left MediaBin -> enters Asset Mode reflected in Inspector.
 	if err := tester.Click("clip_two.mp4"); err != nil {
 		t.Fatalf("click clip_two.mp4 failed: %v", err)
 	}
 	if shell.Preview().Mode() != PreviewModeAsset {
 		t.Fatalf("expected PreviewModeAsset after clicking media card, got %v", shell.Preview().Mode())
 	}
-	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewAssetMode, "clip_two.mp4")) {
-		t.Fatalf("expected asset preview badge for clip_two.mp4; texts=%v", tester.Texts())
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyInspectorModeAsset)) || !tester.HasText("clip_two.mp4") {
+		t.Fatalf("expected inspector asset mode & clip_two.mp4; texts=%v", tester.Texts())
 	}
 
 	// Jump +5s inside standalone Asset Mode and verify timeline playhead is untouched.
@@ -683,8 +736,8 @@ func TestPreview_DualModeAssetAndTrackSwitching(t *testing.T) {
 	if shell.Preview().Mode() != PreviewModeTrack {
 		t.Fatalf("expected timeline interaction to switch back to PreviewModeTrack, got %v", shell.Preview().Mode())
 	}
-	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyPreviewTrackClip, "clip_one.mp4")) {
-		t.Fatalf("expected track preview badge restored after clicking timeline; texts=%v", tester.Texts())
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyInspectorModeTrack)) || !tester.HasText("clip_one.mp4") {
+		t.Fatalf("expected track preview mode restored after clicking timeline; texts=%v", tester.Texts())
 	}
 }
 
@@ -858,36 +911,36 @@ func TestPreview_CtrlFineJumpAndPlaybackRate(t *testing.T) {
 		t.Fatalf("expected 1.0x speed trigger in control bar; texts=%v", tester.Texts())
 	}
 
-	// Ctrl + Right jumps +1s across boundary (0 -> 5s -> 6s -> 7s in Clip B).
+	// Right / Left jumps ±1s across boundary (5s -> 7s in Clip B, 7s -> 5s in Clip A, clamps at 0).
 	shell.Timeline().SetPlayhead(5 * time.Second)
 	tester.Frame()
-	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
-	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	tester.Key(0, mygoui.KeyRight)
+	tester.Key(0, mygoui.KeyRight)
 	if got := shell.Timeline().Playhead(); got != 7*time.Second {
-		t.Fatalf("expected 2x Ctrl+Right from 5s to jump to 7s in Clip B, got %v", got)
+		t.Fatalf("expected 2x Right from 5s to jump to 7s in Clip B, got %v", got)
 	}
 
-	// Ctrl + Left jumps -1s back across boundary to 5s in Clip A, and clamps cleanly at 0.
-	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
-	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	// Left jumps -1s back across boundary to 5s in Clip A, and clamps cleanly at 0.
+	tester.Key(0, mygoui.KeyLeft)
+	tester.Key(0, mygoui.KeyLeft)
 	if got := shell.Timeline().Playhead(); got != 5*time.Second {
-		t.Fatalf("expected 2x Ctrl+Left from 7s to jump to 5s in Clip A, got %v", got)
+		t.Fatalf("expected 2x Left from 7s to jump to 5s in Clip A, got %v", got)
 	}
 	shell.Timeline().SetPlayhead(400 * time.Millisecond)
 	tester.Frame()
-	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	tester.Key(0, mygoui.KeyLeft)
 	if got := shell.Timeline().Playhead(); got != 0 {
-		t.Fatalf("expected Ctrl+Left near start to clamp to 0, got %v", got)
+		t.Fatalf("expected Left near start to clamp to 0, got %v", got)
 	}
 
-	// Ctrl + Right preserves playing state while playing.
+	// Right preserves playing state while playing.
 	tester.Key(0, mygoui.KeySpace)
 	if !shell.Preview().Playing() {
 		t.Fatal("expected Space to start playback")
 	}
-	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	tester.Key(0, mygoui.KeyRight)
 	if !shell.Preview().Playing() || shell.Timeline().Playhead() != 1*time.Second {
-		t.Fatalf("expected playing state preserved and playhead 1s after Ctrl+Right, playing=%v pos=%v",
+		t.Fatalf("expected playing state preserved and playhead 1s after Right, playing=%v pos=%v",
 			shell.Preview().Playing(), shell.Timeline().Playhead())
 	}
 	tester.Key(0, mygoui.KeySpace)
@@ -927,7 +980,7 @@ func TestPreview_CtrlFineJumpAndPlaybackRate(t *testing.T) {
 	}
 
 	// Select 2.0x and verify prewarmed standby & cross-clip handoff inherit 2.0x rate,
-	// and keyboard shortcuts (Space, Ctrl+Right) still work without focus loss.
+	// and keyboard shortcuts (Space, Right) still work without focus loss.
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewSpeed)); err != nil {
 		t.Fatalf("reopen speed popover failed: %v", err)
 	}
@@ -967,19 +1020,19 @@ func TestPreview_CtrlFineJumpAndPlaybackRate(t *testing.T) {
 	}
 	tester.Key(0, mygoui.KeySpace)
 
-	// Asset mode also supports Ctrl + Left / Right 1s fine jump.
+	// Asset mode also supports Left / Right 1s jump.
 	if err := tester.Click("a.mp4"); err != nil {
 		t.Fatalf("click a.mp4 in media bin failed: %v", err)
 	}
-	tester.Key(mygoui.Ctrl, mygoui.KeyRight)
+	tester.Key(0, mygoui.KeyRight)
 	pos, _ := shell.Preview().CurrentTime()
 	if pos != 1*time.Second {
-		t.Fatalf("expected Ctrl+Right in Asset Mode to seek to 1s, got %v", pos)
+		t.Fatalf("expected Right in Asset Mode to seek to 1s, got %v", pos)
 	}
-	tester.Key(mygoui.Ctrl, mygoui.KeyLeft)
+	tester.Key(0, mygoui.KeyLeft)
 	pos, _ = shell.Preview().CurrentTime()
 	if pos != 0 {
-		t.Fatalf("expected Ctrl+Left in Asset Mode to seek back to 0, got %v", pos)
+		t.Fatalf("expected Left in Asset Mode to seek back to 0, got %v", pos)
 	}
 
 	// Rate normalization & bounds clamping.
@@ -1220,7 +1273,7 @@ func TestPreview_TrimLivePreviewThrottleAndTrackRestore(t *testing.T) {
 	}
 }
 
-func TestPreview_AssetScrubBarAnimatesHeightSmoothly(t *testing.T) {
+func TestPreview_AssetScrubInlineInControlBar(t *testing.T) {
 	specs := map[string]media.ProbeResult{
 		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
 	}
@@ -1242,61 +1295,62 @@ func TestPreview_AssetScrubBarAnimatesHeightSmoothly(t *testing.T) {
 
 	scrubLabel := i18n.T(i18n.LangZhCN, i18n.KeyPreviewAssetScrub)
 	if _, ok := tester.Find(scrubLabel); ok {
-		t.Fatal("did not expect asset scrub bar in Track Mode")
+		t.Fatal("did not expect inline asset scrub bar in Track Mode")
+	}
+	playTrackRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewPlay))
+	if !ok {
+		t.Fatal("expected Play button in Track Mode control bar")
 	}
 
-	// Switch to Asset Mode -> scrub bar animates open smoothly instead of snapping.
+	// Switch to Asset Mode -> scrub slider integrates inline on the same row as Play, timecode, and trailing actions.
 	if err := tester.Click("a.mp4"); err != nil {
 		t.Fatalf("click a.mp4 failed: %v", err)
 	}
-	if !tester.FramePending() {
-		t.Fatal("expected active height animation frames when asset scrub bar enters")
-	}
-
-	tester.Advance(theme.Motion.Standard / 2)
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
 	tester.Frame()
-	midRect, ok := tester.Find(scrubLabel)
+
+	playAssetRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewPlay))
 	if !ok {
-		t.Fatal("expected asset scrub bar to be present mid-enter animation")
+		t.Fatal("expected Play button in Asset Mode control bar")
+	}
+	scrubRect, ok := tester.Find(scrubLabel)
+	if !ok {
+		t.Fatal("expected inline asset scrub slider in Asset Mode control bar")
+	}
+	snapRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewSnapshot))
+	if !ok {
+		t.Fatal("expected Snapshot button in control bar")
 	}
 
-	tester.Advance(theme.Motion.Standard + 40*time.Millisecond)
+	if math.Abs(float64(playAssetRect.Y-playTrackRect.Y)) > 0.5 {
+		t.Fatalf("expected inline scrub bar not to shift Play button vertically: trackY=%v assetY=%v", playTrackRect.Y, playAssetRect.Y)
+	}
+	playMidY := playAssetRect.Y + playAssetRect.H*0.5
+	scrubMidY := scrubRect.Y + scrubRect.H*0.5
+	if math.Abs(float64(scrubMidY-playMidY)) > 2.0 {
+		t.Fatalf("expected asset scrub slider aligned inline with Play row: playMidY=%v scrubMidY=%v", playMidY, scrubMidY)
+	}
+	if scrubRect.X <= playAssetRect.X+playAssetRect.W || scrubRect.X+scrubRect.W >= snapRect.X {
+		t.Fatalf("expected scrub slider between Play (%+v) and Snapshot (%+v), got %+v", playAssetRect, snapRect, scrubRect)
+	}
+
+	// Drag inline scrub bar to ~50% -> seeks asset preview near 5s.
+	dragX := scrubRect.X + scrubRect.W*0.5
+	tester.Press(scrubRect.X+8, scrubMidY)
+	tester.Move(dragX, scrubMidY)
+	tester.Release(dragX, scrubMidY)
 	tester.Frame()
-	settledRect, ok := tester.Find(scrubLabel)
-	if !ok {
-		t.Fatal("expected asset scrub bar to be present after enter animation settles")
+	if cur, _ := shell.Preview().CurrentTime(); cur < 4500*time.Millisecond || cur > 5500*time.Millisecond {
+		t.Fatalf("expected inline scrub drag to seek near 5s, got %v", cur)
 	}
 
-	// Bar expands upward from the fixed control bar, so settled Y is strictly higher than mid Y.
-	if settledRect.Y >= midRect.Y {
-		t.Fatalf("expected smooth upward expansion of scrub bar: midY=%v settledY=%v", midRect.Y, settledRect.Y)
-	}
-	if delta := midRect.Y - settledRect.Y; delta <= 1 || delta >= theme.Spacing.AssetScrubBarHeight {
-		t.Fatalf("expected mid-animation offset in (1, %v), got %v", theme.Spacing.AssetScrubBarHeight, delta)
-	}
-
-	// Switch back to Track Mode -> scrub bar collapses smoothly before unmounting.
+	// Switch back to Track Mode -> inline asset scrub slider disappears cleanly.
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyPreviewBackToTrack)); err != nil {
 		t.Fatalf("click Back to Track failed: %v", err)
 	}
-	if !tester.FramePending() {
-		t.Fatal("expected active height animation frames when asset scrub bar exits")
-	}
-
-	tester.Advance(theme.Motion.Fast / 2)
-	tester.Frame()
-	exitMidRect, ok := tester.Find(scrubLabel)
-	if !ok {
-		t.Fatal("expected asset scrub bar to remain visible mid-exit collapse")
-	}
-	if exitMidRect.Y <= settledRect.Y {
-		t.Fatalf("expected scrub bar to collapse downward during exit: settledY=%v exitMidY=%v", settledRect.Y, exitMidRect.Y)
-	}
-
-	tester.Advance(theme.Motion.Fast + 40*time.Millisecond)
 	tester.Frame()
 	if _, ok := tester.Find(scrubLabel); ok {
-		t.Fatal("expected asset scrub bar to unmount after collapse finishes")
+		t.Fatal("expected inline asset scrub slider to disappear after returning to Track Mode")
 	}
 }
 
@@ -1561,5 +1615,72 @@ func TestPreview_SnapshotSourceAndCaptureFlow(t *testing.T) {
 	}
 	if _, hasReveal := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeySnapshotReveal)); hasReveal {
 		t.Fatal("did not expect Reveal button on failed snapshot notice")
+	}
+}
+
+func TestPreview_VolumeShortcutAutoShowsAndSmoothlyDismissesPopover(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"a.mp4": 10 * time.Second}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	shell.Timeline().AppendAsset(assetIDByBaseName(pool, "a.mp4"))
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Move(10, 10)
+	tester.Frame()
+
+	volLabel := i18n.T(i18n.LangZhCN, i18n.KeyPreviewVolume)
+	if _, ok := tester.Find(volLabel); ok {
+		t.Fatal("expected volume popover hidden initially when pointer is away")
+	}
+
+	// Pressing KeyDown lowers volume to 95% and automatically opens the volume popover.
+	tester.Key(0, mygoui.KeyDown)
+	if shell.Preview().EffectiveVolume() != 0.95 {
+		t.Fatalf("expected KeyDown to adjust volume to 0.95, got %v", shell.Preview().EffectiveVolume())
+	}
+	if _, ok := tester.Find(volLabel); !ok {
+		t.Fatal("expected KeyDown volume shortcut to reveal vertical volume popover")
+	}
+	if !tester.HasText("95%") {
+		t.Fatalf("expected 95%% text in auto-revealed volume popover, got texts %q", tester.Texts())
+	}
+
+	// Halfway through the hold window, pressing KeyUp resets the deadline and updates to 100%.
+	tester.Advance(volumeShortcutHoldDuration / 2)
+	tester.Frame()
+	if _, ok := tester.Find(volLabel); !ok {
+		t.Fatal("expected volume popover to remain open mid-hold")
+	}
+	tester.Key(0, mygoui.KeyUp)
+	if shell.Preview().EffectiveVolume() != 1.0 {
+		t.Fatalf("expected KeyUp to restore volume to 1.0, got %v", shell.Preview().EffectiveVolume())
+	}
+	if !tester.HasText("100%") {
+		t.Fatalf("expected 100%% text after KeyUp, got texts %q", tester.Texts())
+	}
+
+	// Still open before the refreshed deadline expires.
+	tester.Advance(volumeShortcutHoldDuration / 2)
+	tester.Frame()
+	if _, ok := tester.Find(volLabel); !ok {
+		t.Fatal("expected refreshed hold deadline to keep volume popover open")
+	}
+
+	// Once the hold window elapses, exit animation runs smoothly before unmounting.
+	tester.Advance(volumeShortcutHoldDuration/2 + 20*time.Millisecond)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatal("expected smooth exit animation frame pending after shortcut hold expires")
+	}
+	tester.Advance(theme.Motion.Fast + 40*time.Millisecond)
+	tester.Frame()
+	if _, ok := tester.Find(volLabel); ok {
+		t.Fatal("expected volume popover to unmount after auto-dismiss animation completes")
 	}
 }

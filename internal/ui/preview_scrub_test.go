@@ -645,3 +645,138 @@ func TestPreview_StepJumpAudioScrubAndPlayAfterScrub(t *testing.T) {
 		t.Fatalf("expected Jump in asset mode to play audio scrub grain, got %+v", cAssetJump)
 	}
 }
+
+func TestPreview_FastForward4xUsesSequentialScrubAndPreservesSmoothPacing(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"ff_a.mp4": {
+			Width: 1920, Height: 1080, VideoCodec: "h264",
+			AvgFrameRate: 30, RealFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+		},
+		"ff_b.mp4": {
+			Width: 1920, Height: 1080, VideoCodec: "h264",
+			AvgFrameRate: 30, RealFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+		},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"ff_a.mp4": 10 * time.Second,
+		"ff_b.mp4": 10 * time.Second,
+	}, true)
+	dec := newFakeScrubDecoder()
+
+	shell, pool := setupFastScrubTestShell(t, specs, factory, dec)
+	idA := assetIDByBaseName(pool, "ff_a.mp4")
+	idB := assetIDByBaseName(pool, "ff_b.mp4")
+	shell.Timeline().AppendAsset(idA)
+	shell.Timeline().AppendAsset(idB)
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.Frame()
+
+	for len(dec.decodedCh) > 0 {
+		<-dec.decodedCh
+	}
+
+	// Switch to 4.0x and play -> enters sequential NV12 fast-forward without driving IMFMediaEngine.
+	shell.Preview().SetRate(4.0)
+	shell.Preview().Play()
+
+	first := dec.waitCall(t)
+	if first.base != "ff_a.mp4" || first.mode != media.ScrubExact || first.target != 0 {
+		t.Fatalf("expected initial ScrubExact at ff_a.mp4@0, got %+v", first)
+	}
+	if playersA := factory.openedByBase("ff_a.mp4"); len(playersA) > 0 && playersA[len(playersA)-1].Playing() {
+		t.Fatal("expected IMFMediaEngine player paused during 4x fast-forward")
+	}
+
+	tester.Frame()
+	tester.Advance(40 * time.Millisecond)
+	tester.Frame()
+
+	step1 := dec.waitCall(t)
+	if step1.base != "ff_a.mp4" || step1.mode != media.ScrubFast || step1.target <= 0 || step1.target > 160*time.Millisecond {
+		t.Fatalf("expected ScrubFast in (0, 160ms], got %+v", step1)
+	}
+	if got := shell.Timeline().Playhead(); got != 160*time.Millisecond {
+		t.Fatalf("expected playhead advanced to 160ms, got %v", got)
+	}
+
+	// Cross clip boundary into ff_b.mp4 -> triggers ScrubExact sync at clip 2 entry.
+	shell.Preview().Pause()
+	_ = dec.waitCall(t)
+	shell.Timeline().SetPlayhead(9900 * time.Millisecond)
+	shell.Preview().Play()
+	_ = dec.waitCall(t)
+
+	tester.Frame()
+	tester.Advance(40 * time.Millisecond)
+	tester.Frame()
+
+	// Drain any intermediate ff_a.mp4 step before crossing into ff_b.mp4.
+	var cross fakeScrubCall
+	for range 4 {
+		c := dec.waitCall(t)
+		if c.base == "ff_b.mp4" {
+			cross = c
+			break
+		}
+	}
+	if cross.base != "ff_b.mp4" || cross.mode != media.ScrubExact || cross.target <= 0 || cross.target > 60*time.Millisecond {
+		t.Fatalf("expected clip transition ScrubExact at ff_b.mp4 in (0, 60ms], got %+v", cross)
+	}
+
+	// Dropping rate back to 2.0x seamlessly hands playback back to IMFMediaEngine at the current playhead.
+	shell.Preview().SetRate(2.0)
+	playersB := factory.openedByBase("ff_b.mp4")
+	if len(playersB) == 0 {
+		t.Fatal("expected native player opened for ff_b.mp4 on return to 2.0x")
+	}
+	lastB := playersB[len(playersB)-1]
+	if !lastB.Playing() || lastB.Rate() != 2.0 {
+		t.Fatalf("expected native player playing at 2.0x, got playing=%v rate=%v", lastB.Playing(), lastB.Rate())
+	}
+	if absDuration(lastB.Position()-60*time.Millisecond) > 10*time.Millisecond {
+		t.Fatalf("expected native player resumed near 60ms, got %v", lastB.Position())
+	}
+
+	// Verify Asset Mode 4x fast-forward as well.
+	shell.Preview().EnterAssetMode(idA)
+	for len(dec.decodedCh) > 0 {
+		<-dec.decodedCh
+	}
+	shell.Preview().SetRate(4.0)
+	shell.Preview().Play()
+	assetStart := dec.waitCall(t)
+	if assetStart.base != "ff_a.mp4" || assetStart.mode != media.ScrubExact {
+		t.Fatalf("expected Asset Mode initial ScrubExact, got %+v", assetStart)
+	}
+	tester.Frame()
+	tester.Advance(40 * time.Millisecond)
+	tester.Frame()
+	assetStep := dec.waitCall(t)
+	if assetStep.base != "ff_a.mp4" || assetStep.mode != media.ScrubFast || assetStep.target <= 0 || assetStep.target > 160*time.Millisecond {
+		t.Fatalf("expected Asset Mode ScrubFast in (0, 160ms], got %+v", assetStep)
+	}
+	if pos, _ := shell.Preview().CurrentTime(); pos != 160*time.Millisecond {
+		t.Fatalf("expected Asset Mode position advanced to 160ms, got %v", pos)
+	}
+
+	// Verify scrub decoder error during 4x cleanly falls back to native player.
+	dec.mu.Lock()
+	dec.failPaths["ff_a.mp4"] = errors.New("decode error")
+	dec.mu.Unlock()
+	tester.Advance(40 * time.Millisecond)
+	tester.Frame()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tester.Frame()
+		playersA := factory.openedByBase("ff_a.mp4")
+		if len(playersA) > 0 && playersA[len(playersA)-1].Playing() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected fallback to native IMFMediaEngine playback when scrub decoder errors during 4x")
+}
