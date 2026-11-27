@@ -44,6 +44,7 @@ func TestShellUI_UpdateBannerAboutSettingsLogsAndRestartPreservesAutosave(t *tes
 		ProbeFunc: func(context.Context, string, string) (media.ProbeResult, error) {
 			return media.ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 4 * time.Second, Health: media.HealthNative}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -113,7 +114,9 @@ func TestShellUI_UpdateBannerAboutSettingsLogsAndRestartPreservesAutosave(t *tes
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool,
 		Updater:          upd,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenDir: func(dir string) error {
 			openedDir = dir
 			return nil

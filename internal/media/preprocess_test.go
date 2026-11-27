@@ -410,6 +410,7 @@ func TestPool_RemuxAndTranscodeQueueSeamlessReplacement(t *testing.T) {
 		GetBinaries: func() Binaries {
 			return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"}
 		},
+		ThumbFunc: stubPoolThumbFunc,
 		DetectEncoders: func(context.Context, string) []string {
 			return []string{"h264_nvenc", "libx264"}
 		},
@@ -530,6 +531,8 @@ func TestPool_CancelSingleAndCancelAllDrainsQueue(t *testing.T) {
 		Workers:           2,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		ProbeFunc: func(context.Context, string, string) (ProbeResult, error) {
 			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthRemux}, nil
 		},
@@ -592,6 +595,8 @@ func TestPool_CancelThenReenqueuePreservesNewCancelFunc(t *testing.T) {
 		Workers:           1,
 		PreprocessWorkers: 2,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		ProbeFunc: func(context.Context, string, string) (ProbeResult, error) {
 			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthRemux}, nil
 		},
@@ -686,6 +691,7 @@ func TestPool_ReimportAutoAttachesExistingPreprocessCache(t *testing.T) {
 		Workers:           2,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
 		ProbeFunc:         probeFn,
 		PreprocessFunc: func(_ context.Context, req PreprocessRequest, _ func(PreprocessProgress)) (PreprocessResult, error) {
@@ -733,6 +739,8 @@ func TestPool_ReimportAutoAttachesExistingPreprocessCache(t *testing.T) {
 		Workers:           2,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		ProbeFunc:         probeFn,
 		PreprocessFunc: func(context.Context, PreprocessRequest, func(PreprocessProgress)) (PreprocessResult, error) {
 			forbiddenCalls.Add(1)
@@ -770,6 +778,7 @@ func TestPool_ReimportAutoAttachesExistingPreprocessCache(t *testing.T) {
 		CacheDir:    cacheDir,
 		Workers:     1,
 		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc:   probeFn,
 	})
 	defer pool3.Close()
@@ -869,6 +878,7 @@ func TestPool_RemuxAutoUpgradesToTranscodeWhenOutputIsHiddenVFR(t *testing.T) {
 		Workers:           1,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		DetectEncoders:    func(context.Context, string) []string { return []string{"h264_nvenc", "libx264"} },
 		ProbeFunc:         probeFn,
 		PreprocessFunc:    prepFn,
@@ -927,6 +937,7 @@ func TestPool_RemuxAutoUpgradesToTranscodeWhenOutputIsHiddenVFR(t *testing.T) {
 		CacheDir:    cacheDir,
 		Workers:     1,
 		GetBinaries: func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc:   probeFn,
 		PreprocessFunc: func(context.Context, PreprocessRequest, func(PreprocessProgress)) (PreprocessResult, error) {
 			forbiddenCalls.Add(1)
@@ -964,6 +975,8 @@ func TestPool_TranscodeOutputStillTranscodeFailsWithoutLoop(t *testing.T) {
 		Workers:           1,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
 			return ProbeResult{
 				FormatName: "mov,mp4", ContainerExt: ".mp4",

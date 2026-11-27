@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -894,6 +896,7 @@ func (s *ShellState) SaveProjectToPath(path string) error {
 	if saver != nil {
 		_ = saver.Clear()
 	}
+	s.recordRecentProject(target)
 	s.Invalidate()
 	return nil
 }
@@ -906,12 +909,18 @@ func (s *ShellState) OpenProjectFile(path string) error {
 	doc, err := project.Load(path)
 	if err != nil {
 		applog.Error("open project failed", "path", path, "err", err)
+		missingFile := errors.Is(err, os.ErrNotExist)
 		msg := localizedMsg{key: i18n.KeyProjectErrOpen, args: []any{err.Error()}}
 		switch {
+		case missingFile:
+			msg = localizedMsg{key: i18n.KeyProjectErrNotFound, args: []any{project.DisplayName(path)}}
 		case errors.Is(err, project.ErrUnsupportedVersion):
 			msg = localizedMsg{key: i18n.KeyProjectErrUnsupportedVersion}
 		case errors.Is(err, project.ErrInvalidFormat):
 			msg = localizedMsg{key: i18n.KeyProjectErrInvalidFormat}
+		}
+		if missingFile {
+			s.RemoveRecentProject(path)
 		}
 		s.mu.Lock()
 		s.projectNotice = msg
@@ -943,6 +952,7 @@ func (s *ShellState) OpenProjectFile(path string) error {
 	if saver != nil {
 		_ = saver.Clear()
 	}
+	s.recordRecentProject(absPath)
 	s.Invalidate()
 	return nil
 }
@@ -1385,8 +1395,43 @@ func (s *ShellState) BindWindowControls(
 // Settings returns a snapshot of the current user settings.
 func (s *ShellState) Settings() settings.Settings {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.current
+	st := s.current
+	st.RecentProjects = slices.Clone(st.RecentProjects)
+	s.mu.Unlock()
+	return st
+}
+
+// RecentProjects returns the most-recent-first list of saved or opened project paths.
+func (s *ShellState) RecentProjects() []string {
+	s.mu.Lock()
+	out := slices.Clone(s.current.RecentProjects)
+	s.mu.Unlock()
+	return out
+}
+
+// ClearRecentProjects clears the persisted recent project history.
+func (s *ShellState) ClearRecentProjects() {
+	s.updateSettings(func(st *settings.Settings) {
+		st.RecentProjects = nil
+	})
+	s.Invalidate()
+}
+
+// RemoveRecentProject removes path from the persisted recent project history.
+func (s *ShellState) RemoveRecentProject(path string) {
+	s.updateSettings(func(st *settings.Settings) {
+		st.RecentProjects = settings.RemoveRecentProject(st.RecentProjects, path)
+	})
+	s.Invalidate()
+}
+
+func (s *ShellState) recordRecentProject(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	s.updateSettings(func(st *settings.Settings) {
+		st.RecentProjects = settings.RecordRecentProject(st.RecentProjects, path)
+	})
 }
 
 // SettingsOpen reports whether the settings modal is currently visible.
@@ -1444,6 +1489,7 @@ func (s *ShellState) updateSettings(mut func(*settings.Settings)) {
 	s.mu.Lock()
 	prev := s.current
 	next := prev
+	next.RecentProjects = slices.Clone(prev.RecentProjects)
 	mut(&next)
 	next = settings.Normalize(next)
 	s.current = next
@@ -1934,6 +1980,7 @@ func renderTitleBar(
 				}).Clicked() {
 					s.TriggerOpenProject()
 				}
+				renderRecentProjectsControl(c, s, pal, lang, exportRunning)
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionSave), components.ButtonOptions{
 					Key:      "tb-save",
 					Variant:  components.ButtonTitleBar,
@@ -2036,6 +2083,287 @@ func renderTitleBar(
 				}
 			})
 		})
+}
+
+func sameProjectPath(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	return media.NormalizePathKey(a) == media.NormalizePathKey(b)
+}
+
+func renderRecentProjectsControl(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+	disabled bool,
+) {
+	label := i18n.T(lang, i18n.KeyActionRecent)
+	wrap := mygoui.Box(c).Key("tb-recent-wrap").Shrink(0)
+	openPtr := mygoui.Local(wrap, "recent-open", func() bool { return false })
+	if disabled && *openPtr {
+		*openPtr = false
+	}
+
+	var trigger mygoui.Element
+	wrap.Children(func() {
+		btn := mygoui.ButtonBase(c).
+			Height(24).
+			Padding(0, 8).
+			Radius(theme.Radius.MD).
+			Center().
+			Disabled(disabled)
+		if !disabled {
+			btn = btn.Cursor(mygoui.CursorPointer)
+		}
+
+		hovered := !disabled && btn.Hovered()
+		pressed := !disabled && btn.Pressed()
+		anim := components.HoverColorAnimation(pressed)
+
+		targetBG := mygoui.Transparent
+		if pressed {
+			targetBG = pal.ControlPressed.Alpha(0.88)
+		} else if hovered || *openPtr {
+			targetBG = pal.ControlHover.Alpha(0.76)
+		}
+		targetFG := pal.TitleBarButtonText
+		if disabled {
+			targetFG = pal.TextMuted
+		} else if hovered || pressed || *openPtr {
+			targetFG = pal.Text
+		}
+
+		animBG := btn.AnimateColor("tb-recent-bg", targetBG, anim)
+		if animBG.A > 0 {
+			btn = btn.Background(animBG)
+		}
+		fg := btn.AnimateColor("tb-recent-fg", targetFG, anim)
+
+		btn.Children(func() {
+			mygoui.Text(c, label).
+				SingleLine().
+				FontSize(theme.Typography.SizeSM).
+				FontWeight(theme.Typography.WeightMedium).
+				TextColor(fg)
+		})
+		trigger = btn
+	})
+
+	if disabled {
+		components.Tooltip(c, pal, wrap, i18n.T(lang, i18n.KeyTooltipActionRecent), "")
+	} else {
+		components.Tooltip(c, pal, trigger, i18n.T(lang, i18n.KeyTooltipActionRecent), "")
+	}
+
+	services := c.Services()
+	if !disabled && trigger.Clicked() {
+		*openPtr = !*openPtr
+		services.Invalidate()
+	}
+
+	target := float32(0)
+	if *openPtr {
+		target = 1
+	}
+	progress := wrap.Animate("recent-popover-presence", target, theme.Motion.Fast)
+	if !*openPtr && progress <= 0.001 {
+		return
+	}
+
+	recents := s.RecentProjects()
+	activePath := s.ProjectPath()
+
+	shadowAlpha := float32(0.14)
+	if pal.Dark {
+		shadowAlpha = 0.28
+	}
+	visible := true
+	mygoui.PopoverBase(c, trigger, &visible, func(panel mygoui.Element) {
+		scale := 0.96 + 0.04*progress
+		offsetY := -(1 - progress) * 4
+
+		panel.
+			Margin(theme.Spacing.XS, 0, 0, 0).
+			Width(theme.Spacing.RecentPopoverWidth).
+			Padding(theme.Spacing.SM).
+			Gap(theme.Spacing.XS).
+			Background(pal.SurfaceElevated).
+			Border(1, pal.Border).
+			Radius(theme.Radius.LG).
+			Shadow(0, 8, 20, 0, mygoui.RGBA(0, 0, 0, shadowAlpha*progress)).
+			Opacity(progress).
+			Scale(scale, scale).
+			Translate(0, offsetY)
+
+		if !*openPtr {
+			panel.IgnoreInput(true)
+		}
+
+		if len(recents) == 0 {
+			mygoui.Box(c).
+				FillWidth().
+				Padding(theme.Spacing.MD, theme.Spacing.SM).
+				Center().
+				Children(func() {
+					mygoui.Text(c, i18n.T(lang, i18n.KeyRecentProjectsEmpty)).
+						SingleLine().
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.TextMuted)
+				})
+			return
+		}
+
+		mygoui.Scroll(c).
+			FillWidth().
+			MaxHeight(theme.Spacing.RecentPopoverMaxHeight).
+			Gap(2).
+			Children(func() {
+				for i, itemPath := range recents {
+					p := itemPath
+					isActive := sameProjectPath(p, activePath)
+					name := project.DisplayName(p)
+					dir := filepath.Dir(p)
+
+					row := mygoui.Row(c).
+						Key(fmt.Sprintf("recent-row-%d", i)).
+						FillWidth().
+						Padding(6, theme.Spacing.SM).
+						Gap(theme.Spacing.SM).
+						AlignItems(mygoui.Center).
+						Radius(theme.Radius.MD)
+
+					rowHover := *openPtr && row.Hovered()
+					rowAnim := components.HoverColorAnimation(false)
+					targetBG := mygoui.Transparent
+					switch {
+					case rowHover:
+						targetBG = pal.ControlHover
+					case isActive:
+						targetBG = pal.Selection.Alpha(0.55)
+					}
+					animBG := row.AnimateColor("recent-row-bg", targetBG, rowAnim)
+					if animBG.A > 0 {
+						row = row.Background(animBG)
+					}
+
+					row.Children(func() {
+						indicatorColor := mygoui.Transparent
+						if isActive {
+							indicatorColor = pal.Accent
+						}
+						mygoui.Box(c).
+							Size(2.5, 18).
+							Radius(theme.Radius.Pill).
+							Background(indicatorColor).
+							Shrink(0)
+
+						openItem := mygoui.ButtonBase(c).
+							Key(fmt.Sprintf("recent-item-%d", i)).
+							Grow(1).
+							Shrink(1).
+							MinWidth(0).
+							Cursor(mygoui.CursorPointer)
+
+						if openItem.Clicked() && *openPtr {
+							*openPtr = false
+							services.Invalidate()
+							_ = s.OpenProjectFile(p)
+						}
+
+						openItem.Children(func() {
+							mygoui.Column(c).FillWidth().Gap(2).Children(func() {
+								mygoui.Text(c, name).
+									SingleLine().
+									TruncateMiddle().
+									FontSize(theme.Typography.SizeSM).
+									FontWeight(theme.Typography.WeightMedium).
+									TextColor(pal.Text).
+									FillWidth().
+									MinWidth(0)
+								mygoui.Text(c, dir).
+									SingleLine().
+									TruncateMiddle().
+									Font(theme.Typography.MonoFamily).
+									FontSize(theme.Typography.SizeXS).
+									TextColor(pal.TextMuted).
+									FillWidth().
+									MinWidth(0)
+							})
+						})
+
+						rmBtn := mygoui.ButtonBase(c).
+							Key(fmt.Sprintf("recent-remove-%d", i)).
+							Size(24, 24).
+							Radius(theme.Radius.SM).
+							Shrink(0).
+							Center().
+							Label(i18n.T(lang, i18n.KeyRecentProjectsRemove)).
+							Cursor(mygoui.CursorPointer)
+
+						rmHover := *openPtr && rmBtn.Hovered()
+						rmPress := *openPtr && rmBtn.Pressed()
+						rmAnim := components.HoverColorAnimation(rmPress)
+						rmTargetBG := mygoui.Transparent
+						rmTargetFG := pal.TextMuted
+						switch {
+						case rmPress:
+							rmTargetBG = pal.BorderHover.Alpha(0.45)
+							rmTargetFG = pal.Text
+						case rmHover:
+							rmTargetBG = pal.ControlPressed
+							rmTargetFG = pal.Text
+						}
+						rmAnimBG := rmBtn.AnimateColor("recent-rm-bg", rmTargetBG, rmAnim)
+						if rmAnimBG.A > 0 {
+							rmBtn = rmBtn.Background(rmAnimBG)
+						}
+						rmFG := rmBtn.AnimateColor("recent-rm-fg", rmTargetFG, rmAnim)
+
+						if rmBtn.Clicked() && *openPtr {
+							s.RemoveRecentProject(p)
+						}
+						rmBtn.Draw(func(painter *mygoui.Painter, r mygoui.Rect) {
+							cx := r.X + r.W*0.5
+							cy := r.Y + r.H*0.5
+							const half = float32(3.8)
+							painter.StrokePolyline([][2]float32{
+								{cx - half, cy - half},
+								{cx + half, cy + half},
+							}, 1.35, rmFG)
+							painter.StrokePolyline([][2]float32{
+								{cx + half, cy - half},
+								{cx - half, cy + half},
+							}, 1.35, rmFG)
+						})
+					})
+				}
+			})
+
+		mygoui.Box(c).
+			FillWidth().
+			Height(1).
+			Margin(theme.Spacing.XS, 0, theme.Spacing.XS, 0).
+			Background(pal.Border)
+
+		mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Children(func() {
+			mygoui.Box(c).Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyRecentProjectsClear), components.ButtonOptions{
+				Key:     "recent-clear",
+				Variant: components.ButtonGhost,
+				Size:    components.ButtonSizeXS,
+			}).Clicked() && *openPtr {
+				*openPtr = false
+				s.ClearRecentProjects()
+			}
+		})
+	})
+
+	if !visible && *openPtr {
+		*openPtr = false
+		services.Invalidate()
+	}
 }
 
 func renderSettingsModal(

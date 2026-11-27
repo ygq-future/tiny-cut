@@ -246,6 +246,22 @@ func stubPreviewOpener(path string) (PreviewPlayer, error) {
 	return newFakePreviewPlayer(path, 10*time.Second, true), nil
 }
 
+func stubDetectEncoder(context.Context, string) string {
+	return "libx264"
+}
+
+func stubThumbFunc(_ context.Context, _, _, _ string, _ time.Duration) (string, error) {
+	return "", nil
+}
+
+func stubFilmstripExtract(_ context.Context, _, _, _ string, _ time.Duration, _, _, _ int) (string, error) {
+	return "", nil
+}
+
+func stubWaveformExtract(_ context.Context, _, _, _ string, _ time.Duration, _ int) (media.Waveform, error) {
+	return media.Waveform{}, nil
+}
+
 func setupPreviewTestShell(t *testing.T, specs map[string]media.ProbeResult, factory *fakePlayerFactory) (*ShellState, *media.Pool) {
 	t.Helper()
 	srcDir := t.TempDir()
@@ -272,6 +288,7 @@ func setupPreviewTestShell(t *testing.T, specs map[string]media.ProbeResult, fac
 				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -281,12 +298,15 @@ func setupPreviewTestShell(t *testing.T, specs map[string]media.ProbeResult, fac
 	t.Cleanup(pool.Close)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    t.TempDir(),
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   factory.open,
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        factory.open,
 	})
 	t.Cleanup(shell.Close)
 
@@ -707,6 +727,7 @@ func TestPreview_SourceReplacementPreservesPosition(t *testing.T) {
 		PreprocessFunc: func(_ context.Context, _ media.PreprocessRequest, _ func(media.PreprocessProgress)) (media.PreprocessResult, error) {
 			return media.PreprocessResult{OutputPath: newPath, Mode: media.PreprocessRemux, Encoder: "copy"}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnSourceReplaced: func(assetID, effectivePath string) {
 			if shell != nil {
 				shell.Preview().OnSourceReplaced(assetID, effectivePath)
@@ -716,12 +737,15 @@ func TestPreview_SourceReplacementPreservesPosition(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    cacheDir,
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   factory.open,
+		DataRoot:         t.TempDir(),
+		CacheDir:         cacheDir,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        factory.open,
 	})
 	t.Cleanup(shell.Close)
 
@@ -1320,6 +1344,7 @@ func TestPreview_SnapshotSourceAndCaptureFlow(t *testing.T) {
 				AvgFrameRate: 30, Duration: 20 * time.Second, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -1339,12 +1364,15 @@ func TestPreview_SnapshotSourceAndCaptureFlow(t *testing.T) {
 	)
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    cacheDir,
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   factory.open,
+		DataRoot:         t.TempDir(),
+		CacheDir:         cacheDir,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        factory.open,
 		PickSaveSnapshot: func(defaultPath string) (string, error) {
 			mu.Lock()
 			pickedDefaults = append(pickedDefaults, defaultPath)

@@ -117,6 +117,10 @@ func TestPool_ConcurrentImport50Videos(t *testing.T) {
 	}
 }
 
+func stubPoolThumbFunc(_ context.Context, _, _, _ string, _ time.Duration) (string, error) {
+	return "", nil
+}
+
 func TestPool_DedupSpecMismatchErrorAndRefs(t *testing.T) {
 	srcDir := t.TempDir()
 	aPath := filepath.Join(srcDir, "a.mp4")
@@ -131,6 +135,7 @@ func TestPool_DedupSpecMismatchErrorAndRefs(t *testing.T) {
 	pool := NewPool(PoolOptions{
 		Workers:     2,
 		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, filePath string) (ProbeResult, error) {
 			switch filepath.Base(filePath) {
 			case "a.mp4":
@@ -224,6 +229,7 @@ func TestPool_RemoveReturningAndRestore(t *testing.T) {
 	pool := NewPool(PoolOptions{
 		Workers:     2,
 		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
 			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthNative}, nil
 		},
@@ -253,6 +259,7 @@ func TestPool_RemoveReturningAndRestore(t *testing.T) {
 	pool2 := NewPool(PoolOptions{
 		Workers:     1,
 		GetBinaries: func() Binaries { return Binaries{FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
 			return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: HealthNative}, nil
 		},
@@ -296,6 +303,8 @@ func TestPool_SetTargetFPSUnifiesAndTranscodesFromOriginal(t *testing.T) {
 		Workers:           1,
 		PreprocessWorkers: 1,
 		GetBinaries:       func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		DetectEncoders:    func(context.Context, string) []string { return []string{"libx264"} },
+		ThumbFunc:         stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, filePath string) (ProbeResult, error) {
 			if strings.Contains(filePath, "preprocessed") {
 				return ProbeResult{Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p", AvgFrameRate: 60, RealFrameRate: 60, HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2, Duration: 5 * time.Second, Health: HealthNative}, nil
@@ -369,6 +378,7 @@ func TestPool_ReplaceWithProjectAndRelocateAsset(t *testing.T) {
 	pool := NewPool(PoolOptions{
 		Workers:     1,
 		GetBinaries: func() Binaries { return Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubPoolThumbFunc,
 		ProbeFunc: func(_ context.Context, _, _ string) (ProbeResult, error) {
 			return ProbeResult{
 				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",

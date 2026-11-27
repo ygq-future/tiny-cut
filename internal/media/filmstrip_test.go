@@ -5,12 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestFilmstripPlanningAndArgs(t *testing.T) {
+	if FilmstripFrameWidth != 320 || FilmstripFrameHeight != 180 {
+		t.Fatalf("expected default filmstrip tile 320x180, got %dx%d", FilmstripFrameWidth, FilmstripFrameHeight)
+	}
 	if got := FilmstripFrameCount(0); got != 0 {
 		t.Fatalf("expected 0 frames for 0 duration, got %d", got)
 	}
@@ -46,21 +50,37 @@ func TestFilmstripPlanningAndArgs(t *testing.T) {
 		t.Fatalf("expected filmstrip path inside cacheDir/filmstrips, got %q", p1)
 	}
 
-	// Verify fast input-seeking (-ss before -i) and hstack filter_complex for multi-frame extraction.
-	args := BuildFilmstripArgs("in.mp4", "out.jpg", 10*time.Second, 4, 96, 54)
+	// Verify fast input-seeking (-ss before -i), Lanczos scaling, quality 3, and hstack filter_complex for multi-frame extraction.
+	args := BuildFilmstripArgs("in.mp4", "out.jpg", 10*time.Second, 4, 0, 0)
 	ssIdx := slices.Index(args, "-ss")
 	iIdx := slices.Index(args, "-i")
 	if ssIdx < 0 || iIdx < 0 || ssIdx > iIdx {
 		t.Fatalf("expected fast-seek -ss before -i in %v", args)
 	}
-	if !slices.Contains(args, "-filter_complex") {
+	fcIdx := slices.Index(args, "-filter_complex")
+	if fcIdx < 0 || fcIdx+1 >= len(args) {
 		t.Fatalf("expected -filter_complex with hstack for 4 frames in %v", args)
 	}
+	if !strings.Contains(args[fcIdx+1], "scale=320:180:force_original_aspect_ratio=increase:flags=lanczos,crop=320:180") {
+		t.Fatalf("expected default 320x180 Lanczos scale+crop in filter_complex %q", args[fcIdx+1])
+	}
+	qIdx := slices.Index(args, "-q:v")
+	if qIdx < 0 || qIdx+1 >= len(args) || args[qIdx+1] != "3" {
+		t.Fatalf("expected -q:v 3 in %v", args)
+	}
 
-	// Single-frame args omit hstack and use -vf.
-	singleArgs := BuildFilmstripArgs("in.mp4", "out.jpg", 2*time.Second, 1, 96, 54)
-	if !slices.Contains(singleArgs, "-vf") || slices.Contains(singleArgs, "-filter_complex") {
+	// Single-frame args omit hstack, use -vf with Lanczos, and keep -q:v 3.
+	singleArgs := BuildFilmstripArgs("in.mp4", "out.jpg", 2*time.Second, 1, 0, 0)
+	vfIdx := slices.Index(singleArgs, "-vf")
+	if vfIdx < 0 || vfIdx+1 >= len(singleArgs) || slices.Contains(singleArgs, "-filter_complex") {
 		t.Fatalf("expected -vf without -filter_complex for single frame in %v", singleArgs)
+	}
+	if !strings.Contains(singleArgs[vfIdx+1], "scale=320:180:force_original_aspect_ratio=increase:flags=lanczos,crop=320:180") {
+		t.Fatalf("expected default 320x180 Lanczos scale+crop in -vf %q", singleArgs[vfIdx+1])
+	}
+	sqIdx := slices.Index(singleArgs, "-q:v")
+	if sqIdx < 0 || sqIdx+1 >= len(singleArgs) || singleArgs[sqIdx+1] != "3" {
+		t.Fatalf("expected -q:v 3 in single-frame args %v", singleArgs)
 	}
 }
 

@@ -92,6 +92,7 @@ func TestTimelineUI_AddByPlusButtonDoubleClickAndDragInsert(t *testing.T) {
 				AvgFrameRate: 30, Duration: dur, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -101,12 +102,15 @@ func TestTimelineUI_AddByPlusButtonDoubleClickAndDragInsert(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    t.TempDir(),
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   stubPreviewOpener,
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -237,6 +241,7 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 				AvgFrameRate: 30, Duration: 5 * time.Minute, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -246,12 +251,15 @@ func TestTimelineUI_ZoomAnchorScrollFitAndPlayheadScrub(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    t.TempDir(),
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   stubPreviewOpener,
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -389,6 +397,7 @@ func TestTimelineUI_AsyncFilmstripNonBlockingAndLongVideo60fps(t *testing.T) {
 				AvgFrameRate: 30, Duration: 75 * time.Second, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -398,12 +407,14 @@ func TestTimelineUI_AsyncFilmstripNonBlockingAndLongVideo60fps(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    t.TempDir(),
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   stubPreviewOpener,
+		DataRoot:        t.TempDir(),
+		CacheDir:        t.TempDir(),
+		Initial:         settings.Default(),
+		InitialBins:     media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:            pool,
+		DetectEncoder:   stubDetectEncoder,
+		WaveformExtract: stubWaveformExtract,
+		OpenVideo:       stubPreviewOpener,
 		FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
 			extractMu.Lock()
 			extractCalls++
@@ -1552,12 +1563,15 @@ func TestTimelineUI_FitToggleAndDoubleClickFocusNarrowClip(t *testing.T) {
 
 func TestTimeline_ToolbarDisabledTooltipAndShortcuts(t *testing.T) {
 	shell := NewShellState(ShellConfig{
-		DataRoot:     t.TempDir(),
-		CacheDir:     t.TempDir(),
-		SettingsPath: settings.FilePath(t.TempDir()),
-		Initial:      settings.Default(),
-		InitialBins:  media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		OpenVideo:    stubPreviewOpener,
+		DataRoot:         t.TempDir(),
+		CacheDir:         t.TempDir(),
+		SettingsPath:     settings.FilePath(t.TempDir()),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -1625,6 +1639,7 @@ func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
 				HasAudio: hasAudio, Health: media.HealthNative,
 			}, nil
 		},
+		ThumbFunc: stubThumbFunc,
 		OnChange: func() {
 			if shell != nil {
 				shell.Invalidate()
@@ -1634,12 +1649,14 @@ func TestTimelineUI_AudioWaveformLaneGeometryAsyncAndScrub(t *testing.T) {
 	defer pool.Close()
 
 	shell = NewShellState(ShellConfig{
-		DataRoot:    t.TempDir(),
-		CacheDir:    cacheDir,
-		Initial:     settings.Default(),
-		InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:        pool,
-		OpenVideo:   stubPreviewOpener,
+		DataRoot:         t.TempDir(),
+		CacheDir:         cacheDir,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		OpenVideo:        stubPreviewOpener,
 		WaveformExtract: func(_ context.Context, _, videoPath, destPath string, _ time.Duration, bucketCount int) (media.Waveform, error) {
 			mu.Lock()
 			extractCalls++

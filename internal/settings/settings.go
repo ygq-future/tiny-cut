@@ -13,7 +13,11 @@ import (
 	"tiny-cut/internal/ui/theme"
 )
 
-const fileName = "settings.json"
+const (
+	fileName = "settings.json"
+	// MaxRecentProjects caps the persisted recent project path history.
+	MaxRecentProjects = 10
+)
 
 // ExportDirPolicy controls the default destination directory when exporting.
 type ExportDirPolicy string
@@ -42,6 +46,7 @@ type Settings struct {
 	DefaultExportDir ExportDirPolicy   `json:"default_export_dir"`
 	AfterExport      AfterExportAction `json:"after_export"`
 	LastExportDir    string            `json:"last_export_dir,omitempty"`
+	RecentProjects   []string          `json:"recent_projects,omitempty"`
 }
 
 // Default returns the canonical default settings.
@@ -83,8 +88,73 @@ func Normalize(s Settings) Settings {
 	}
 
 	s.LastExportDir = strings.TrimSpace(s.LastExportDir)
+	s.RecentProjects = normalizeRecentProjects(s.RecentProjects)
 
 	return s
+}
+
+func normalizeRecentPathKey(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.ToLower(filepath.ToSlash(filepath.Clean(trimmed)))
+}
+
+func normalizeRecentProjects(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(list), MaxRecentProjects))
+	seen := make(map[string]struct{}, len(list))
+	for _, raw := range list {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		cleaned := filepath.Clean(trimmed)
+		key := normalizeRecentPathKey(cleaned)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, cleaned)
+		if len(out) >= MaxRecentProjects {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// RecordRecentProject prepends path to list, deduplicating case/slash-insensitively and capping at MaxRecentProjects.
+func RecordRecentProject(list []string, path string) []string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return normalizeRecentProjects(list)
+	}
+	combined := make([]string, 0, len(list)+1)
+	combined = append(combined, filepath.Clean(trimmed))
+	combined = append(combined, list...)
+	return normalizeRecentProjects(combined)
+}
+
+// RemoveRecentProject removes any entry matching path (case/slash-insensitively) from list.
+func RemoveRecentProject(list []string, path string) []string {
+	targetKey := normalizeRecentPathKey(path)
+	if targetKey == "" {
+		return normalizeRecentProjects(list)
+	}
+	out := make([]string, 0, len(list))
+	for _, raw := range list {
+		if normalizeRecentPathKey(raw) == targetKey {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return normalizeRecentProjects(out)
 }
 
 // FilePath returns the canonical settings.json path inside dataRoot.

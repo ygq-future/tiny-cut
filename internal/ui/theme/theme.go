@@ -159,6 +159,8 @@ type SpacingTokens struct {
 	UpdateNotesMaxHeight            float32
 	SettingsModalChromeReserve      float32
 	SettingsModalMinBodyHeight      float32
+	RecentPopoverWidth              float32
+	RecentPopoverMaxHeight          float32
 }
 
 // RadiusTokens defines centralized corner radii in DIPs.
@@ -261,6 +263,8 @@ var Spacing = SpacingTokens{
 	UpdateNotesMaxHeight:            96,
 	SettingsModalChromeReserve:      96,
 	SettingsModalMinBodyHeight:      240,
+	RecentPopoverWidth:              340,
+	RecentPopoverMaxHeight:          320,
 }
 
 // Radius is the single source of truth for corner radii.
@@ -384,9 +388,9 @@ var lightPalette = Palette{
 	TimelineScrollbarTrack:      mygoui.Hex("#ececef"),
 	TimelineScrollbarThumb:      mygoui.Hex("#b8b8c0"),
 	TimelineScrollbarThumbHover: mygoui.Hex("#8a8a94"),
-	PreviewStageBg:              mygoui.Hex("#111113"),
-	PreviewOverlayBg:            mygoui.RGBA(17, 17, 19, 0.78),
-	PreviewOverlayText:          mygoui.Hex("#fafafa"),
+	PreviewStageBg:              mygoui.Hex("#f4f4f5"),
+	PreviewOverlayBg:            mygoui.RGBA(255, 255, 255, 0.88),
+	PreviewOverlayText:          mygoui.Hex("#09090b"),
 	SliderTrack:                 mygoui.Hex("#e4e4e7"),
 	SliderFill:                  mygoui.Hex("#18181b"),
 	SliderThumb:                 mygoui.Hex("#18181b"),

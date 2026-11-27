@@ -18,9 +18,9 @@ import (
 
 const (
 	// FilmstripFrameWidth is the default pixel width of each sampled filmstrip tile.
-	FilmstripFrameWidth = 96
+	FilmstripFrameWidth = 320
 	// FilmstripFrameHeight is the default pixel height of each sampled filmstrip tile.
-	FilmstripFrameHeight = 54
+	FilmstripFrameHeight = 180
 )
 
 // Filmstrip describes a cached horizontal sprite-sheet JPEG extracted for a video clip.
@@ -109,9 +109,9 @@ func BuildFilmstripArgs(
 		args = append(args, "-ss", fmt.Sprintf("%.3f", ts.Seconds()), "-i", videoPath)
 	}
 
-	scaleCrop := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d", frameW, frameH, frameW, frameH)
+	scaleCrop := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d", frameW, frameH, frameW, frameH)
 	if len(stamps) == 1 {
-		args = append(args, "-frames:v", "1", "-vf", scaleCrop, "-q:v", "6", outPath)
+		args = append(args, "-frames:v", "1", "-vf", scaleCrop, "-q:v", "3", outPath)
 		return args
 	}
 
@@ -124,7 +124,7 @@ func BuildFilmstripArgs(
 	}
 	fmt.Fprintf(&filter, "hstack=inputs=%d[out]", len(stamps))
 
-	args = append(args, "-filter_complex", filter.String(), "-map", "[out]", "-frames:v", "1", "-q:v", "6", outPath)
+	args = append(args, "-filter_complex", filter.String(), "-map", "[out]", "-frames:v", "1", "-q:v", "3", outPath)
 	return args
 }
 

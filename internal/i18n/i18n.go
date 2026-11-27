@@ -23,6 +23,7 @@ const (
 	KeyAppName              Key = "app.name"
 	KeyUntitledProject      Key = "titlebar.untitled_project"
 	KeyActionOpen           Key = "titlebar.open"
+	KeyActionRecent         Key = "titlebar.recent"
 	KeyActionSave           Key = "titlebar.save"
 	KeyBadgePortable        Key = "titlebar.portable_badge"
 	KeyToggleThemeDark      Key = "titlebar.switch_to_dark"
@@ -270,9 +271,13 @@ const (
 	KeyProjectOpenedNotice          Key = "project.opened_notice"
 	KeyProjectOpenedMissing         Key = "project.opened_missing"
 	KeyProjectErrOpen               Key = "project.err_open"
+	KeyProjectErrNotFound           Key = "project.err_not_found"
 	KeyProjectErrSave               Key = "project.err_save"
 	KeyProjectErrUnsupportedVersion Key = "project.err_unsupported_version"
 	KeyProjectErrInvalidFormat      Key = "project.err_invalid_format"
+	KeyRecentProjectsEmpty          Key = "recent.empty"
+	KeyRecentProjectsClear          Key = "recent.clear"
+	KeyRecentProjectsRemove         Key = "recent.remove"
 	KeyMediaMissingBadge            Key = "media_bin.missing_badge"
 	KeyMediaRelocate                Key = "media_bin.relocate"
 	KeyMediaRelocateDialogTitle     Key = "media_bin.relocate_dialog_title"
@@ -324,6 +329,7 @@ const (
 
 	// Action Tooltips & Shortcut Hints
 	KeyTooltipActionOpen           Key = "tooltip.titlebar.open"
+	KeyTooltipActionRecent         Key = "tooltip.titlebar.recent"
 	KeyTooltipActionSave           Key = "tooltip.titlebar.save"
 	KeyTooltipToggleThemeDark      Key = "tooltip.titlebar.theme_dark"
 	KeyTooltipToggleThemeLight     Key = "tooltip.titlebar.theme_light"
@@ -365,6 +371,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyAppName:              "TinyCut",
 		KeyUntitledProject:      "未命名",
 		KeyActionOpen:           "打开",
+		KeyActionRecent:         "最近",
 		KeyActionSave:           "保存",
 		KeyBadgePortable:        "便携",
 		KeyToggleThemeDark:      "深色",
@@ -603,9 +610,13 @@ var catalogs = map[Language]map[Key]string{
 		KeyProjectOpenedNotice:          "已打开工程：%s",
 		KeyProjectOpenedMissing:         "已打开工程：%s（%d 个素材文件缺失，可重新定位或移除）",
 		KeyProjectErrOpen:               "打开工程失败：%s",
+		KeyProjectErrNotFound:           "工程文件不存在或已被移动：%s",
 		KeyProjectErrSave:               "保存工程失败：%s",
 		KeyProjectErrUnsupportedVersion: "工程文件版本不受支持，请升级 TinyCut 后再试",
 		KeyProjectErrInvalidFormat:      "工程文件格式无效或已损坏",
+		KeyRecentProjectsEmpty:          "暂无最近项目",
+		KeyRecentProjectsClear:          "清空记录",
+		KeyRecentProjectsRemove:         "从列表移除",
 		KeyMediaMissingBadge:            "文件缺失",
 		KeyMediaRelocate:                "重新定位",
 		KeyMediaRelocateDialogTitle:     "重新定位视频文件",
@@ -654,6 +665,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyUpdateBannerDismiss:      "稍后",
 
 		KeyTooltipActionOpen:           "打开工程文件",
+		KeyTooltipActionRecent:         "打开最近的项目",
 		KeyTooltipActionSave:           "保存工程文件",
 		KeyTooltipToggleThemeDark:      "切换深色主题",
 		KeyTooltipToggleThemeLight:     "切换浅色主题",
@@ -693,6 +705,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyAppName:              "TinyCut",
 		KeyUntitledProject:      "Untitled",
 		KeyActionOpen:           "Open",
+		KeyActionRecent:         "Recent",
 		KeyActionSave:           "Save",
 		KeyBadgePortable:        "Portable",
 		KeyToggleThemeDark:      "Dark",
@@ -931,9 +944,13 @@ var catalogs = map[Language]map[Key]string{
 		KeyProjectOpenedNotice:          "Opened project: %s",
 		KeyProjectOpenedMissing:         "Opened project: %s (%d missing media file(s))",
 		KeyProjectErrOpen:               "Failed to open project: %s",
+		KeyProjectErrNotFound:           "Project file not found or was moved: %s",
 		KeyProjectErrSave:               "Failed to save project: %s",
 		KeyProjectErrUnsupportedVersion: "Unsupported project version; please update TinyCut",
 		KeyProjectErrInvalidFormat:      "Invalid or corrupted project file",
+		KeyRecentProjectsEmpty:          "No recent projects",
+		KeyRecentProjectsClear:          "Clear Recent",
+		KeyRecentProjectsRemove:         "Remove from recent",
 		KeyMediaMissingBadge:            "File Missing",
 		KeyMediaRelocate:                "Relocate",
 		KeyMediaRelocateDialogTitle:     "Relocate Video File",
@@ -982,6 +999,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyUpdateBannerDismiss:      "Later",
 
 		KeyTooltipActionOpen:           "Open project",
+		KeyTooltipActionRecent:         "Open recent projects",
 		KeyTooltipActionSave:           "Save project",
 		KeyTooltipToggleThemeDark:      "Switch to dark theme",
 		KeyTooltipToggleThemeLight:     "Switch to light theme",

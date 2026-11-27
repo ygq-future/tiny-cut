@@ -181,3 +181,31 @@ func TestTitleBarButtonTextScale(t *testing.T) {
 		t.Fatalf("light TitleBarButtonText (%d) must not be pure black", light.TitleBarButtonText.R)
 	}
 }
+
+func TestPreviewStageThemeAdaptation(t *testing.T) {
+	dark := Resolve(ModeDark, true)
+	if dark.PreviewStageBg.R > 30 || dark.PreviewStageBg.G > 30 || dark.PreviewStageBg.B > 30 {
+		t.Fatalf("dark PreviewStageBg must be dark, got %+v", dark.PreviewStageBg)
+	}
+
+	light := Resolve(ModeLight, false)
+	if light.PreviewStageBg.R < 220 || light.PreviewStageBg.G < 220 || light.PreviewStageBg.B < 220 {
+		t.Fatalf("light PreviewStageBg must be light, got %+v", light.PreviewStageBg)
+	}
+
+	for _, pal := range []Palette{dark, light} {
+		diff := int(pal.PreviewOverlayText.R) - int(pal.PreviewOverlayBg.R)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < 180 {
+			t.Fatalf("dark=%v PreviewOverlayText (%+v) must strongly contrast PreviewOverlayBg (%+v)",
+				pal.Dark, pal.PreviewOverlayText, pal.PreviewOverlayBg)
+		}
+	}
+
+	if Spacing.RecentPopoverWidth <= 0 || Spacing.RecentPopoverMaxHeight <= 0 {
+		t.Fatalf("expected positive recent popover spacing tokens, got width=%v maxHeight=%v",
+			Spacing.RecentPopoverWidth, Spacing.RecentPopoverMaxHeight)
+	}
+}

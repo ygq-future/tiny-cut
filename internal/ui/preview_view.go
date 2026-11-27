@@ -204,7 +204,7 @@ func renderPreviewStage(
 					components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, i18n.T(lang, i18n.KeyPreviewLoading), true)
 					mygoui.Text(c, i18n.T(lang, i18n.KeyPreviewLoading)).
 						FontSize(theme.Typography.SizeXS).
-						TextColor(pal.PreviewOverlayText)
+						TextColor(pal.TextMuted)
 				})
 		case !hasPlayableSource && mode == PreviewModeAsset && hasAssetItem:
 			renderPreviewAssetStatusEmpty(c, pal, lang, assetItem)
@@ -226,7 +226,7 @@ func renderPreviewAssetStatusEmpty(
 		mygoui.Text(c, asset.Name).
 			FontSize(theme.Typography.SizeMD).
 			FontWeight(theme.Typography.WeightMedium).
-			TextColor(pal.PreviewOverlayText)
+			TextColor(pal.Text)
 
 		switch asset.Status {
 		case media.HealthPending:
@@ -258,7 +258,7 @@ func renderPreviewMissingMedia(
 		mygoui.Text(c, asset.Name).
 			FontSize(theme.Typography.SizeMD).
 			FontWeight(theme.Typography.WeightMedium).
-			TextColor(pal.PreviewOverlayText)
+			TextColor(pal.Text)
 
 		mygoui.Text(c, i18n.T(lang, i18n.KeyMediaMissingBadge)).
 			FontSize(theme.Typography.SizeSM).

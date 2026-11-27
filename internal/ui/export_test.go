@@ -82,19 +82,21 @@ func newExportTestShell(
 	})
 
 	shell = NewShellState(ShellConfig{
-		AppVersion:    "0.1.0",
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settingsPath,
-		Initial:       initialSettings,
-		InitialBins:   media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
-		Pool:          pool,
-		DetectEncoder: func(context.Context, string) string { return "h264_nvenc" },
-		OpenVideo:     stubPreviewOpener,
-		RunExport:     runExport,
-		RevealFile:    revealFile,
-		PlayFile:      playFile,
-		OnForceClose:  onForceClose,
+		AppVersion:       "0.1.0",
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settingsPath,
+		Initial:          initialSettings,
+		InitialBins:      media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+		RunExport:        runExport,
+		RevealFile:       revealFile,
+		PlayFile:         playFile,
+		OnForceClose:     onForceClose,
 	})
 	return shell, pool
 }

@@ -23,6 +23,7 @@ func newProjectTestPool(cacheDir string, durations map[string]time.Duration) *me
 		CacheDir:    cacheDir,
 		Workers:     1,
 		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ThumbFunc:   stubThumbFunc,
 		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
 			dur := 10 * time.Second
 			if d, ok := durations[filepath.Base(filePath)]; ok {
@@ -74,7 +75,9 @@ func TestShellProject_AutosaveDebounceAndCrashRecovery(t *testing.T) {
 		Initial:          settings.Default(),
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool1,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenVideo:        stubPreviewOpener,
 	})
 
@@ -131,7 +134,9 @@ func TestShellProject_AutosaveDebounceAndCrashRecovery(t *testing.T) {
 		Initial:          settings.Default(),
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool2,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell2.Close()
@@ -198,7 +203,9 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 		Initial:          settings.Default(),
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool1,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenVideo:        stubPreviewOpener,
 	})
 	shell1.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
@@ -227,7 +234,9 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 		Initial:          settings.Default(),
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool2,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenVideo:        stubPreviewOpener,
 	})
 	shell2.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
@@ -261,14 +270,16 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	}
 	pool3 := newProjectTestPool(cacheDir, nil)
 	shell3 := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool3,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool3,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	if !shell3.RecoveredBannerOpen() || shell3.Timeline().ClipCount() != 1 {
 		t.Fatal("expected shell3 to recover seeded autosave session")
@@ -281,14 +292,16 @@ func TestShellProject_NormalExitClearsAutosaveWhenSavedOrEmptyTrack(t *testing.T
 	pool4 := newProjectTestPool(cacheDir, nil)
 	defer pool4.Close()
 	shell4 := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool4,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool4,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell4.Close()
 	if shell4.RecoveredBannerOpen() || shell4.Timeline().ClipCount() != 0 {
@@ -323,7 +336,9 @@ func TestShellProject_SaveSaveAsOpenDropAndDirtyIndicator(t *testing.T) {
 		Initial:          settings.Default(),
 		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
 		Pool:             pool,
-		DetectEncoder:    func(context.Context, string) string { return "libx264" },
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
 		OpenVideo:        stubPreviewOpener,
 		PickSaveProject: func(string) (string, error) {
 			p := saveQueue[saveCalls]
@@ -446,14 +461,16 @@ func TestShellProject_MissingAssetHighlightRelocateAndSafeRemove(t *testing.T) {
 	defer pool1.Close()
 
 	shell1 := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool1,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool1,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell1.Close()
 
@@ -479,14 +496,16 @@ func TestShellProject_MissingAssetHighlightRelocateAndSafeRemove(t *testing.T) {
 	pool2 := newProjectTestPool(cacheDir, durs)
 	defer pool2.Close()
 	shell2 := NewShellState(ShellConfig{
-		DataRoot:      t.TempDir(),
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool2,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         t.TempDir(),
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool2,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 		PickRelocateFile: func(string) (string, error) {
 			return vidC, nil
 		},
@@ -607,14 +626,16 @@ func TestShellProject_LoadWithoutSavedZoomUsesDefaultScale(t *testing.T) {
 	pool := newProjectTestPool(cacheDir, map[string]time.Duration{"long.mp4": 600 * time.Second})
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -646,14 +667,16 @@ func TestShellProject_RecoveryBannerKeepsTimelinePinnedAndAnimates(t *testing.T)
 	pool := newProjectTestPool(cacheDir, nil)
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settings.FilePath(dataRoot),
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settings.FilePath(dataRoot),
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 	})
 	defer shell.Close()
 
@@ -785,14 +808,16 @@ func TestShellProject_UnsavedCloseModalAndCloseToTrayFlow(t *testing.T) {
 	pool := newProjectTestPool(cacheDir, nil)
 	defer pool.Close()
 	shell := NewShellState(ShellConfig{
-		DataRoot:      dataRoot,
-		CacheDir:      cacheDir,
-		SettingsPath:  settingsPath,
-		Initial:       settings.Default(),
-		InitialBins:   media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
-		Pool:          pool,
-		DetectEncoder: func(context.Context, string) string { return "libx264" },
-		OpenVideo:     stubPreviewOpener,
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settingsPath,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
 		PickSaveProject: func(string) (string, error) {
 			return saveTarget, nil
 		},
@@ -900,5 +925,209 @@ func TestShellProject_UnsavedCloseModalAndCloseToTrayFlow(t *testing.T) {
 	}
 	if forceCloseCalls != 2 {
 		t.Fatalf("expected Discard & Exit to trigger forceClose, got %d", forceCloseCalls)
+	}
+}
+
+func TestShellProject_RecentProjectsPopoverOpenMissingAndClear(t *testing.T) {
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	settingsPath := settings.FilePath(dataRoot)
+	srcDir := t.TempDir()
+	projDir := t.TempDir()
+	vidA := filepath.Join(srcDir, "a.mp4")
+	if err := os.WriteFile(vidA, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    cacheDir,
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30,
+				HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2,
+				Duration: 10 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+	})
+	defer pool.Close()
+
+	shell := NewShellState(ShellConfig{
+		DataRoot:         dataRoot,
+		CacheDir:         cacheDir,
+		SettingsPath:     settingsPath,
+		Initial:          settings.Default(),
+		InitialBins:      media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		Pool:             pool,
+		DetectEncoder:    stubDetectEncoder,
+		FilmstripExtract: stubFilmstripExtract,
+		WaveformExtract:  stubWaveformExtract,
+		OpenVideo:        stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// 1. Empty recent popover shows empty state text.
+	recentLabel := i18n.T(i18n.LangZhCN, i18n.KeyActionRecent)
+	if err := tester.Click(recentLabel); err != nil {
+		t.Fatalf("click Recent button failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyRecentProjectsEmpty)) {
+		t.Fatalf("expected empty recent projects hint; texts=%v", tester.Texts())
+	}
+
+	// Dismiss empty popover via Escape.
+	tester.Key(0, mygoui.KeyEscape)
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+
+	// 2. Import video, append clip, and save two distinct projects.
+	shell.MediaBin().ImportPaths([]string{vidA}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shell.Timeline().AppendAsset(pool.Snapshot()[0].ID)
+	tester.Frame()
+
+	proj1 := filepath.Join(projDir, "first.tinycut.json")
+	proj2 := filepath.Join(projDir, "second.tinycut.json")
+	proj3 := filepath.Join(projDir, "third.tinycut.json")
+	if err := shell.SaveProjectToPath(proj1); err != nil {
+		t.Fatalf("save proj1 failed: %v", err)
+	}
+	clipID := shell.Timeline().Clips()[0].ID
+	shell.Timeline().TrimClipRight(clipID, 5*time.Second, time.Now(), false)
+	if err := shell.SaveProjectToPath(proj2); err != nil {
+		t.Fatalf("save proj2 failed: %v", err)
+	}
+	if err := shell.SaveProjectToPath(proj3); err != nil {
+		t.Fatalf("save proj3 failed: %v", err)
+	}
+
+	recents := shell.RecentProjects()
+	if len(recents) != 3 || recents[0] != proj3 || recents[1] != proj2 || recents[2] != proj1 {
+		t.Fatalf("expected recent projects [%q, %q, %q], got %v", proj3, proj2, proj1, recents)
+	}
+	persisted, err := settings.Load(settingsPath)
+	if err != nil {
+		t.Fatalf("load settings failed: %v", err)
+	}
+	if len(persisted.RecentProjects) != 3 || persisted.RecentProjects[0] != proj3 || persisted.RecentProjects[1] != proj2 || persisted.RecentProjects[2] != proj1 {
+		t.Fatalf("expected persisted recent projects [%q, %q, %q], got %v", proj3, proj2, proj1, persisted.RecentProjects)
+	}
+
+	// 2b. Remove top entry (proj3) via row remove button without opening it.
+	shell.ResetWorkspace()
+	tester.Frame()
+	if err := tester.Click(recentLabel); err != nil {
+		t.Fatalf("click Recent button failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	thirdRect, ok := tester.Find("third.tinycut.json")
+	if !ok {
+		t.Fatalf("expected third.tinycut.json in recent popover; texts=%v", tester.Texts())
+	}
+	clearRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyRecentProjectsClear))
+	if !ok {
+		t.Fatalf("expected Clear Recent button in recent popover; texts=%v", tester.Texts())
+	}
+	tester.ClickAt(clearRect.X+clearRect.W-12, thirdRect.Y+thirdRect.H)
+	tester.Frame()
+	recents = shell.RecentProjects()
+	if len(recents) != 2 || recents[0] != proj2 || recents[1] != proj1 {
+		t.Fatalf("expected [%q, %q] after removing top item, got %v", proj2, proj1, recents)
+	}
+	if shell.ProjectPath() != "" {
+		t.Fatalf("expected removing recent row not to open project, got %q", shell.ProjectPath())
+	}
+	tester.Key(0, mygoui.KeyEscape)
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+
+	// 3. Open Recent popover, click first.tinycut.json -> loads proj1 and promotes it to front.
+	if err := tester.Click(recentLabel); err != nil {
+		t.Fatalf("click Recent button failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if err := tester.Click("first.tinycut.json"); err != nil {
+		t.Fatalf("click first.tinycut.json in recent popover failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if shell.ProjectPath() != proj1 {
+		t.Fatalf("expected opened project %q, got %q", proj1, shell.ProjectPath())
+	}
+	if clips := shell.Timeline().Clips(); len(clips) != 1 || clips[0].Duration() != 10*time.Second {
+		t.Fatalf("expected proj1 10s clip restored, got %+v", clips)
+	}
+	recents = shell.RecentProjects()
+	if len(recents) != 2 || recents[0] != proj1 || recents[1] != proj2 {
+		t.Fatalf("expected proj1 promoted to front [%q, %q], got %v", proj1, proj2, recents)
+	}
+
+	// 4. Delete proj2 on disk and click second.tinycut.json -> shows missing-file notice and prunes proj2.
+	if err := os.Remove(proj2); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click(recentLabel); err != nil {
+		t.Fatalf("click Recent button failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if err := tester.Click("second.tinycut.json"); err != nil {
+		t.Fatalf("click deleted second.tinycut.json in recent popover failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Standard + 20*time.Millisecond)
+	tester.Frame()
+
+	wantMissingNotice := i18n.Tf(i18n.LangZhCN, i18n.KeyProjectErrNotFound, "second.tinycut.json")
+	if !tester.HasText(wantMissingNotice) {
+		t.Fatalf("expected missing project notice %q; texts=%v", wantMissingNotice, tester.Texts())
+	}
+	recents = shell.RecentProjects()
+	if len(recents) != 1 || recents[0] != proj1 {
+		t.Fatalf("expected stale proj2 pruned leaving [%q], got %v", proj1, recents)
+	}
+
+	// 5. Clear Recent removes remaining history and persists empty list.
+	if err := tester.Click(recentLabel); err != nil {
+		t.Fatalf("click Recent button failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyRecentProjectsClear)); err != nil {
+		t.Fatalf("click Clear Recent failed: %v", err)
+	}
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+
+	if got := shell.RecentProjects(); len(got) != 0 {
+		t.Fatalf("expected empty recent projects after clear, got %v", got)
+	}
+	persisted, err = settings.Load(settingsPath)
+	if err != nil {
+		t.Fatalf("reload settings failed: %v", err)
+	}
+	if len(persisted.RecentProjects) != 0 {
+		t.Fatalf("expected persisted RecentProjects empty after clear, got %v", persisted.RecentProjects)
 	}
 }

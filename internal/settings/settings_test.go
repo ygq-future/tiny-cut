@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"tiny-cut/internal/i18n"
@@ -15,7 +16,7 @@ func TestLoadMissingReturnsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load missing file returned error: %v", err)
 	}
-	if got != Default() {
+	if !reflect.DeepEqual(got, Default()) {
 		t.Fatalf("Load missing = %+v, want %+v", got, Default())
 	}
 }
@@ -33,6 +34,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 		DefaultExportDir: ExportDirLast,
 		AfterExport:      AfterExportPlay,
 		LastExportDir:    `D:\Exports\tiny-cut`,
+		RecentProjects:   []string{`D:\Projects\a.tinycut.json`, `D:\Projects\b.tinycut.json`},
 	}
 
 	if err := Save(path, want); err != nil {
@@ -43,7 +45,7 @@ func TestSaveAndLoadAtomicRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round-trip got %+v, want %+v", got, want)
 	}
 
@@ -68,7 +70,7 @@ func TestLoadCorruptAndInvalidFieldsFallback(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for corrupt JSON")
 	}
-	if got != Default() {
+	if !reflect.DeepEqual(got, Default()) {
 		t.Fatalf("expected Default() on corrupt JSON, got %+v", got)
 	}
 
@@ -80,11 +82,59 @@ func TestLoadCorruptAndInvalidFieldsFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for invalid enum values: %v", err)
 	}
-	if got != Default() {
+	if !reflect.DeepEqual(got, Default()) {
 		t.Fatalf("expected invalid enums normalized to Default(), got %+v", got)
 	}
 	if !got.AutoCheckUpdates {
 		t.Fatal("expected legacy JSON omitting auto_check_updates to default to true")
+	}
+}
+
+func TestRecentProjects_RecordDedupCapRemoveAndRoundTrip(t *testing.T) {
+	var recent []string
+	for i := 1; i <= MaxRecentProjects+2; i++ {
+		p := filepath.Join(`C:\Projects`, string(rune('a'+i-1))+".tinycut.json")
+		recent = RecordRecentProject(recent, p)
+	}
+	if len(recent) != MaxRecentProjects {
+		t.Fatalf("expected capped len=%d, got %d", MaxRecentProjects, len(recent))
+	}
+	if filepath.Base(recent[0]) != "l.tinycut.json" {
+		t.Fatalf("expected most recent first, got %q", recent[0])
+	}
+
+	// Re-recording an existing entry with different casing/slashes promotes it to front without duplicating.
+	promoted := `c:/projects/k.tinycut.json`
+	recent = RecordRecentProject(recent, promoted)
+	if len(recent) != MaxRecentProjects {
+		t.Fatalf("expected deduped len=%d, got %d", MaxRecentProjects, len(recent))
+	}
+	if filepath.Base(recent[0]) != "k.tinycut.json" {
+		t.Fatalf("expected promoted item first, got %q", recent[0])
+	}
+
+	// Removing removes case/slash-insensitively.
+	recent = RemoveRecentProject(recent, `C:\Projects\K.tinycut.json`)
+	if len(recent) != MaxRecentProjects-1 {
+		t.Fatalf("expected len=%d after removal, got %d", MaxRecentProjects-1, len(recent))
+	}
+	if filepath.Base(recent[0]) == "k.tinycut.json" {
+		t.Fatalf("expected k.tinycut.json removed, got %v", recent)
+	}
+
+	// Persistence round-trip.
+	path := FilePath(t.TempDir())
+	st := Default()
+	st.RecentProjects = recent
+	if err := Save(path, st); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.RecentProjects, recent) {
+		t.Fatalf("persisted RecentProjects = %v, want %v", loaded.RecentProjects, recent)
 	}
 }
 
