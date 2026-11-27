@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"tiny-cut/internal/i18n"
 )
 
 func TestMetadataVersionString(t *testing.T) {
@@ -206,5 +208,39 @@ func TestSingleInstanceLockBlocksSecondProcess(t *testing.T) {
 	}
 	if !strings.Contains(string(thirdOut), "acquired") {
 		t.Fatalf("third instance output = %q, expected %q after first exited", string(thirdOut), "acquired")
+	}
+}
+
+func TestBuildTrayMenuIncludesSettings(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.LangZhCN, i18n.LangEnUS} {
+		var showCalls, settingsCalls, quitCalls int
+		menu := buildTrayMenu(
+			lang,
+			func() { showCalls++ },
+			func() { settingsCalls++ },
+			func() { quitCalls++ },
+		)
+		items := menu.Items()
+		if len(items) != 4 {
+			t.Fatalf("lang=%q expected 4 tray menu items (Show, Settings, Separator, Quit), got %d", lang, len(items))
+		}
+		if items[0].Label != i18n.T(lang, i18n.KeyTrayShow) {
+			t.Fatalf("lang=%q item[0] label = %q, want %q", lang, items[0].Label, i18n.T(lang, i18n.KeyTrayShow))
+		}
+		if items[1].Label != i18n.T(lang, i18n.KeyTraySettings) {
+			t.Fatalf("lang=%q item[1] label = %q, want %q", lang, items[1].Label, i18n.T(lang, i18n.KeyTraySettings))
+		}
+		if items[2].Type != mygo.MenuItemSeparator {
+			t.Fatalf("lang=%q expected item[2] to be separator", lang)
+		}
+		if items[3].Label != i18n.T(lang, i18n.KeyTrayQuit) {
+			t.Fatalf("lang=%q item[3] label = %q, want %q", lang, items[3].Label, i18n.T(lang, i18n.KeyTrayQuit))
+		}
+
+		items[1].Click(items[1], nil)
+		if settingsCalls != 1 || showCalls != 0 || quitCalls != 0 {
+			t.Fatalf("lang=%q unexpected click counts after settings click: show=%d settings=%d quit=%d",
+				lang, showCalls, settingsCalls, quitCalls)
+		}
 	}
 }

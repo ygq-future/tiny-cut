@@ -343,26 +343,22 @@ func Run() error {
 		)
 
 		trayLang := i18n.ResolveLanguage(shell.Settings().Language, i18n.DetectSystemLocale())
-		trayMenu := mygo.NewMenu([]*mygo.MenuItem{
-			{
-				Label: i18n.T(trayLang, i18n.KeyTrayShow),
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					presentWindow(win)
-				},
-			},
-			mygo.Separator(),
-			{
-				Label: i18n.T(trayLang, i18n.KeyTrayQuit),
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					if shell.RequestAppQuit() {
-						forceClosing.Store(true)
-						win.Close()
-						return
-					}
-					presentWindow(win)
-				},
-			},
-		})
+		onShow := func() {
+			presentWindow(win)
+		}
+		onSettings := func() {
+			shell.OpenSettings()
+			presentWindow(win)
+		}
+		onQuit := func() {
+			if shell.RequestAppQuit() {
+				forceClosing.Store(true)
+				win.Close()
+				return
+			}
+			presentWindow(win)
+		}
+		trayMenu := buildTrayMenu(trayLang, onShow, onSettings, onQuit)
 		tray, _ := mygo.NewTray(mygo.TrayOptions{
 			ID:             meta.Name,
 			Icon:           assets.TrayIconPNG(),
@@ -371,8 +367,9 @@ func Run() error {
 			Menu:           trayMenu,
 		})
 		if tray != nil {
-			tray.OnClick(func() {
-				presentWindow(win)
+			tray.OnClick(onShow)
+			shell.SetOnLanguageChanged(func(lang i18n.Language) {
+				tray.SetMenu(buildTrayMenu(lang, onShow, onSettings, onQuit))
 			})
 		}
 	})
@@ -383,4 +380,34 @@ func Run() error {
 		_ = settings.ClearDir(paths.CacheDir)
 	}
 	return runErr
+}
+
+func buildTrayMenu(lang i18n.Language, onShow, onSettings, onQuit func()) *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{
+			Label: i18n.T(lang, i18n.KeyTrayShow),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if onShow != nil {
+					onShow()
+				}
+			},
+		},
+		{
+			Label: i18n.T(lang, i18n.KeyTraySettings),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if onSettings != nil {
+					onSettings()
+				}
+			},
+		},
+		mygo.Separator(),
+		{
+			Label: i18n.T(lang, i18n.KeyTrayQuit),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if onQuit != nil {
+					onQuit()
+				}
+			},
+		},
+	})
 }

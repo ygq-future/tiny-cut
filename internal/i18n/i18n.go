@@ -87,6 +87,7 @@ const (
 	KeySettingsFFmpegReady      Key = "settings.ffmpeg_ready"
 	KeySettingsFFmpegMissing    Key = "settings.ffmpeg_missing"
 	KeySettingsFFmpegPath       Key = "settings.ffmpeg_path"
+	KeySettingsOpenFFmpegDir    Key = "settings.open_ffmpeg_dir"
 	KeySettingsFFprobePath      Key = "settings.ffprobe_path"
 	KeySettingsEncoder          Key = "settings.encoder"
 	KeySettingsEncoderNone      Key = "settings.encoder_none"
@@ -278,6 +279,7 @@ const (
 	KeyCloseConfirmSaveExit     Key = "close_confirm.save_exit"
 	KeyCloseConfirmHideTray     Key = "close_confirm.hide_tray"
 	KeyTrayShow                 Key = "tray.show"
+	KeyTraySettings             Key = "tray.settings"
 	KeyTrayQuit                 Key = "tray.quit"
 )
 
@@ -348,6 +350,7 @@ var catalogs = map[Language]map[Key]string{
 		KeySettingsFFmpegReady:      "已就绪",
 		KeySettingsFFmpegMissing:    "未检测到",
 		KeySettingsFFmpegPath:       "ffmpeg 路径",
+		KeySettingsOpenFFmpegDir:    "打开目录",
 		KeySettingsFFprobePath:      "ffprobe 路径",
 		KeySettingsEncoder:          "硬件编码器",
 		KeySettingsEncoderNone:      "未检测 / 软件回退",
@@ -531,6 +534,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyCloseConfirmSaveExit:     "保存并退出",
 		KeyCloseConfirmHideTray:     "驻留托盘",
 		KeyTrayShow:                 "打开 TinyCut",
+		KeyTraySettings:             "设置",
 		KeyTrayQuit:                 "退出",
 	},
 	LangEnUS: {
@@ -599,6 +603,7 @@ var catalogs = map[Language]map[Key]string{
 		KeySettingsFFmpegReady:      "Ready",
 		KeySettingsFFmpegMissing:    "Missing",
 		KeySettingsFFmpegPath:       "ffmpeg Path",
+		KeySettingsOpenFFmpegDir:    "Open Folder",
 		KeySettingsFFprobePath:      "ffprobe Path",
 		KeySettingsEncoder:          "Hardware Encoder",
 		KeySettingsEncoderNone:      "Unavailable / Software",
@@ -782,6 +787,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyCloseConfirmSaveExit:     "Save & Exit",
 		KeyCloseConfirmHideTray:     "Minimize to Tray",
 		KeyTrayShow:                 "Show TinyCut",
+		KeyTraySettings:             "Settings",
 		KeyTrayQuit:                 "Quit",
 	},
 }

@@ -108,6 +108,7 @@ type ShellState struct {
 	onClose                 func()
 	onHideToTray            func()
 	onForceClose            func()
+	onLanguageChanged       func(i18n.Language)
 }
 
 // NewShellState initializes ShellState with normalized settings and initial runtime diagnostics.
@@ -455,6 +456,13 @@ func (s *ShellState) SetHideToTray(fn func()) {
 func (s *ShellState) SetForceClose(fn func()) {
 	s.mu.Lock()
 	s.onForceClose = fn
+	s.mu.Unlock()
+}
+
+// SetOnLanguageChanged registers a callback invoked when the resolved UI language changes.
+func (s *ShellState) SetOnLanguageChanged(fn func(i18n.Language)) {
+	s.mu.Lock()
+	s.onLanguageChanged = fn
 	s.mu.Unlock()
 }
 
@@ -1200,6 +1208,7 @@ func (s *ShellState) OpenSettings() {
 		s.cacheSizeBytes = size
 	}
 	s.mu.Unlock()
+	s.Invalidate()
 }
 
 // ToggleSettings toggles the settings modal visibility.
@@ -1234,11 +1243,18 @@ func (s *ShellState) UpdateBinaries(bins media.Binaries) {
 
 func (s *ShellState) updateSettings(mut func(*settings.Settings)) {
 	s.mu.Lock()
-	next := s.current
+	prev := s.current
+	next := prev
 	mut(&next)
 	next = settings.Normalize(next)
 	s.current = next
+	sysLocale := s.cfg.SystemLocale
+	onLangChanged := s.onLanguageChanged
 	s.mu.Unlock()
+
+	if prev.Language != next.Language && onLangChanged != nil {
+		onLangChanged(i18n.ResolveLanguage(next.Language, sysLocale))
+	}
 
 	if s.cfg.SettingsPath != "" && s.cfg.SaveSettings != nil {
 		if err := s.cfg.SaveSettings(s.cfg.SettingsPath, next); err != nil {
@@ -1392,6 +1408,65 @@ func clampTimelineHeight(height, bodyHeight float32) float32 {
 	return clampFloat32(height, minH, maxH)
 }
 
+func computeSidebarSplitterSpans(
+	wsBounds, canvasBounds mygoui.Rect,
+	bodyH, effectiveTimelineH, laneTop, clipH float32,
+) (upperH, lowerTop, lowerH float32) {
+	var clipTop, clipBottom float32
+	if wsBounds.H > 0 && canvasBounds.H > 0 && clipH > 0 {
+		clipTop = (canvasBounds.Y - wsBounds.Y) + laneTop
+		clipBottom = clipTop + clipH
+	} else {
+		canvasTop := max(bodyH-effectiveTimelineH, 0) + 1 + theme.Spacing.TimelineToolbarHeight
+		canvasH := max(effectiveTimelineH-1-theme.Spacing.TimelineToolbarHeight, 0)
+		_, lt, ch := computeTrackLaneGeometry(mygoui.Rect{H: canvasH})
+		clipTop = canvasTop + lt
+		clipBottom = clipTop + ch
+	}
+	gapPad := theme.Spacing.XS / 2
+	upperH = clampFloat32(clipTop-gapPad, 0, bodyH)
+	lowerTop = clampFloat32(clipBottom+gapPad, upperH, bodyH)
+	lowerH = max(bodyH-lowerTop, 0)
+	return upperH, lowerTop, lowerH
+}
+
+func handleSidebarSplitter(
+	c *mygoui.Context,
+	s *ShellState,
+	handle mygoui.Element,
+	effectiveSidebarW, winW float32,
+) bool {
+	overshoot := mygoui.Local(handle, "overshoot", func() float32 { return 0 })
+	dx, _, held := handle.Dragged()
+	switch {
+	case handle.DoubleClicked():
+		*overshoot = 0
+		s.mu.Lock()
+		changed := s.sidebarWidth != theme.Spacing.SidebarDefaultWidth
+		s.sidebarWidth = theme.Spacing.SidebarDefaultWidth
+		s.mu.Unlock()
+		if changed {
+			c.Services().Invalidate()
+		}
+	case held:
+		if dx != 0 {
+			want := effectiveSidebarW + dx + *overshoot
+			clamped := clampSidebarWidth(want, winW)
+			*overshoot = want - clamped
+			s.mu.Lock()
+			changed := clamped != s.sidebarWidth
+			s.sidebarWidth = clamped
+			s.mu.Unlock()
+			if changed {
+				c.Services().Invalidate()
+			}
+		}
+	default:
+		*overshoot = 0
+	}
+	return held || handle.Hovered()
+}
+
 func renderWorkspace(
 	c *mygoui.Context,
 	s *ShellState,
@@ -1446,6 +1521,10 @@ func renderWorkspace(
 	effectiveTimelineH := clampTimelineHeight(desiredTimelineH, bodyH)
 	childShortcuts := allowShortcuts && !s.mediaBin.ConfirmOpen()
 	grip := theme.Spacing.SplitHandleGrip
+	canvasBounds, laneTop, clipH := s.timeline.TrackLaneVerticalSpan()
+	upperH, lowerTop, lowerH := computeSidebarSplitterSpans(
+		ws.Bounds(), canvasBounds, bodyH, effectiveTimelineH, laneTop, clipH,
+	)
 
 	ws.Children(func() {
 		vActive := false
@@ -1463,9 +1542,15 @@ func renderWorkspace(
 		vDiv.Draw(func(p *mygoui.Painter, r mygoui.Rect) {
 			p.Fill(r, pal.Border, 0)
 			if vActive {
-				upperH := max(r.H-effectiveTimelineH-1, 0)
-				if upperH > 0 {
-					p.Fill(mygoui.Rect{X: r.X, Y: r.Y, W: r.W, H: upperH}, pal.Accent, 0)
+				topSegH := min(upperH, r.H)
+				if topSegH > 0 {
+					p.Fill(mygoui.Rect{X: r.X, Y: r.Y, W: r.W, H: topSegH}, pal.Accent, 0)
+				}
+				if lowerH > 0 && lowerTop < r.H {
+					botSegH := min(lowerH, r.H-lowerTop)
+					if botSegH > 0 {
+						p.Fill(mygoui.Rect{X: r.X, Y: r.Y + lowerTop, W: r.W, H: botSegH}, pal.Accent, 0)
+					}
 				}
 			}
 		})
@@ -1547,47 +1632,29 @@ func renderWorkspace(
 			hActive = hHeld || hHandle.Hovered()
 		})
 
-		vHandle := mygoui.Box(c).
-			Key("workspace-sidebar-splitter").
+		vTopHandle := mygoui.Box(c).
+			Key("workspace-sidebar-splitter-top").
 			Absolute().
 			Left(effectiveSidebarW - (grip-1)/2).
 			Top(0).
 			Width(grip).
+			Height(upperH).
 			Cursor(mygoui.CursorResizeEW)
-		if bodyH <= 0 || bodyH > effectiveTimelineH+1 {
-			vHandle = vHandle.Bottom(effectiveTimelineH + 1)
-		} else {
-			vHandle = vHandle.Height(0)
+		vTopActive := handleSidebarSplitter(c, s, vTopHandle, effectiveSidebarW, winW)
+
+		vBottomActive := false
+		if lowerH > 0 {
+			vBottomHandle := mygoui.Box(c).
+				Key("workspace-sidebar-splitter-bottom").
+				Absolute().
+				Left(effectiveSidebarW - (grip-1)/2).
+				Top(lowerTop).
+				Width(grip).
+				Height(lowerH).
+				Cursor(mygoui.CursorResizeEW)
+			vBottomActive = handleSidebarSplitter(c, s, vBottomHandle, effectiveSidebarW, winW)
 		}
-		vOvershoot := mygoui.Local(vHandle, "overshoot", func() float32 { return 0 })
-		dx, _, vHeld := vHandle.Dragged()
-		switch {
-		case vHandle.DoubleClicked():
-			*vOvershoot = 0
-			s.mu.Lock()
-			changed := s.sidebarWidth != theme.Spacing.SidebarDefaultWidth
-			s.sidebarWidth = theme.Spacing.SidebarDefaultWidth
-			s.mu.Unlock()
-			if changed {
-				c.Services().Invalidate()
-			}
-		case vHeld:
-			if dx != 0 {
-				want := effectiveSidebarW + dx + *vOvershoot
-				clamped := clampSidebarWidth(want, winW)
-				*vOvershoot = want - clamped
-				s.mu.Lock()
-				changed := clamped != s.sidebarWidth
-				s.sidebarWidth = clamped
-				s.mu.Unlock()
-				if changed {
-					c.Services().Invalidate()
-				}
-			}
-		default:
-			*vOvershoot = 0
-		}
-		vActive = vHeld || vHandle.Hovered()
+		vActive = vTopActive || vBottomActive
 	})
 }
 
@@ -1653,14 +1720,14 @@ func renderTitleBar(
 				})
 				exportRunning := s.export != nil && s.export.Running()
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
-					Variant:  components.ButtonGhost,
+					Variant:  components.ButtonTitleBar,
 					Size:     components.ButtonSizeXS,
 					Disabled: exportRunning,
 				}).Clicked() {
 					s.TriggerOpenProject()
 				}
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionSave), components.ButtonOptions{
-					Variant:  components.ButtonGhost,
+					Variant:  components.ButtonTitleBar,
 					Size:     components.ButtonSizeXS,
 					Disabled: exportRunning,
 				}).Clicked() {
@@ -1697,7 +1764,7 @@ func renderTitleBar(
 					toggleKey = i18n.KeyToggleThemeLight
 				}
 				if components.Button(c, pal, i18n.T(lang, toggleKey), components.ButtonOptions{
-					Variant: components.ButtonGhost,
+					Variant: components.ButtonTitleBar,
 					Size:    components.ButtonSizeXS,
 				}).Clicked() {
 					cur := s.Settings()
@@ -1707,7 +1774,7 @@ func renderTitleBar(
 					})
 				}
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyOpenSettings), components.ButtonOptions{
-					Variant: components.ButtonGhost,
+					Variant: components.ButtonTitleBar,
 					Size:    components.ButtonSizeXS,
 				}).Clicked() {
 					s.ToggleSettings()
@@ -1788,7 +1855,40 @@ func renderSettingsModal(
 			})
 		})
 
-		// Group 2: Storage & Engine
+		// Group 2: Behavior (ordered from compact toggle to longer policy choices)
+		renderSettingsSection(c, pal, i18n.T(lang, i18n.KeySettingsBehavior), func() {
+			closeToTray := cur.CloseToTray
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsCloseToTray), func() {
+				if components.Switch(c, pal, &closeToTray, i18n.T(lang, i18n.KeySettingsCloseToTray)).Changed() {
+					s.updateSettings(func(st *settings.Settings) {
+						st.CloseToTray = closeToTray
+					})
+				}
+			})
+
+			afterExport := cur.AfterExport
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsAfterExport), func() {
+				if components.RadioGroup(c, pal, i18n.T(lang, i18n.KeySettingsAfterExport), &afterExport, []components.RadioOption[settings.AfterExportAction]{
+					{Value: settings.AfterExportNone, Label: i18n.T(lang, i18n.KeyAfterExportNone)},
+					{Value: settings.AfterExportReveal, Label: i18n.T(lang, i18n.KeyAfterExportReveal)},
+					{Value: settings.AfterExportPlay, Label: i18n.T(lang, i18n.KeyAfterExportPlay)},
+				}) {
+					s.updateSettings(func(st *settings.Settings) { st.AfterExport = afterExport })
+				}
+			})
+
+			exportDir := cur.DefaultExportDir
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsExportDir), func() {
+				if components.RadioGroup(c, pal, i18n.T(lang, i18n.KeySettingsExportDir), &exportDir, []components.RadioOption[settings.ExportDirPolicy]{
+					{Value: settings.ExportDirSource, Label: i18n.T(lang, i18n.KeyExportDirSource)},
+					{Value: settings.ExportDirLast, Label: i18n.T(lang, i18n.KeyExportDirLast)},
+				}) {
+					s.updateSettings(func(st *settings.Settings) { st.DefaultExportDir = exportDir })
+				}
+			})
+		})
+
+		// Group 3: Storage & Engine (ordered from short status/toggles to long paths)
 		renderSettingsSection(c, pal, i18n.T(lang, i18n.KeySettingsStorageEngine), func() {
 			modeKey := i18n.KeyRunModeStandard
 			if s.cfg.Portable {
@@ -1800,40 +1900,16 @@ func renderSettingsModal(
 					TextColor(pal.TextMuted)
 			})
 
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsDataDir), func() {
-				mygoui.Text(c, s.cfg.DataRoot).
+			encLabel := encoder
+			if encLabel == "" {
+				encLabel = i18n.T(lang, i18n.KeySettingsEncoderNone)
+			}
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsEncoder), func() {
+				mygoui.Text(c, encLabel).
 					Font(theme.Typography.MonoFamily).
-					FontSize(theme.Typography.SizeXS).
-					TextColor(pal.TextMuted).
-					Grow(1)
-				if components.Button(c, pal, i18n.T(lang, i18n.KeySettingsOpenDataDir), components.ButtonOptions{
-					Variant: components.ButtonDefault,
-					Size:    components.ButtonSizeSM,
-				}).Clicked() {
-					if s.cfg.OpenDir != nil {
-						_ = s.cfg.OpenDir(s.cfg.DataRoot)
-					}
-				}
-			})
-
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsCacheSize), func() {
-				mygoui.Text(c, formatByteSize(cacheSize)).
-					Font(theme.Typography.MonoFamily).
-					FontFeatures(theme.Typography.TabularNums).
 					FontSize(theme.Typography.SizeSM).
 					TextColor(pal.TextMuted)
-				if components.Button(c, pal, i18n.T(lang, i18n.KeySettingsClearCache), components.ButtonOptions{
-					Variant: components.ButtonDefault,
-					Size:    components.ButtonSizeSM,
-				}).Clicked() {
-					s.clearCache(services)
-				}
 			})
-			if !cacheNotice.empty() {
-				mygoui.Text(c, cacheNotice.render(lang)).
-					FontSize(theme.Typography.SizeXS).
-					TextColor(pal.TextMuted)
-			}
 
 			clearOnExit := cur.ClearCacheOnExit
 			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsClearCacheOnExit), func() {
@@ -1863,58 +1939,50 @@ func renderSettingsModal(
 				}
 			})
 
-			if bins.FFmpeg != "" {
-				renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsFFmpegPath), func() {
-					mygoui.Text(c, bins.FFmpeg).
-						Font(theme.Typography.MonoFamily).
-						FontSize(theme.Typography.SizeXS).
-						TextColor(pal.TextMuted)
-				})
-			}
-
-			encLabel := encoder
-			if encLabel == "" {
-				encLabel = i18n.T(lang, i18n.KeySettingsEncoderNone)
-			}
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsEncoder), func() {
-				mygoui.Text(c, encLabel).
+			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsCacheSize), func() {
+				mygoui.Text(c, formatByteSize(cacheSize)).
 					Font(theme.Typography.MonoFamily).
+					FontFeatures(theme.Typography.TabularNums).
 					FontSize(theme.Typography.SizeSM).
 					TextColor(pal.TextMuted)
-			})
-		})
-
-		// Group 3: Behavior
-		renderSettingsSection(c, pal, i18n.T(lang, i18n.KeySettingsBehavior), func() {
-			exportDir := cur.DefaultExportDir
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsExportDir), func() {
-				if components.RadioGroup(c, pal, i18n.T(lang, i18n.KeySettingsExportDir), &exportDir, []components.RadioOption[settings.ExportDirPolicy]{
-					{Value: settings.ExportDirSource, Label: i18n.T(lang, i18n.KeyExportDirSource)},
-					{Value: settings.ExportDirLast, Label: i18n.T(lang, i18n.KeyExportDirLast)},
-				}) {
-					s.updateSettings(func(st *settings.Settings) { st.DefaultExportDir = exportDir })
+				if components.Button(c, pal, i18n.T(lang, i18n.KeySettingsClearCache), components.ButtonOptions{
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() {
+					s.clearCache(services)
 				}
 			})
+			if !cacheNotice.empty() {
+				mygoui.Text(c, cacheNotice.render(lang)).
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.TextMuted)
+			}
 
-			afterExport := cur.AfterExport
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsAfterExport), func() {
-				if components.RadioGroup(c, pal, i18n.T(lang, i18n.KeySettingsAfterExport), &afterExport, []components.RadioOption[settings.AfterExportAction]{
-					{Value: settings.AfterExportNone, Label: i18n.T(lang, i18n.KeyAfterExportNone)},
-					{Value: settings.AfterExportReveal, Label: i18n.T(lang, i18n.KeyAfterExportReveal)},
-					{Value: settings.AfterExportPlay, Label: i18n.T(lang, i18n.KeyAfterExportPlay)},
-				}) {
-					s.updateSettings(func(st *settings.Settings) { st.AfterExport = afterExport })
-				}
-			})
+			renderSettingPathRow(
+				c, pal, "settings-open-data-dir",
+				i18n.T(lang, i18n.KeySettingsDataDir),
+				s.cfg.DataRoot,
+				i18n.T(lang, i18n.KeySettingsOpenDataDir),
+				func() {
+					if s.cfg.OpenDir != nil {
+						_ = s.cfg.OpenDir(s.cfg.DataRoot)
+					}
+				},
+			)
 
-			closeToTray := cur.CloseToTray
-			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsCloseToTray), func() {
-				if components.Switch(c, pal, &closeToTray, i18n.T(lang, i18n.KeySettingsCloseToTray)).Changed() {
-					s.updateSettings(func(st *settings.Settings) {
-						st.CloseToTray = closeToTray
-					})
-				}
-			})
+			if bins.FFmpeg != "" {
+				renderSettingPathRow(
+					c, pal, "settings-open-ffmpeg-dir",
+					i18n.T(lang, i18n.KeySettingsFFmpegPath),
+					bins.FFmpeg,
+					i18n.T(lang, i18n.KeySettingsOpenFFmpegDir),
+					func() {
+						if s.cfg.OpenDir != nil {
+							_ = s.cfg.OpenDir(filepath.Dir(bins.FFmpeg))
+						}
+					},
+				)
+			}
 		})
 
 		if saveErr != "" {
@@ -1952,10 +2020,52 @@ func renderSettingRow(c *mygoui.Context, pal theme.Palette, label string, contro
 		AlignItems(mygoui.Center).
 		Children(func() {
 			mygoui.Text(c, label).
+				SingleLine().
 				FontSize(theme.Typography.SizeBase).
 				TextColor(pal.Text).
-				Grow(1)
+				Grow(1).
+				Shrink(0)
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(controls)
+		})
+}
+
+func renderSettingPathRow(
+	c *mygoui.Context,
+	pal theme.Palette,
+	btnKey string,
+	label string,
+	pathValue string,
+	openLabel string,
+	onOpen func(),
+) {
+	mygoui.Row(c).
+		FillWidth().
+		Gap(theme.Spacing.SM).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			mygoui.Text(c, label).
+				SingleLine().
+				FontSize(theme.Typography.SizeBase).
+				TextColor(pal.Text).
+				Shrink(0)
+			mygoui.Text(c, pathValue).
+				SingleLine().
+				TruncateMiddle().
+				Font(theme.Typography.MonoFamily).
+				FontSize(theme.Typography.SizeXS).
+				TextColor(pal.TextMuted).
+				Grow(1).
+				Shrink(1).
+				MinWidth(0).
+				TextAlign(mygoui.End)
+			mygoui.Box(c).Key(btnKey).Shrink(0).Children(func() {
+				if components.Button(c, pal, openLabel, components.ButtonOptions{
+					Variant: components.ButtonDefault,
+					Size:    components.ButtonSizeSM,
+				}).Clicked() && onOpen != nil {
+					onOpen()
+				}
+			})
 		})
 }
 

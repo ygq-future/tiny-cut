@@ -334,26 +334,160 @@ func TestShellUI_SidebarSplitterDisabledInTimelineRegion(t *testing.T) {
 
 	initialW := shell.SidebarWidth()
 	dividerX := initialW
+	timelineTop := float32(760) - shell.TimelineHeight()
 
-	// Dragging horizontally on the divider line inside the timeline height region must NOT resize the sidebar.
-	timelineY := float32(760) - shell.TimelineHeight()*0.5
-	tester.Press(dividerX, timelineY)
-	tester.Move(dividerX+90, timelineY)
-	tester.Release(dividerX+90, timelineY)
+	// 1. Dragging horizontally inside the track clip lane gap must NOT resize the sidebar.
+	clipGapY := timelineTop + 110
+	tester.Press(dividerX, clipGapY)
+	tester.Move(dividerX+90, clipGapY)
+	tester.Release(dividerX+90, clipGapY)
 	tester.Frame()
 
 	if got := shell.SidebarWidth(); got != initialW {
-		t.Fatalf("expected sidebar width unchanged (%v) when dragging in timeline region, got %v", initialW, got)
+		t.Fatalf("expected sidebar width unchanged (%v) when dragging in clip lane gap, got %v", initialW, got)
 	}
 
-	// Dragging horizontally on the divider line in the upper preview region DOES resize the sidebar.
+	// 2. Dragging in the preview region resizes the sidebar.
 	previewY := float32(200)
 	tester.Press(dividerX, previewY)
-	tester.Move(dividerX+80, previewY)
-	tester.Release(dividerX+80, previewY)
+	tester.Move(dividerX+60, previewY)
+	tester.Release(dividerX+60, previewY)
 	tester.Frame()
 
-	if got := shell.SidebarWidth(); got <= initialW+60 {
-		t.Fatalf("expected sidebar width to increase when dragging in preview region (initial=%v, got=%v)", initialW, got)
+	afterPreviewW := shell.SidebarWidth()
+	if afterPreviewW <= initialW+40 {
+		t.Fatalf("expected sidebar width to increase when dragging in preview region (initial=%v, got=%v)", initialW, afterPreviewW)
+	}
+
+	// 3. Dragging in the timeline upper region (toolbar / ruler / top blank above clip lane) also resizes the sidebar.
+	timelineUpperY := timelineTop + 45
+	tester.Press(afterPreviewW, timelineUpperY)
+	tester.Move(afterPreviewW+40, timelineUpperY)
+	tester.Release(afterPreviewW+40, timelineUpperY)
+	tester.Frame()
+
+	afterUpperTLW := shell.SidebarWidth()
+	if afterUpperTLW <= afterPreviewW+25 {
+		t.Fatalf("expected sidebar width to increase when dragging in timeline upper blank/ruler region (prev=%v, got=%v)", afterPreviewW, afterUpperTLW)
+	}
+
+	// 4. Dragging in the bottom blank area below the clip lane also resizes the sidebar.
+	bottomBlankY := float32(760) - 8
+	tester.Press(afterUpperTLW, bottomBlankY)
+	tester.Move(afterUpperTLW-50, bottomBlankY)
+	tester.Release(afterUpperTLW-50, bottomBlankY)
+	tester.Frame()
+
+	afterBottomW := shell.SidebarWidth()
+	if afterBottomW >= afterUpperTLW-30 {
+		t.Fatalf("expected sidebar width to decrease when dragging in bottom blank area (prev=%v, got=%v)", afterUpperTLW, afterBottomW)
+	}
+
+	// 5. Double-clicking the bottom blank splitter resets sidebar width to default.
+	tester.ClickAt(afterBottomW, bottomBlankY)
+	tester.Advance(40 * time.Millisecond)
+	tester.ClickAt(afterBottomW, bottomBlankY)
+	tester.Frame()
+	if got := shell.SidebarWidth(); got != theme.Spacing.SidebarDefaultWidth {
+		t.Fatalf("expected double-click on bottom splitter to reset width to %v, got %v", theme.Spacing.SidebarDefaultWidth, got)
+	}
+}
+
+func TestShellUI_SettingsLayoutOrderAndFFmpegPathRow(t *testing.T) {
+	dataRoot := filepath.Join(t.TempDir(), "very-long-workspace-data-directory-name-for-layout-testing")
+	longFFmpegPath := `C:\Users\Administrator\AppData\Local\Programs\FFmpeg\Builds\ffmpeg-7.1.1-essentials_build\bin\ffmpeg.exe`
+	var openedDirs []string
+
+	shell := NewShellState(ShellConfig{
+		DataRoot:     dataRoot,
+		CacheDir:     t.TempDir(),
+		SettingsPath: settings.FilePath(t.TempDir()),
+		Initial:      settings.Default(),
+		InitialBins: media.Binaries{
+			FFmpeg:  longFFmpegPath,
+			FFprobe: `C:\Users\Administrator\AppData\Local\Programs\FFmpeg\Builds\ffmpeg-7.1.1-essentials_build\bin\ffprobe.exe`,
+		},
+		DetectEncoder: func(context.Context, string) string { return "libx264" },
+		OpenDir: func(dir string) error {
+			openedDirs = append(openedDirs, dir)
+			return nil
+		},
+		OpenVideo: stubPreviewOpener,
+	})
+	defer shell.Close()
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	shell.OpenSettings()
+	tester.Frame()
+	if !shell.SettingsOpen() {
+		t.Fatal("expected OpenSettings to open modal")
+	}
+
+	assertVerticalOrder := func(keys ...i18n.Key) {
+		t.Helper()
+		var prevY float32 = -1
+		var prevLabel string
+		for _, k := range keys {
+			label := i18n.T(i18n.LangZhCN, k)
+			rect, ok := tester.Find(label)
+			if !ok {
+				t.Fatalf("expected settings label %q to be rendered", label)
+			}
+			if prevY >= 0 && rect.Y <= prevY {
+				t.Fatalf("expected %q (y=%v) below %q (y=%v)", label, rect.Y, prevLabel, prevY)
+			}
+			prevY = rect.Y
+			prevLabel = label
+		}
+	}
+
+	// Sections ordered: Appearance -> Behavior -> Storage & Engine.
+	assertVerticalOrder(i18n.KeySettingsAppearance, i18n.KeySettingsBehavior, i18n.KeySettingsStorageEngine)
+	// Behavior ordered short to long.
+	assertVerticalOrder(i18n.KeySettingsCloseToTray, i18n.KeySettingsAfterExport, i18n.KeySettingsExportDir)
+	// Storage & Engine ordered short to long.
+	assertVerticalOrder(
+		i18n.KeySettingsRunMode,
+		i18n.KeySettingsEncoder,
+		i18n.KeySettingsClearCacheOnExit,
+		i18n.KeySettingsFFmpegStatus,
+		i18n.KeySettingsCacheSize,
+		i18n.KeySettingsDataDir,
+		i18n.KeySettingsFFmpegPath,
+	)
+
+	ffmpegLabelRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeySettingsFFmpegPath))
+	if !ok {
+		t.Fatal("expected ffmpeg path row label")
+	}
+	if ffmpegLabelRect.H > 26 {
+		t.Fatalf("expected ffmpeg label to stay single-line, got height %v", ffmpegLabelRect.H)
+	}
+	pathRect, ok := tester.Find(longFFmpegPath)
+	if !ok {
+		t.Fatal("expected ffmpeg path text element")
+	}
+	if pathRect.H > 24 {
+		t.Fatalf("expected long ffmpeg path to stay single-line (middle-truncated), got height %v", pathRect.H)
+	}
+	if pathRect.X+pathRect.W > 1280 {
+		t.Fatalf("expected ffmpeg path to fit inside modal/window bounds, got right edge %v", pathRect.X+pathRect.W)
+	}
+
+	// Open folder button on the FFmpeg path row opens filepath.Dir(longFFmpegPath).
+	openBtnY := ffmpegLabelRect.Y + ffmpegLabelRect.H*0.5
+	// Click near the right edge of the row where the "打开目录" button sits.
+	tester.ClickAt(pathRect.X+pathRect.W+40, openBtnY)
+	tester.Frame()
+
+	wantDir := filepath.Dir(longFFmpegPath)
+	if len(openedDirs) != 1 || openedDirs[0] != wantDir {
+		t.Fatalf("expected OpenDir(%q), got %v", wantDir, openedDirs)
 	}
 }

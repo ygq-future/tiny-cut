@@ -84,6 +84,7 @@ func TestMonochromeAccentConstraint(t *testing.T) {
 			"AccentText":                  {pal.AccentText.R, pal.AccentText.G, pal.AccentText.B},
 			"Focus":                       {pal.Focus.R, pal.Focus.G, pal.Focus.B},
 			"Selection":                   {pal.Selection.R, pal.Selection.G, pal.Selection.B},
+			"TitleBarButtonText":          {pal.TitleBarButtonText.R, pal.TitleBarButtonText.G, pal.TitleBarButtonText.B},
 			"TimelineBg":                  {pal.TimelineBg.R, pal.TimelineBg.G, pal.TimelineBg.B},
 			"TimelineRulerBg":             {pal.TimelineRulerBg.R, pal.TimelineRulerBg.G, pal.TimelineRulerBg.B},
 			"TimelineTickMajor":           {pal.TimelineTickMajor.R, pal.TimelineTickMajor.G, pal.TimelineTickMajor.B},
@@ -136,5 +137,25 @@ func TestButtonHoverDistinctFromCardHover(t *testing.T) {
 				t.Errorf("dark=%v %s must stay monochrome neutral (got RGB %d, %d, %d)", pal.Dark, name, c.r, c.g, c.b)
 			}
 		}
+	}
+}
+
+func TestTitleBarButtonTextScale(t *testing.T) {
+	dark := Resolve(ModeDark, true)
+	if dark.TitleBarButtonText.R <= dark.TextMuted.R || dark.TitleBarButtonText.R >= dark.Text.R {
+		t.Fatalf("dark TitleBarButtonText (%d) must sit strictly between TextMuted (%d) and Text (%d)",
+			dark.TitleBarButtonText.R, dark.TextMuted.R, dark.Text.R)
+	}
+	if dark.TitleBarButtonText.R >= 250 {
+		t.Fatalf("dark TitleBarButtonText (%d) must not be pure white", dark.TitleBarButtonText.R)
+	}
+
+	light := Resolve(ModeLight, false)
+	if light.TitleBarButtonText.R >= light.TextMuted.R || light.TitleBarButtonText.R <= light.Text.R {
+		t.Fatalf("light TitleBarButtonText (%d) must sit strictly between Text (%d) and TextMuted (%d)",
+			light.TitleBarButtonText.R, light.Text.R, light.TextMuted.R)
+	}
+	if light.TitleBarButtonText.R <= 15 {
+		t.Fatalf("light TitleBarButtonText (%d) must not be pure black", light.TitleBarButtonText.R)
 	}
 }

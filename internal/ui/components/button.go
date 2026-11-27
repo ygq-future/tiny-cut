@@ -14,8 +14,10 @@ const (
 	ButtonDefault ButtonVariant = iota
 	// ButtonPrimary renders a solid monochrome high-contrast primary button.
 	ButtonPrimary
-	// ButtonGhost renders a borderless chrome button (e.g. title bar actions).
+	// ButtonGhost renders a borderless chrome button (e.g. toolbar actions).
 	ButtonGhost
+	// ButtonTitleBar renders a borderless titlebar action with off-white/off-black resting text.
+	ButtonTitleBar
 )
 
 // ButtonSize selects the compact height and horizontal padding of a Button.
@@ -101,6 +103,18 @@ func Button(c *mygoui.Context, pal theme.Palette, label string, opts ButtonOptio
 		}
 		textColor = pal.TextMuted
 		if hovered || pressed {
+			textColor = pal.Text
+		}
+	case ButtonTitleBar:
+		if pressed {
+			btn = btn.Background(pal.ControlPressed)
+		} else if hovered {
+			btn = btn.Background(pal.ControlHover)
+		}
+		textColor = pal.TitleBarButtonText
+		if opts.Disabled {
+			textColor = pal.TextMuted
+		} else if hovered || pressed {
 			textColor = pal.Text
 		}
 	default:

@@ -83,12 +83,12 @@ func windowControlBtn(
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
 
-	fg := pal.TextMuted
+	fg := pal.TitleBarButtonText
 	if pressed {
-		btn = btn.Background(pal.SurfacePressed)
+		btn = btn.Background(pal.ControlPressed)
 		fg = pal.Text
 	} else if hovered {
-		btn = btn.Background(pal.SurfaceHover)
+		btn = btn.Background(pal.ControlHover)
 		fg = pal.Text
 	}
 

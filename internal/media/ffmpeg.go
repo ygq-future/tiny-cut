@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -157,28 +160,38 @@ func (p DownloadProgress) Percent() float64 {
 	return pct
 }
 
+const (
+	defaultProxyConnectTimeout  = 10 * time.Second
+	defaultProxyHeaderTimeout   = 15 * time.Second
+	defaultProxyIdleTimeout     = 15 * time.Second
+	defaultDirectConnectTimeout = 15 * time.Second
+	defaultDirectHeaderTimeout  = 30 * time.Second
+)
+
 // DownloadOptions configures DownloadEssentials.
 type DownloadOptions struct {
-	URL        string
-	DestDir    string
-	HTTPClient *http.Client
-	OnProgress func(DownloadProgress)
+	URL                 string
+	DestDir             string
+	HTTPClient          *http.Client
+	ResolveProxy        func(*http.Request) (*url.URL, error)
+	ProxyConnectTimeout time.Duration
+	ProxyHeaderTimeout  time.Duration
+	ProxyIdleTimeout    time.Duration
+	OnProgress          func(DownloadProgress)
 }
 
 // DownloadEssentials downloads the FFmpeg essentials zip archive and extracts
-// only ffmpeg.exe and ffprobe.exe into opts.DestDir. Temporary files are always
-// cleaned up on completion, error, or context cancellation.
+// only ffmpeg.exe and ffprobe.exe into opts.DestDir. When HTTPClient is nil,
+// it resolves the system proxy first and automatically falls back to a DIRECT
+// connection if the proxy connection or transfer times out or fails. Temporary
+// files are always cleaned up on completion, error, or context cancellation.
 func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 	if opts.DestDir == "" {
 		return errors.New("destination directory is empty")
 	}
-	url := opts.URL
-	if url == "" {
-		url = DefaultEssentialsURL
-	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{}
+	targetURL := opts.URL
+	if targetURL == "" {
+		targetURL = DefaultEssentialsURL
 	}
 
 	if err := os.MkdirAll(opts.DestDir, 0o755); err != nil {
@@ -195,7 +208,128 @@ func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 		_ = os.Remove(tmpPath)
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if opts.HTTPClient != nil {
+		if err := downloadArchiveAttempt(ctx, targetURL, opts.HTTPClient, tmpFile, 0, opts.OnProgress); err != nil {
+			return err
+		}
+	} else {
+		if err := downloadWithProxyFallback(ctx, targetURL, opts, tmpFile); err != nil {
+			return err
+		}
+	}
+
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close temporary archive: %w", err)
+	}
+
+	if opts.OnProgress != nil {
+		opts.OnProgress(DownloadProgress{Stage: StageExtracting})
+	}
+
+	if err := ExtractFFmpegBinaries(tmpPath, opts.DestDir); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func downloadWithProxyFallback(
+	ctx context.Context,
+	targetURL string,
+	opts DownloadOptions,
+	tmpFile *os.File,
+) error {
+	resolveProxy := opts.ResolveProxy
+	if resolveProxy == nil {
+		resolveProxy = ResolveSystemProxy
+	}
+	proxyConnTimeout := opts.ProxyConnectTimeout
+	if proxyConnTimeout <= 0 {
+		proxyConnTimeout = defaultProxyConnectTimeout
+	}
+	proxyHeaderTimeout := opts.ProxyHeaderTimeout
+	if proxyHeaderTimeout <= 0 {
+		proxyHeaderTimeout = defaultProxyHeaderTimeout
+	}
+	proxyIdleTimeout := opts.ProxyIdleTimeout
+	if proxyIdleTimeout <= 0 {
+		proxyIdleTimeout = defaultProxyIdleTimeout
+	}
+
+	var proxyURL *url.URL
+	if probeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil); err == nil {
+		if u, pErr := resolveProxy(probeReq); pErr == nil && u != nil {
+			proxyURL = u
+		}
+	}
+
+	if proxyURL != nil {
+		proxyTransport := cloneDefaultTransport(http.ProxyURL(proxyURL), proxyConnTimeout, proxyHeaderTimeout)
+		defer proxyTransport.CloseIdleConnections()
+		proxyClient := &http.Client{Transport: proxyTransport}
+
+		err := downloadArchiveAttempt(ctx, targetURL, proxyClient, tmpFile, proxyIdleTimeout, opts.OnProgress)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+
+	directTransport := cloneDefaultTransport(nil, defaultDirectConnectTimeout, defaultDirectHeaderTimeout)
+	defer directTransport.CloseIdleConnections()
+	directClient := &http.Client{Transport: directTransport}
+	return downloadArchiveAttempt(ctx, targetURL, directClient, tmpFile, 0, opts.OnProgress)
+}
+
+func cloneDefaultTransport(
+	proxy func(*http.Request) (*url.URL, error),
+	connectTimeout time.Duration,
+	headerTimeout time.Duration,
+) *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   connectTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	tr.Proxy = proxy
+	tr.DialContext = dialer.DialContext
+	tr.TLSHandshakeTimeout = connectTimeout
+	tr.ResponseHeaderTimeout = headerTimeout
+	return tr
+}
+
+func downloadArchiveAttempt(
+	ctx context.Context,
+	targetURL string,
+	client *http.Client,
+	tmpFile *os.File,
+	idleTimeout time.Duration,
+	onProgress func(DownloadProgress),
+) error {
+	if err := tmpFile.Truncate(0); err != nil {
+		return fmt.Errorf("reset temporary archive: %w", err)
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seek temporary archive: %w", err)
+	}
+
+	attemptCtx := ctx
+	var attemptCancel context.CancelFunc
+	var stalled atomic.Bool
+	var stallTimer *time.Timer
+	if idleTimeout > 0 {
+		attemptCtx, attemptCancel = context.WithCancel(ctx)
+		defer attemptCancel()
+	}
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("build download request: %w", err)
 	}
@@ -205,6 +339,9 @@ func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 		return fmt.Errorf("download archive: %w", err)
 	}
 	defer func() {
+		if stallTimer != nil {
+			stallTimer.Stop()
+		}
 		_ = resp.Body.Close()
 	}()
 
@@ -212,13 +349,20 @@ func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 		return fmt.Errorf("download failed with HTTP %d", resp.StatusCode)
 	}
 
+	if idleTimeout > 0 {
+		stallTimer = time.AfterFunc(idleTimeout, func() {
+			stalled.Store(true)
+			attemptCancel()
+		})
+	}
+
 	total := resp.ContentLength
 	var downloaded int64
 	startedAt := time.Now()
 	lastReport := time.Time{}
 
-	emit := func(stage DownloadStage, force bool) {
-		if opts.OnProgress == nil {
+	emit := func(force bool) {
+		if onProgress == nil {
 			return
 		}
 		now := time.Now()
@@ -231,15 +375,15 @@ func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 		if elapsed > 0.01 {
 			speed = float64(downloaded) / elapsed
 		}
-		opts.OnProgress(DownloadProgress{
-			Stage:       stage,
+		onProgress(DownloadProgress{
+			Stage:       StageDownloading,
 			Downloaded:  downloaded,
 			Total:       total,
 			BytesPerSec: speed,
 		})
 	}
 
-	emit(StageDownloading, true)
+	emit(true)
 
 	buf := make([]byte, 32*1024)
 	for {
@@ -248,32 +392,27 @@ func DownloadEssentials(ctx context.Context, opts DownloadOptions) error {
 		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if stallTimer != nil {
+				stallTimer.Reset(idleTimeout)
+			}
 			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
 				return fmt.Errorf("write archive: %w", writeErr)
 			}
 			downloaded += int64(n)
-			emit(StageDownloading, false)
+			emit(false)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
+			if stalled.Load() && ctx.Err() == nil {
+				return fmt.Errorf("read archive: %w", context.DeadlineExceeded)
+			}
 			return fmt.Errorf("read archive: %w", readErr)
 		}
 	}
 
-	emit(StageDownloading, true)
-
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temporary archive: %w", err)
-	}
-
-	emit(StageExtracting, true)
-
-	if err := ExtractFFmpegBinaries(tmpPath, opts.DestDir); err != nil {
-		return err
-	}
-
+	emit(true)
 	return nil
 }
 
@@ -367,6 +506,15 @@ func extractZipEntryAtomic(f *zip.File, destPath string) error {
 	return nil
 }
 
+// IsDownloadTimeout reports whether err represents a context deadline or network timeout.
+func IsDownloadTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // FormatUserError converts a download or extraction error into a readable Chinese message.
 func FormatUserError(err error) string {
 	if err == nil {
@@ -375,7 +523,7 @@ func FormatUserError(err error) string {
 	if errors.Is(err, context.Canceled) {
 		return "已取消下载"
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if IsDownloadTimeout(err) {
 		return "下载超时，请检查网络后重试，或使用下方离线方式安装"
 	}
 	msg := err.Error()

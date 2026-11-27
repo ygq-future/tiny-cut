@@ -329,7 +329,7 @@ func classifyDownloadError(err error) localizedMsg {
 	if errors.Is(err, context.Canceled) {
 		return localizedMsg{key: i18n.KeyFFmpegErrCanceled}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if media.IsDownloadTimeout(err) {
 		return localizedMsg{key: i18n.KeyFFmpegErrTimeout}
 	}
 	msg := err.Error()

@@ -126,6 +126,7 @@ type TimelineState struct {
 	lastTrimHUD       TrimHUDState
 	lastLaneTop       float32
 	lastClipH         float32
+	lastCanvasBounds  mygoui.Rect
 
 	decodeWg     sync.WaitGroup
 	stripBitmaps map[string]*mygoui.Bitmap
@@ -260,6 +261,14 @@ func (s *TimelineState) DisplayViewport() timeline.Viewport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.displayVP
+}
+
+// TrackLaneVerticalSpan returns the latest rendered timeline canvas bounds and
+// the local vertical position/height of the clip lane within that canvas.
+func (s *TimelineState) TrackLaneVerticalSpan() (canvasBounds mygoui.Rect, laneTop, clipH float32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastCanvasBounds, s.lastLaneTop, s.lastClipH
 }
 
 // IsFitToggleActive reports whether the Fit button is currently in overview-toggle state
@@ -1804,6 +1813,7 @@ func renderTimelineCanvas(
 		s.setViewportWidth(float64(bounds.W))
 		_, localLaneTop, localClipH := computeTrackLaneGeometry(mygoui.Rect{W: bounds.W, H: bounds.H})
 		s.mu.Lock()
+		s.lastCanvasBounds = bounds
 		s.lastLaneTop = localLaneTop
 		s.lastClipH = localClipH
 		s.mu.Unlock()

@@ -48,6 +48,7 @@ type Palette struct {
 	BadgeText                   mygoui.Color
 	TitleBarBg                  mygoui.Color
 	TitleBarBorder              mygoui.Color
+	TitleBarButtonText          mygoui.Color
 	TimelineBg                  mygoui.Color
 	TimelineRulerBg             mygoui.Color
 	TimelineTickMajor           mygoui.Color
@@ -277,6 +278,7 @@ var darkPalette = Palette{
 	BadgeText:                   mygoui.Hex("#e4e4e7"),
 	TitleBarBg:                  mygoui.Hex("#09090b"),
 	TitleBarBorder:              mygoui.Hex("#27272a"),
+	TitleBarButtonText:          mygoui.Hex("#d4d4d8"),
 	TimelineBg:                  mygoui.Hex("#0c0c0e"),
 	TimelineRulerBg:             mygoui.Hex("#111113"),
 	TimelineTickMajor:           mygoui.Hex("#52525b"),
@@ -326,6 +328,7 @@ var lightPalette = Palette{
 	BadgeText:                   mygoui.Hex("#27272a"),
 	TitleBarBg:                  mygoui.Hex("#fafafa"),
 	TitleBarBorder:              mygoui.Hex("#e4e4e7"),
+	TitleBarButtonText:          mygoui.Hex("#3f3f46"),
 	TimelineBg:                  mygoui.Hex("#f8f8fa"),
 	TimelineRulerBg:             mygoui.Hex("#f4f4f5"),
 	TimelineTickMajor:           mygoui.Hex("#a1a1aa"),
