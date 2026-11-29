@@ -762,7 +762,15 @@ func (s *PreviewState) Play() {
 		return
 	}
 	s.ff.clear()
-	if playhead == 0 || s.deck.active == nil || s.deck.active.clipID != loc.Clip.ID || s.deck.active.path != effPath || s.scrub.playerSyncDirty {
+	slotPos := time.Duration(0)
+	if s.deck.active != nil {
+		if s.deck.active.hasPendingSeek {
+			slotPos = s.deck.active.pendingSeek
+		} else {
+			slotPos = s.deck.active.player.Position()
+		}
+	}
+	if playhead == 0 || s.deck.active == nil || s.deck.active.clipID != loc.Clip.ID || s.deck.active.path != effPath || s.scrub.playerSyncDirty || absDuration(slotPos-loc.SourceTime) > previewSameFileContiguousEps {
 		s.scrub.playerSyncDirty = false
 		s.syncTrackToTimeLocked(playhead)
 	}
@@ -1455,6 +1463,7 @@ func (s *PreviewState) ScrubAsset(t time.Duration, now time.Time, final bool) {
 	}
 
 	s.assetScrubbing = true
+	s.ff.clear()
 	s.requestAssetAudioScrubLocked(t)
 	if s.requestAssetScrubFastLocked(t, now) {
 		s.lastAssetScrubAt = now
@@ -1552,7 +1561,11 @@ func (s *PreviewState) OnTimelineChanged() {
 		s.invalidate()
 		return
 	}
-	if s.deck.active == nil || s.deck.active.clipID != loc.Clip.ID || s.deck.active.path != effPath || !wasPlaying || s.scrub.playerSyncDirty || absDuration(s.deck.active.player.Position()-loc.SourceTime) > previewSameFileContiguousEps {
+	if wasPlaying && !s.scrub.playerSyncDirty && s.deck.active != nil && s.deck.active.path == effPath &&
+		absDuration(s.deck.active.player.Position()-loc.SourceTime) <= previewSameFileContiguousEps {
+		s.deck.active.clipID = loc.Clip.ID
+		s.deck.active.assetID = loc.Clip.AssetID
+	} else {
 		s.scrub.prepareEngineFallback()
 		s.syncTrackToTimeLocked(playhead)
 		if wasPlaying {
@@ -2286,7 +2299,7 @@ func (s *PreviewState) onScrubFrameError(path string, gen uint64, err error) {
 	s.scrub.markFailed(path)
 	wasFastForward := s.ff.onDecodeError()
 	applog.Warn("fast scrub decoder fell back to media engine", "path", path, "err", err)
-	if !s.playing || wasFastForward {
+	if !s.playing || s.scrubbing || s.assetScrubbing || wasFastForward {
 		switch {
 		case s.trimPreviewActive && s.trimAssetID != "":
 			s.syncTrimPreviewLocked(s.trimAssetID, s.trimSourceTime)

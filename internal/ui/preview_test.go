@@ -20,18 +20,19 @@ import (
 )
 
 type fakePreviewPlayer struct {
-	mu       sync.Mutex
-	path     string
-	ready    bool
-	playing  bool
-	ended    bool
-	err      error
-	duration time.Duration
-	position time.Duration
-	volume   float64
-	rate     float64
-	w, h     int
-	closed   bool
+	mu          sync.Mutex
+	path        string
+	ready       bool
+	playing     bool
+	ended       bool
+	err         error
+	duration    time.Duration
+	position    time.Duration
+	volume      float64
+	rate        float64
+	w, h        int
+	closed      bool
+	videoPlayer *mygoui.VideoPlayer
 
 	seeks       []time.Duration
 	playCalls   int
@@ -161,7 +162,11 @@ func (p *fakePreviewPlayer) Close() {
 	p.playing = false
 }
 
-func (p *fakePreviewPlayer) VideoPlayer() *mygoui.VideoPlayer { return nil }
+func (p *fakePreviewPlayer) VideoPlayer() *mygoui.VideoPlayer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.videoPlayer
+}
 
 func (p *fakePreviewPlayer) setPosition(pos time.Duration) {
 	p.mu.Lock()

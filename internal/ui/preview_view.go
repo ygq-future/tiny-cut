@@ -169,9 +169,14 @@ func renderPreviewStage(
 
 	if hasPlayableSource {
 		stage.HandleInput(func(ev mygoui.InputEvent) bool {
-			if ev.Kind == mygoui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
-				s.TogglePlay()
-				return true
+			switch ev.Kind {
+			case mygoui.InputPointerDown:
+				return ev.Button == 0
+			case mygoui.InputPointerUp:
+				if ev.Button == 0 && !ev.Canceled {
+					s.TogglePlay()
+					return true
+				}
 			}
 			return false
 		})
@@ -183,7 +188,14 @@ func renderPreviewStage(
 				mygoui.Video(c, vp).Fill().Fit(mygoui.Contain)
 			}
 			if scrubBmp != nil {
-				mygoui.Image(c, scrubBmp).Fill().Fit(mygoui.Contain)
+				mygoui.Image(c, scrubBmp).
+					Absolute().
+					Left(0).
+					Top(0).
+					Fill().
+					Background(pal.PreviewStageBg).
+					Fit(mygoui.Contain).
+					IgnoreInput(true)
 			}
 		}
 

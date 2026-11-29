@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"errors"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,8 +13,10 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/timeline"
+	"tiny-cut/internal/ui/theme"
 )
 
 type fakeScrubCall struct {
@@ -30,6 +34,7 @@ type fakeScrubDecoder struct {
 	blockFirst chan struct{}
 	firstHit   chan struct{}
 	firstDone  bool
+	yForTarget func(time.Duration) byte
 	decodedCh  chan fakeScrubCall
 }
 
@@ -78,8 +83,15 @@ func (d *fakeScrubDecoder) DecodeFrame(req media.ScrubDecodeRequest) (media.Scru
 		buf = make([]byte, yLen+uvLen)
 	}
 	buf = buf[:yLen+uvLen]
+	yVal := byte(128)
+	d.mu.Lock()
+	yFn := d.yForTarget
+	d.mu.Unlock()
+	if yFn != nil {
+		yVal = yFn(req.Target)
+	}
 	for i := range yLen {
-		buf[i] = 128
+		buf[i] = yVal
 	}
 	for i := yLen; i < yLen+uvLen; i++ {
 		buf[i] = 128
@@ -939,4 +951,185 @@ func TestPreview_SourceReplacedDuringFastForwardNoDeadlock(t *testing.T) {
 	if assetCall.base != "replaced.mp4" {
 		t.Fatalf("expected Asset Mode fast-forward switched to replaced.mp4, got %+v", assetCall)
 	}
+}
+
+type solidVideoDecoder struct {
+	col color.RGBA
+}
+
+func (d *solidVideoDecoder) Next() (mygoui.VideoFrame, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 16, 8))
+	for y := range 8 {
+		for x := range 16 {
+			img.SetRGBA(x, y, d.col)
+		}
+	}
+	return mygoui.VideoFrame{Image: img, Duration: 100 * time.Millisecond}, nil
+}
+
+func (d *solidVideoDecoder) Rewind() error { return nil }
+
+func TestPreview_PlayingScrubOverlaysLiveBitmapInStageAndFallsBackOnError(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"live.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{"live.mp4": 10 * time.Second}, true)
+	dec := newFakeScrubDecoder()
+	dec.yForTarget = func(target time.Duration) byte {
+		if target >= 5*time.Second {
+			return 225
+		}
+		return 32
+	}
+
+	shell, pool := setupFastScrubTestShell(t, specs, factory, dec)
+	id := assetIDByBaseName(pool, "live.mp4")
+	if !shell.Timeline().AppendAsset(id) {
+		t.Fatal("failed to append live.mp4")
+	}
+
+	// Attach a real dark-blue VideoPlayer to every opened fakePreviewPlayer so mygoui.Video
+	// actually mounts in renderPreviewStage underneath the scrub overlay while playing.
+	vp, err := mygoui.NewVideoPlayer(&solidVideoDecoder{col: color.RGBA{R: 10, G: 20, B: 200, A: 255}})
+	if err != nil {
+		t.Fatalf("NewVideoPlayer failed: %v", err)
+	}
+	defer vp.Close()
+
+	oldOpen := shell.preview.deck.opener
+	shell.preview.deck.opener = func(path string) (PreviewPlayer, error) {
+		pl, openErr := oldOpen(path)
+		if openErr != nil {
+			return nil, openErr
+		}
+		if fp, ok := pl.(*fakePreviewPlayer); ok {
+			fp.mu.Lock()
+			fp.videoPlayer = vp
+			fp.mu.Unlock()
+		}
+		return pl, nil
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 30*time.Millisecond)
+	tester.Frame()
+
+	// Start playback in Track Mode so vp != nil && playing && !fastForward.
+	shell.Preview().Play()
+	tester.Frame()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected Track Mode playing")
+	}
+
+	// Stage center coordinates sit above the timeline (sidebar 300px, inspector 256px, stage top ~36px).
+	stageCenterX := float32(300 + (1280-300-256)/2)
+	stageCenterY := float32(250)
+
+	// Locate timeline ruler for dragging while playing.
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button")
+	}
+	tlVP := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(300)
+	rulerY := fitRect.Y + fitRect.H + theme.Spacing.TimelineRulerHeight*0.5
+
+	// 1. Begin dragging timeline playhead while playing -> live dark scrub frame (Y=32) must overlay Video.
+	x2s := canvasLeftX + float32(tlVP.TimeToX(2*time.Second))
+	x7s := canvasLeftX + float32(tlVP.TimeToX(7*time.Second))
+	tester.Press(x2s, rulerY)
+	_ = dec.waitCall(t)
+	waitForCondition(t, "dark scrub frame ready", shell.Preview().ShowingScrubFrame)
+	tester.Frame()
+
+	darkPx := tester.Image().RGBAAt(int(stageCenterX), int(stageCenterY))
+	if darkPx.B > darkPx.R+40 {
+		t.Fatalf("expected scrub overlay to cover underlying blue Video frame at 2s while playing, got %+v", darkPx)
+	}
+
+	// Drag forward to 7s -> live bright scrub frame (Y=225) must immediately update stage pixels!
+	tester.Move(x7s, rulerY)
+	_ = dec.waitCall(t)
+	waitForCondition(t, "bright scrub frame decoded", func() bool {
+		calls := dec.snapshotCalls()
+		return len(calls) >= 2
+	})
+	tester.Frame()
+
+	brightPx := tester.Image().RGBAAt(int(stageCenterX), int(stageCenterY))
+	if int(brightPx.R)-int(darkPx.R) < 100 || int(brightPx.G)-int(darkPx.G) < 100 {
+		t.Fatalf("expected live scrub pixels to brighten significantly from 2s (%+v) to 7s (%+v) while playing", darkPx, brightPx)
+	}
+	tester.Release(x7s, rulerY)
+	tester.Frame()
+
+	// 2. Clicking the stage still toggles pause/play (overlay uses IgnoreInput(true)).
+	tester.ClickAt(stageCenterX, stageCenterY)
+	tester.Frame()
+	if shell.Preview().Playing() {
+		t.Fatal("expected clicking preview stage to pause playback")
+	}
+	tester.ClickAt(stageCenterX, stageCenterY)
+	tester.Frame()
+	if !shell.Preview().Playing() {
+		t.Fatal("expected clicking preview stage again to resume playback")
+	}
+
+	// 3. Asset Mode progress bar drag while playing also overlays live scrub frames over Video.
+	shell.Preview().EnterAssetMode(id)
+	shell.Preview().Play()
+	tester.Frame()
+	if !shell.Preview().Playing() || shell.Preview().Mode() != PreviewModeAsset {
+		t.Fatal("expected playing in Asset Mode")
+	}
+	scrubRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyPreviewAssetScrub))
+	if !ok {
+		t.Fatal("expected asset scrub slider")
+	}
+	sliderY := scrubRect.Y + scrubRect.H*0.5
+	sliderLowX := scrubRect.X + scrubRect.W*0.2
+	sliderHighX := scrubRect.X + scrubRect.W*0.75
+
+	tester.Press(sliderLowX, sliderY)
+	_ = dec.waitCall(t)
+	tester.Frame()
+	assetLowPx := tester.Image().RGBAAt(int(stageCenterX), int(stageCenterY))
+
+	tester.Move(sliderHighX, sliderY)
+	_ = dec.waitCall(t)
+	tester.Frame()
+	assetHighPx := tester.Image().RGBAAt(int(stageCenterX), int(stageCenterY))
+	if int(assetHighPx.R)-int(assetLowPx.R) < 100 {
+		t.Fatalf("expected asset scrub bar drag while playing to update live preview pixels: low=%+v high=%+v", assetLowPx, assetHighPx)
+	}
+	tester.Release(sliderHighX, sliderY)
+	tester.Frame()
+
+	// 4. If fast-scrub decoder fails during active drag while playing, fallback clears scrub frame and seeks MediaEngine.
+	shell.Preview().EnterTrackMode()
+	shell.Preview().Play()
+	tester.Frame()
+	shell.Preview().BeginTrackScrub(2*time.Second, tester.Now())
+	_ = dec.waitCall(t)
+	waitForCondition(t, "active playing scrub frame ready before error", shell.Preview().ShowingScrubFrame)
+
+	dec.mu.Lock()
+	dec.failPaths["live.mp4"] = errors.New("mf seek failed")
+	dec.mu.Unlock()
+
+	shell.Preview().UpdateTrackScrub(3*time.Second, tester.Now().Add(20*time.Millisecond))
+	waitForCondition(t, "active playing scrub fallback clears scrub frame", func() bool {
+		return !shell.Preview().ShowingScrubFrame()
+	})
+	livePlayers := factory.openedByBase("live.mp4")
+	lastPlayer := livePlayers[len(livePlayers)-1]
+	if lastPlayer.lastSeek() != 3*time.Second {
+		t.Fatalf("expected MediaEngine fallback seek to 3s on scrub decode error while playing, got %v", lastPlayer.lastSeek())
+	}
+	shell.Preview().EndTrackScrub(3*time.Second, tester.Now().Add(40*time.Millisecond))
 }

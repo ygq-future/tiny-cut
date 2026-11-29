@@ -2519,3 +2519,100 @@ func TestTimelineUI_KeyDDeletesOnlySelectedClips(t *testing.T) {
 	tester.Frame()
 	assertGaplessClips(t, shell.Timeline().Clips(), "a.mp4", "b.mp4")
 }
+
+func TestTimelineUI_UndoRedoPreservesCurrentPlayhead(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 10 * time.Second,
+		"b.mp4": 10 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	idA := assetIDByBaseName(pool, "a.mp4")
+	idB := assetIDByBaseName(pool, "b.mp4")
+	if !shell.Timeline().AppendAsset(idA) {
+		t.Fatal("failed to append a.mp4")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	// 1. Split at 3s, advance playhead to 7.5s, start playback, and press Ctrl+Z:
+	// the split must undo cleanly while keeping playhead at 7.5s and avoiding backward seek.
+	shell.Timeline().SetPlayhead(3 * time.Second)
+	if !shell.Timeline().SplitAtPlayhead(tester.Now(), false) {
+		t.Fatal("expected split at 3s to succeed")
+	}
+	if shell.Timeline().ClipCount() != 2 {
+		t.Fatalf("expected 2 clips after split, got %d", shell.Timeline().ClipCount())
+	}
+
+	shell.Timeline().SetPlayhead(7500 * time.Millisecond)
+	shell.Preview().Play()
+	tester.Frame()
+	aPlayers := factory.openedByBase("a.mp4")
+	if len(aPlayers) == 0 {
+		t.Fatal("expected player opened for a.mp4")
+	}
+	activePlayer := aPlayers[len(aPlayers)-1]
+	activePlayer.setPosition(7500 * time.Millisecond)
+	seeksBeforeUndo := activePlayer.seekCount()
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if shell.Timeline().ClipCount() != 1 {
+		t.Fatalf("expected 1 merged clip after Ctrl+Z, got %d", shell.Timeline().ClipCount())
+	}
+	if got := shell.Timeline().Playhead(); got != 7500*time.Millisecond {
+		t.Fatalf("expected playhead preserved at 7.5s after Ctrl+Z, got %v", got)
+	}
+	if !shell.Preview().Playing() {
+		t.Fatal("expected playback to stay active after undoing split")
+	}
+	if activePlayer.seekCount() != seeksBeforeUndo {
+		t.Fatalf("expected contiguous playback without backward re-seek on split undo: seeks before=%d after=%d",
+			seeksBeforeUndo, activePlayer.seekCount())
+	}
+
+	// 2. Move playhead to 8.5s and press Ctrl+Shift+Z (Redo): playhead stays at 8.5s.
+	shell.Preview().Pause()
+	shell.Timeline().SetPlayhead(8500 * time.Millisecond)
+	tester.Frame()
+	tester.Key(mygoui.Ctrl|mygoui.Shift, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if shell.Timeline().ClipCount() != 2 {
+		t.Fatalf("expected 2 clips after Redo, got %d", shell.Timeline().ClipCount())
+	}
+	if got := shell.Timeline().Playhead(); got != 8500*time.Millisecond {
+		t.Fatalf("expected playhead preserved at 8.5s after Redo, got %v", got)
+	}
+
+	// 3. Append b.mp4 (total 20s), seek to 16s, undo append (total shrinks to 10s) -> clamps cleanly to 10s.
+	if !shell.Timeline().AppendAsset(idB) {
+		t.Fatal("failed to append b.mp4")
+	}
+	shell.Timeline().SetPlayhead(16 * time.Second)
+	tester.Frame()
+	tester.Key(mygoui.Ctrl, mygoui.KeyZ)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if got := shell.Timeline().TotalDuration(); got != 10*time.Second {
+		t.Fatalf("expected total 10s after undoing b.mp4 append, got %v", got)
+	}
+	if got := shell.Timeline().Playhead(); got != 10*time.Second {
+		t.Fatalf("expected playhead clamped to 10s when undo shrinks timeline, got %v", got)
+	}
+}

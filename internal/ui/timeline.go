@@ -268,11 +268,14 @@ func (s *TimelineState) commitEdit(opts timelineEditOpts, mutate func() (selecti
 
 func (s *TimelineState) restoreHistorySnapshot(snap timeline.Snapshot, now time.Time, animate bool) {
 	prevClips := s.track.Clips()
+	curPlayhead := s.track.Playhead()
 	s.mu.Lock()
 	prevPos := s.captureClipVisualPositionsLocked(prevClips, now)
 	s.mu.Unlock()
 
+	snap.Playhead = curPlayhead
 	s.track.Restore(snap)
+	newPlayhead := s.track.Playhead()
 	newClips := s.track.Clips()
 	total := s.track.TotalDuration()
 	s.mu.Lock()
@@ -282,6 +285,9 @@ func (s *TimelineState) restoreHistorySnapshot(snap timeline.Snapshot, now time.
 	s.autoFollowPaused = false
 	s.mu.Unlock()
 
+	if newPlayhead != curPlayhead {
+		s.notifyPlayheadChanged(newPlayhead)
+	}
 	s.notifyClipsChanged()
 }
 
