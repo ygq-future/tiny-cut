@@ -102,10 +102,10 @@ func BuildFilmstripArgs(
 		stamps = []time.Duration{0}
 	}
 
-	args := make([]string, 0, 8+len(stamps)*4)
+	args := make([]string, 0, 14+len(stamps)*6)
 	args = append(args, "-hide_banner", "-loglevel", "error", "-y")
 	for _, ts := range stamps {
-		args = append(args, "-ss", fmt.Sprintf("%.3f", ts.Seconds()), "-i", videoPath)
+		args = append(args, "-ss", fmt.Sprintf("%.3f", ts.Seconds()), "-threads", "1", "-i", videoPath)
 	}
 
 	scaleCrop := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d", frameW, frameH, frameW, frameH)
@@ -123,7 +123,15 @@ func BuildFilmstripArgs(
 	}
 	fmt.Fprintf(&filter, "hstack=inputs=%d[out]", len(stamps))
 
-	args = append(args, "-filter_complex", filter.String(), "-map", "[out]", "-frames:v", "1", "-q:v", "3", outPath)
+	args = append(args,
+		"-filter_complex_threads", "2",
+		"-filter_complex", filter.String(),
+		"-map", "[out]",
+		"-frames:v", "1",
+		"-threads", "1",
+		"-q:v", "3",
+		outPath,
+	)
 	return args
 }
 
@@ -183,7 +191,7 @@ func ExtractFilmstrip(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	hideCmdWindow(cmd)
+	configureBackgroundCmd(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

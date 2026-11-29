@@ -55,25 +55,28 @@ type timelineMediaCache struct {
 }
 
 func newTimelineMediaCache(opts timelineMediaCacheOptions) *timelineMediaCache {
-	c := &timelineMediaCache{
-		stripCache: newAsyncBitmapCache(asyncBitmapCacheOptions{
-			MaxConcurrent: 2,
-			Decode:        mygoui.DecodeBitmap,
-		}),
-	}
 	invalidate := func() {
 		if opts.OnInvalidate != nil {
 			opts.OnInvalidate()
 		}
+	}
+	c := &timelineMediaCache{
+		stripCache: newAsyncBitmapCache(asyncBitmapCacheOptions{
+			MaxConcurrent: 1,
+			Decode:        mygoui.DecodeBitmap,
+			OnReady:       invalidate,
+		}),
 	}
 	c.filmstrips = media.NewFilmstripManager(media.FilmstripManagerOptions{
 		CacheDir:    opts.CacheDir,
 		Workers:     2,
 		GetBinaries: opts.GetBinaries,
 		ExtractFunc: opts.FilmstripExtract,
-		OnReady: func(_ string, _ media.Filmstrip) {
-			// Filmstrip completion must NOT bump mediaAssetEpoch so waveform paths stay cached.
-			invalidate()
+		OnReady: func(_ string, strip media.Filmstrip) {
+			// Prefetch the JPEG bitmap off-thread before invalidating the UI so
+			// RenderTimeline rebuilds once when the bitmap is ready to paint,
+			// without bumping mediaAssetEpoch (keeping waveform paths cached).
+			c.stripCache.Prefetch(strip.Path)
 		},
 	})
 	c.waveforms = media.NewWaveformManager(media.WaveformManagerOptions{
@@ -82,7 +85,8 @@ func newTimelineMediaCache(opts timelineMediaCacheOptions) *timelineMediaCache {
 		GetBinaries: opts.GetBinaries,
 		ExtractFunc: opts.WaveformExtract,
 		OnReady: func(_ string, _ media.Waveform) {
-			c.mediaAssetEpoch.Add(1)
+			// Pending waveforms never enter wavePathCache, so ready completions
+			// do not need to wipe already-cached waveform paths.
 			invalidate()
 		},
 	})
@@ -181,12 +185,12 @@ func (c *timelineMediaCache) GetOrDecodeStrip(stripPath string, services mygoui.
 	return c.stripCache.GetOrDecode(stripPath, services)
 }
 
-func (c *timelineMediaCache) StripDecodeState(stripPath string) (hasBmp, failed bool) {
+func (c *timelineMediaCache) StripFadeState(stripPath string) (hasBmp, failed, hasFade bool) {
 	if c == nil {
-		return false, false
+		return false, false, false
 	}
-	hasBmp, failed, _, _ = c.stripCache.State(stripPath)
-	return hasBmp, failed
+	hasBmp, failed, _, hasFade = c.stripCache.State(stripPath)
+	return hasBmp, failed, hasFade
 }
 
 func (c *timelineMediaCache) HasDecodedFilmstrip(stripPath string) bool {
@@ -216,56 +220,6 @@ func (c *timelineMediaCache) MarkFilmstripFadeStart(stripPath string, now time.T
 		return
 	}
 	c.stripCache.MarkFadeStart(stripPath, now, instant)
-}
-
-func (c *timelineMediaCache) HasAnimatingFilmstrips(
-	clips []timeline.Clip,
-	vp timeline.Viewport,
-	assetMeta map[string]timelineAssetMeta,
-	now time.Time,
-	instant bool,
-) bool {
-	if c == nil || instant || c.filmstrips == nil || len(clips) == 0 {
-		return false
-	}
-	checked := make(map[string]bool, len(assetMeta))
-	for _, clip := range clips {
-		if vp.Width > 0 {
-			x0 := vp.TimeToX(clip.TimelineStart)
-			x1 := vp.TimeToX(clip.TimelineEnd)
-			if x1 < -4 || x0 > vp.Width+4 {
-				continue
-			}
-		}
-		meta := assetMeta[clip.AssetID]
-		if meta.missing || meta.effectivePath == "" || meta.duration <= 0 || clip.SourceDuration <= 0 {
-			continue
-		}
-		if checked[meta.effectivePath] {
-			continue
-		}
-		checked[meta.effectivePath] = true
-
-		strip, status := c.filmstrips.RequestStatus(meta.effectivePath, meta.duration)
-		switch status {
-		case media.FilmstripPending:
-			return true
-		case media.FilmstripReady:
-			hasBmp, failed, fadeStart, hasFade := c.stripCache.State(strip.Path)
-			if !hasBmp && !failed {
-				return true
-			}
-			if hasBmp && !now.IsZero() {
-				if !hasFade {
-					return true
-				}
-				if now.Sub(fadeStart) < theme.Motion.Standard {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func (c *timelineMediaCache) WaveformPathRebuilds() uint64 {

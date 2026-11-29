@@ -101,7 +101,7 @@ func runThumbnailCommand(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	hideCmdWindow(cmd)
+	configureBackgroundCmd(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

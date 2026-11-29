@@ -11,14 +11,16 @@ import (
 type asyncBitmapCacheOptions struct {
 	MaxConcurrent int
 	Decode        func(data []byte) (*mygoui.Bitmap, error)
+	OnReady       func()
 }
 
 // asyncBitmapCache manages bounded background file reading and GPU bitmap decoding
 // with deduplicated in-flight requests, failure caching, epoch-guarded invalidation,
 // optional fade-in timestamps, and clean shutdown waiting.
 type asyncBitmapCache struct {
-	decode func(data []byte) (*mygoui.Bitmap, error)
-	sem    chan struct{}
+	decode  func(data []byte) (*mygoui.Bitmap, error)
+	onReady func()
+	sem     chan struct{}
 
 	mu         sync.Mutex
 	closed     bool
@@ -42,6 +44,7 @@ func newAsyncBitmapCache(opts asyncBitmapCacheOptions) *asyncBitmapCache {
 	}
 	return &asyncBitmapCache{
 		decode:    decode,
+		onReady:   opts.OnReady,
 		sem:       sem,
 		keyGen:    make(map[string]uint64),
 		bitmaps:   make(map[string]*mygoui.Bitmap),
@@ -73,13 +76,47 @@ func (c *asyncBitmapCache) GetOrDecode(path string, services mygoui.Services) (b
 		c.mu.Unlock()
 		return nil, false
 	}
+	c.startDecodeLocked(path, services)
+	c.mu.Unlock()
+	return nil, false
+}
+
+// Prefetch starts decoding path in the background if not already cached, failed, or in-flight.
+// When the bitmap is already cached or finishes decoding, OnReady is invoked once.
+func (c *asyncBitmapCache) Prefetch(path string) {
+	if c == nil || path == "" {
+		return
+	}
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if _, ok := c.bitmaps[path]; ok {
+		onReady := c.onReady
+		c.mu.Unlock()
+		if onReady != nil {
+			onReady()
+		}
+		return
+	}
+	if c.failed[path] || c.loading[path] {
+		c.mu.Unlock()
+		return
+	}
+	c.startDecodeLocked(path, mygoui.Services{})
+	c.mu.Unlock()
+}
+
+func (c *asyncBitmapCache) startDecodeLocked(path string, services mygoui.Services) {
 	c.loading[path] = true
 	startGen := c.generation
 	startKeyGen := c.keyGen[path]
 	c.wg.Add(1)
 	sem := c.sem
 	decodeFn := c.decode
-	c.mu.Unlock()
+	onReady := c.onReady
 
 	go func() {
 		defer c.wg.Done()
@@ -121,11 +158,14 @@ func (c *asyncBitmapCache) GetOrDecode(path string, services mygoui.Services) (b
 		}
 		c.mu.Unlock()
 
-		if stillValid && decoded != nil {
-			services.Invalidate()
+		if stillValid {
+			if onReady != nil {
+				onReady()
+			} else if decoded != nil {
+				services.Invalidate()
+			}
 		}
 	}()
-	return nil, false
 }
 
 func (c *asyncBitmapCache) State(path string) (hasBmp, failed bool, fadeStart time.Time, hasFade bool) {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2207,6 +2208,256 @@ func TestTimelineUI_ManyClipsFilmstripLoadingPreservesWaveformCache(t *testing.T
 	if got := shell.Timeline().waveformPathRebuilds(); got != rebuildsBeforeFilmstrips {
 		t.Fatalf("expected filmstrip loads not to invalidate waveform path cache: before=%d after=%d",
 			rebuildsBeforeFilmstrips, got)
+	}
+}
+
+func TestTimelineUI_FilmstripShimmerAndFadeRepaintWithoutViewRebuilds(t *testing.T) {
+	srcDir := t.TempDir()
+	pClip := filepath.Join(srcDir, "repaint_shimmer.mp4")
+	if err := os.WriteFile(pClip, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jpegBytes := makeTestJPEGBytes(t, media.FilmstripFrameWidth*4, media.FilmstripFrameHeight)
+
+	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     1,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:            pool,
+			DetectEncoder:   stubDetectEncoder,
+			WaveformExtract: stubWaveformExtract,
+			OpenVideo:       stubPreviewOpener,
+			FilmstripExtract: func(ctx context.Context, _, _, destPath string, _ time.Duration, _, _, _ int) (string, error) {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(destPath, jpegBytes, 0o644); err != nil {
+					return "", err
+				}
+				return destPath, nil
+			},
+		},
+	})
+	defer shell.Close()
+	defer closeGateOnce.Do(func() { close(gate) })
+
+	shell.MediaBin().ImportPaths([]string{pClip}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !shell.Timeline().AppendAsset(pool.Snapshot()[0].ID) {
+		t.Fatal("failed to append clip")
+	}
+
+	var renderCalls atomic.Int32
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		renderCalls.Add(1)
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	// Settle initial clip insert reflow animation so only filmstrip shimmer remains active.
+	tester.Advance(theme.Motion.Smooth + 30*time.Millisecond)
+	buildsBeforeShimmer := renderCalls.Load()
+
+	// Shimmer animation must advance purely via repaintParts without full RenderShell rebuilds.
+	for i := range 6 {
+		tester.Advance(16 * time.Millisecond)
+		if !tester.FramePending() {
+			t.Fatalf("expected FramePending() == true during shimmer tick %d", i)
+		}
+	}
+	if got := renderCalls.Load(); got != buildsBeforeShimmer {
+		t.Fatalf("expected 0 RenderShell rebuilds during shimmer animation, got %d (before=%d after=%d)",
+			got-buildsBeforeShimmer, buildsBeforeShimmer, got)
+	}
+
+	// Unblock extraction and wait off-thread until Prefetch decodes the bitmap into cache.
+	closeGateOnce.Do(func() { close(gate) })
+	waitForCondition(t, "filmstrip prefetched off-thread", func() bool {
+		paths := shell.Timeline().ActiveFilmstripPaths()
+		return len(paths) > 0 && shell.Timeline().hasDecodedFilmstrip(paths[0])
+	})
+
+	// Process the single Invalidate() from Prefetch completion -> exactly 1 RenderShell rebuild.
+	tester.Advance(16 * time.Millisecond)
+	buildsAfterDecode := renderCalls.Load()
+	if buildsAfterDecode != buildsBeforeShimmer+1 {
+		t.Fatalf("expected exactly 1 RenderShell rebuild after Prefetch decode, got %d (before=%d after=%d)",
+			buildsAfterDecode-buildsBeforeShimmer, buildsBeforeShimmer, buildsAfterDecode)
+	}
+	if !tester.FramePending() {
+		t.Fatal("expected FramePending() == true while fade-in veil is active")
+	}
+
+	// Fade-in continues via repaintParts with 0 RenderShell rebuilds and settles cleanly.
+	for range 4 {
+		tester.Advance(20 * time.Millisecond)
+		if !tester.FramePending() {
+			t.Fatal("expected FramePending() == true mid-fade")
+		}
+	}
+	if got := renderCalls.Load(); got != buildsAfterDecode {
+		t.Fatalf("expected 0 RenderShell rebuilds during fade-in, got %d", got-buildsAfterDecode)
+	}
+
+	tester.Advance(theme.Motion.Standard + 30*time.Millisecond)
+	if tester.FramePending() {
+		t.Fatal("expected FramePending() == false once fade-in completes")
+	}
+	if got := renderCalls.Load(); got != buildsAfterDecode {
+		t.Fatalf("expected 0 RenderShell rebuilds on fade settle, got %d", got-buildsAfterDecode)
+	}
+}
+
+func TestTimelineUI_StaggeredWaveformCompletionsPreserveCachedPaths(t *testing.T) {
+	srcDir := t.TempDir()
+	gates := make(map[string]chan struct{}, 3)
+	closeOnce := make(map[string]*sync.Once, 3)
+	paths := make([]string, 0, 3)
+	for i := range 3 {
+		p := filepath.Join(srcDir, fmt.Sprintf("wf_%d.mp4", i))
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gates[media.NormalizePathKey(p)] = make(chan struct{})
+		closeOnce[media.NormalizePathKey(p)] = &sync.Once{}
+		paths = append(paths, p)
+	}
+	defer func() {
+		for k, ch := range gates {
+			closeOnce[k].Do(func() { close(ch) })
+		}
+	}()
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir:    t.TempDir(),
+		Workers:     2,
+		GetBinaries: func() media.Binaries { return media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"} },
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264",
+				AvgFrameRate: 30, Duration: 10 * time.Second, Health: media.HealthNative,
+				HasAudio: true, AudioCodec: "aac", AudioSampleRate: 48000, AudioChannels: 2,
+			}, nil
+		},
+		ThumbFunc: stubThumbFunc,
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			DataRoot:    t.TempDir(),
+			CacheDir:    t.TempDir(),
+			Initial:     settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: "ffmpeg.exe", FFprobe: "ffprobe.exe"},
+		},
+		Media: ShellMediaHooks{
+			Pool:             pool,
+			DetectEncoder:    stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract,
+			OpenVideo:        stubPreviewOpener,
+			WaveformExtract: func(ctx context.Context, _, videoPath, destPath string, _ time.Duration, _ int) (media.Waveform, error) {
+				key := media.NormalizePathKey(videoPath)
+				if ch := gates[key]; ch != nil {
+					select {
+					case <-ch:
+					case <-ctx.Done():
+						return media.Waveform{}, ctx.Err()
+					}
+				}
+				wf := media.Waveform{
+					Path:     destPath,
+					HasAudio: true,
+					Peaks:    []uint8{40, 120, 200, 140, 80, 160, 220, 90},
+				}
+				if err := media.SaveWaveformCache(destPath, wf); err != nil {
+					return media.Waveform{}, err
+				}
+				return wf, nil
+			},
+		},
+	})
+	defer shell.Close()
+
+	shell.MediaBin().ImportPaths(paths, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range pool.Snapshot() {
+		if !shell.Timeline().AppendAsset(a.ID) {
+			t.Fatalf("failed to append %s", a.ID)
+		}
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	shell.Timeline().ToggleFitToWindow(tester.Now(), false)
+	tester.Frame()
+
+	if got := shell.Timeline().waveformPathRebuilds(); got != 0 {
+		t.Fatalf("expected 0 waveform path rebuilds while all waveforms are pending, got %d", got)
+	}
+
+	for idx, p := range paths {
+		key := media.NormalizePathKey(p)
+		closeOnce[key].Do(func() { close(gates[key]) })
+		wantReady := idx + 1
+		waitForCondition(t, fmt.Sprintf("waveform %d ready", wantReady), func() bool {
+			return len(shell.Timeline().ActiveWaveformPaths()) == wantReady
+		})
+		tester.Frame()
+		if got := shell.Timeline().waveformPathRebuilds(); got != uint64(wantReady) {
+			t.Fatalf("step %d: expected exactly %d cumulative waveform path builds (no prior cache wipe), got %d",
+				wantReady, wantReady, got)
+		}
 	}
 }
 

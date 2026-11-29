@@ -76,8 +76,7 @@ func RenderTimeline(
 	}
 
 	assetMeta := snapshotTimelineAssetMeta(s.pool, clips)
-	filmstripAnimating := s.media.HasAnimatingFilmstrips(clips, s.DisplayViewport(), assetMeta, now, instant)
-	if animActive || scrubScrolling || filmstripAnimating {
+	if animActive || scrubScrolling {
 		c.AnimationFrame()
 	}
 
@@ -658,8 +657,12 @@ func drawTimelineDynamicOverlay(
 	if frame.vp.Width <= 0 {
 		frame.vp.Width = float64(r.W)
 	}
+	now := p.Now()
+	if now.IsZero() {
+		now = frame.now
+	}
 	geom := computeTrackLaneLayout(r)
-	drawTimelineFilmstripOverlay(p, r, cache, frame, geom.laneTop, geom.clipH)
+	drawTimelineFilmstripOverlay(p, r, cache, frame, now, geom.laneTop, geom.clipH)
 
 	// Playhead cursor (changes on every scrub/playback frame).
 	if len(frame.clips) > 0 && frame.total >= 0 {
@@ -775,23 +778,9 @@ func drawTimelineStaticContent(
 	)
 
 	drawActiveClip := func(i int, clip timeline.Clip, startSec, durSec float64, yOff, alpha float32) {
-		makeWayShift := float32(0)
-		if frame.dragActive && frame.makeWayAlpha > 0.01 && i >= frame.dragSlot.Index {
-			makeWayShift = float32(timelineMakeWayShiftPx) * frame.makeWayAlpha
-		}
-
-		nudge := float32(0)
-		if frame.splitNudge > 0 {
-			switch clip.ID {
-			case frame.splitPulse.leftID:
-				nudge = -frame.splitNudge
-			case frame.splitPulse.rightID:
-				nudge = frame.splitNudge
-			}
-		}
-
-		rawX0 := r.X + float32(startSec*pps-drawVP.ScrollX) + makeWayShift + nudge
-		rawX1 := r.X + float32((startSec+durSec)*pps-drawVP.ScrollX) + makeWayShift + nudge
+		shiftX := clipHorizontalShift(frame, i, clip.ID)
+		rawX0 := r.X + float32(startSec*pps-drawVP.ScrollX) + shiftX
+		rawX1 := r.X + float32((startSec+durSec)*pps-drawVP.ScrollX) + shiftX
 		if rawX1 < r.X-4 || rawX0 > r.X+r.W+4 {
 			return
 		}
@@ -989,13 +978,14 @@ func drawTimelineFilmstripOverlay(
 	r mygoui.Rect,
 	cache *timelineMediaCache,
 	frame timelineRenderFrame,
+	now time.Time,
 	laneTop, clipH float32,
 ) {
-	if frame.instant || frame.now.IsZero() || !cache.HasFilmstrips() || len(frame.clips) == 0 || clipH <= 2 {
+	if frame.instant || now.IsZero() || !cache.HasFilmstrips() || len(frame.clips) == 0 || clipH <= 2 {
 		return
 	}
-	const periodSec = 1.15
-	phase := math.Mod(float64(frame.now.UnixNano())/1e9, periodSec) / periodSec
+	const periodNs = int64(1150 * time.Millisecond)
+	phase := float64(now.UnixNano()%periodNs) / float64(periodNs)
 	if phase < 0 {
 		phase += 1
 	}
@@ -1003,10 +993,30 @@ func drawTimelineFilmstripOverlay(
 	if !frame.pal.Dark {
 		peakAlpha = 0.08
 	}
+	pps := timeline.ClampPPS(frame.vp.PixelsPerSecond)
+	needsFrame := false
 
 	for i, clip := range frame.clips {
-		rawX0 := r.X + float32(frame.vp.TimeToX(clip.TimelineStart))
-		rawX1 := r.X + float32(frame.vp.TimeToX(clip.TimelineEnd))
+		if frame.reorder.active && clip.ID == frame.reorder.clipID {
+			continue
+		}
+
+		startSec := clip.TimelineStart.Seconds()
+		durSec := clip.Duration().Seconds()
+		yOff := float32(0)
+		clipAlpha := float32(1)
+		if !frame.trim.active {
+			if anim, ok := frame.clipAnims[clip.ID]; ok {
+				startSec, durSec, yOff, clipAlpha, _ = anim.eval(now)
+			}
+		}
+		if clipAlpha <= 0.01 {
+			continue
+		}
+
+		shiftX := clipHorizontalShift(frame, i, clip.ID)
+		rawX0 := r.X + float32(startSec*pps-frame.vp.ScrollX) + shiftX
+		rawX1 := r.X + float32((startSec+durSec)*pps-frame.vp.ScrollX) + shiftX
 		if rawX1 < r.X-4 || rawX0 > r.X+r.W+4 {
 			continue
 		}
@@ -1026,60 +1036,76 @@ func drawTimelineFilmstripOverlay(
 			continue
 		}
 
+		drawVeil := false
 		veilAlpha := float32(1)
 		if status == media.FilmstripReady {
-			hasBmp, failed := cache.StripDecodeState(strip.Path)
+			hasBmp, failed, hasFade := cache.StripFadeState(strip.Path)
 			if failed {
 				continue
 			}
-			if hasBmp {
-				fadeAlpha := cache.FilmstripFadeAlpha(strip.Path, frame.now, frame.instant)
+			if hasBmp && hasFade {
+				fadeAlpha := cache.FilmstripFadeAlpha(strip.Path, now, frame.instant)
 				if fadeAlpha >= 0.999 {
 					continue
 				}
 				veilAlpha = 1 - fadeAlpha
+				drawVeil = veilAlpha > 0.001
 			}
 		}
 
-		clipRect := mygoui.Rect{X: drawX0, Y: laneTop, W: span, H: clipH}
-		clipBg := frame.pal.TimelineClipA
-		if i%2 == 1 {
-			clipBg = frame.pal.TimelineClipB
-		}
+		needsFrame = true
+		y := laneTop + yOff
+		clipRect := mygoui.Rect{X: drawX0, Y: y, W: span, H: clipH}
 		p.Clip(clipRect, theme.Radius.SM, func() {
-			if status == media.FilmstripReady && veilAlpha < 0.999 {
+			if drawVeil {
 				headerH := min(float32(20), clipH)
 				if clipH > headerH {
+					clipBg := frame.pal.TimelineClipA
+					if i%2 == 1 {
+						clipBg = frame.pal.TimelineClipB
+					}
 					p.Fill(mygoui.Rect{
 						X: drawX0,
-						Y: laneTop + headerH,
+						Y: y + headerH,
 						W: span,
 						H: clipH - headerH,
-					}, clipBg.Alpha(veilAlpha), 0)
+					}, clipBg.Alpha(veilAlpha*clipAlpha), 0)
 				}
 			}
-			bandW := clampFloat32(span*0.42, 40, 160)
+			bandW := clampFloat32(span*0.42, 48, 160)
+			halfW := bandW * 0.5
 			bandCenter := (drawX0 - bandW*0.6) + float32(phase)*(span+bandW*1.2)
-			const slicesCount = 3
-			sliceW := bandW / slicesCount
-			for k := range slicesCount {
-				sx0 := bandCenter - bandW*0.5 + float32(k)*sliceW
-				sx1 := sx0 + sliceW
-				clamped0 := max(sx0, drawX0)
-				clamped1 := min(sx1, drawX1)
-				if clamped1 <= clamped0 {
-					continue
-				}
-				u := (float64(k) + 0.5) / float64(slicesCount)
-				bell := float32(math.Sin(u * math.Pi))
-				p.Fill(mygoui.Rect{
-					X: clamped0,
-					Y: laneTop,
-					W: clamped1 - clamped0,
+			edgeCol := frame.pal.Text.Alpha(0)
+			peakCol := frame.pal.Text.Alpha(peakAlpha * veilAlpha * clipAlpha)
+			if bandCenter > drawX0 && bandCenter-halfW < drawX1 {
+				p.FillGradient(mygoui.Rect{
+					X: bandCenter - halfW,
+					Y: y,
+					W: halfW,
 					H: clipH,
-				}, frame.pal.Text.Alpha(peakAlpha*bell*veilAlpha), 0)
+				}, mygoui.LinearGradient{
+					From:  edgeCol,
+					To:    peakCol,
+					Angle: 90,
+				}, 0)
+			}
+			if bandCenter+halfW > drawX0 && bandCenter < drawX1 {
+				p.FillGradient(mygoui.Rect{
+					X: bandCenter,
+					Y: y,
+					W: halfW,
+					H: clipH,
+				}, mygoui.LinearGradient{
+					From:  peakCol,
+					To:    edgeCol,
+					Angle: 90,
+				}, 0)
 			}
 		})
+	}
+
+	if needsFrame {
+		p.AnimationFrame()
 	}
 }
 
@@ -1359,6 +1385,22 @@ func formatZoomScale(pps float64) string {
 		return fmt.Sprintf("%.1f px/s", pps)
 	}
 	return fmt.Sprintf("%.2f px/s", pps)
+}
+
+func clipHorizontalShift(frame timelineRenderFrame, clipIndex int, clipID string) float32 {
+	var shift float32
+	if frame.dragActive && frame.makeWayAlpha > 0.01 && clipIndex >= frame.dragSlot.Index {
+		shift += float32(timelineMakeWayShiftPx) * frame.makeWayAlpha
+	}
+	if frame.splitNudge > 0 {
+		switch clipID {
+		case frame.splitPulse.leftID:
+			shift -= frame.splitNudge
+		case frame.splitPulse.rightID:
+			shift += frame.splitNudge
+		}
+	}
+	return shift
 }
 
 func clampFloat32(v, lo, hi float32) float32 {

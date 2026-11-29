@@ -80,6 +80,7 @@ func BuildWaveformArgs(videoPath string) []string {
 		"-hide_banner",
 		"-loglevel", "error",
 		"-vn", "-sn", "-dn",
+		"-threads", "1",
 		"-i", videoPath,
 		"-ac", "1",
 		"-ar", fmt.Sprintf("%d", WaveformSampleRate),
@@ -284,7 +285,7 @@ func ExtractWaveform(
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
-	hideCmdWindow(cmd)
+	configureBackgroundCmd(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return Waveform{}, fmt.Errorf("open waveform pipe: %w", err)

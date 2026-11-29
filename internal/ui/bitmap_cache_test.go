@@ -290,6 +290,74 @@ func TestAsyncBitmapCache_CloseWaitsForInFlightAndRejectsNewWork(t *testing.T) {
 	}
 }
 
+func TestAsyncBitmapCache_PrefetchNotifiesOnReadyAndDeduplicates(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := writeTestJPEGFile(t, dir, "prefetch.jpg")
+
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var closeRelease sync.Once
+	defer closeRelease.Do(func() { close(release) })
+
+	var decodeCalls atomic.Int32
+	var readyCalls atomic.Int32
+	readyCh := make(chan struct{}, 4)
+
+	cache := newAsyncBitmapCache(asyncBitmapCacheOptions{
+		MaxConcurrent: 1,
+		Decode: func(data []byte) (*mygoui.Bitmap, error) {
+			decodeCalls.Add(1)
+			started <- struct{}{}
+			<-release
+			return mygoui.DecodeBitmap(data)
+		},
+		OnReady: func() {
+			readyCalls.Add(1)
+			readyCh <- struct{}{}
+		},
+	})
+	defer cache.Close()
+
+	cache.Prefetch("")
+	cache.Prefetch(imgPath)
+	<-started
+
+	// Duplicate Prefetch and GetOrDecode while in-flight must not start another decode.
+	cache.Prefetch(imgPath)
+	if bmp, failed := cache.GetOrDecode(imgPath, mygoui.Services{}); bmp != nil || failed {
+		t.Fatalf("expected in-flight GetOrDecode to return (nil, false), got (%v, %v)", bmp, failed)
+	}
+	if got := readyCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 OnReady calls before decode finishes, got %d", got)
+	}
+
+	closeRelease.Do(func() { close(release) })
+	select {
+	case <-readyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Prefetch OnReady callback")
+	}
+
+	if got := decodeCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 decode call, got %d", got)
+	}
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 OnReady call after decode, got %d", got)
+	}
+	if bmp, failed := cache.GetOrDecode(imgPath, mygoui.Services{}); bmp == nil || failed {
+		t.Fatalf("expected decoded bitmap after Prefetch, got (%v, %v)", bmp, failed)
+	}
+
+	// Prefetch on an already-cached bitmap invokes OnReady without re-decoding.
+	cache.Prefetch(imgPath)
+	if got := decodeCalls.Load(); got != 1 {
+		t.Fatalf("expected cached Prefetch not to re-decode, got %d", got)
+	}
+	if got := readyCalls.Load(); got != 2 {
+		t.Fatalf("expected cached Prefetch to invoke OnReady once more (2 total), got %d", got)
+	}
+}
+
 func TestMediaBinState_ThumbCacheDecodePruneAndReset(t *testing.T) {
 	srcDir := t.TempDir()
 	clipPath := filepath.Join(srcDir, "thumb_clip.mp4")

@@ -43,6 +43,12 @@ func TestWaveformBucketCountAndCachePath(t *testing.T) {
 	if p3 == p1 {
 		t.Fatal("expected different mtime to yield distinct cache path")
 	}
+
+	args := BuildWaveformArgs("clip.mp4")
+	iIdx := slices.Index(args, "-i")
+	if iIdx < 2 || args[iIdx-2] != "-threads" || args[iIdx-1] != "1" {
+		t.Fatalf("expected -threads 1 immediately before -i in %v", args)
+	}
 }
 
 func TestParseWaveformPCM_SilenceInt16MinAndChunkAlignment(t *testing.T) {

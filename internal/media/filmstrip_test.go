@@ -50,12 +50,29 @@ func TestFilmstripPlanningAndArgs(t *testing.T) {
 		t.Fatalf("expected filmstrip path inside cacheDir/filmstrips, got %q", p1)
 	}
 
-	// Verify fast input-seeking (-ss before -i), Lanczos scaling, quality 3, and hstack filter_complex for multi-frame extraction.
+	// Verify fast input-seeking (-ss before -i), bounded decoder/filter threads (-threads 1 before -i,
+	// -filter_complex_threads 2), Lanczos scaling, quality 3, and hstack filter_complex for multi-frame extraction.
 	args := BuildFilmstripArgs("in.mp4", "out.jpg", 10*time.Second, 4, 0, 0)
 	ssIdx := slices.Index(args, "-ss")
 	iIdx := slices.Index(args, "-i")
 	if ssIdx < 0 || iIdx < 0 || ssIdx > iIdx {
 		t.Fatalf("expected fast-seek -ss before -i in %v", args)
+	}
+	inputCount := 0
+	for idx, arg := range args {
+		if arg == "-i" {
+			inputCount++
+			if idx < 2 || args[idx-2] != "-threads" || args[idx-1] != "1" {
+				t.Fatalf("expected -threads 1 immediately before -i at index %d in %v", idx, args)
+			}
+		}
+	}
+	if inputCount != 4 {
+		t.Fatalf("expected 4 -i inputs, got %d in %v", inputCount, args)
+	}
+	fctIdx := slices.Index(args, "-filter_complex_threads")
+	if fctIdx < 0 || fctIdx+1 >= len(args) || args[fctIdx+1] != "2" {
+		t.Fatalf("expected -filter_complex_threads 2 in %v", args)
 	}
 	fcIdx := slices.Index(args, "-filter_complex")
 	if fcIdx < 0 || fcIdx+1 >= len(args) {
@@ -68,9 +85,17 @@ func TestFilmstripPlanningAndArgs(t *testing.T) {
 	if qIdx < 0 || qIdx+1 >= len(args) || args[qIdx+1] != "3" {
 		t.Fatalf("expected -q:v 3 in %v", args)
 	}
+	outThreadsIdx := slices.Index(args[fcIdx:], "-threads")
+	if outThreadsIdx < 0 || fcIdx+outThreadsIdx+1 >= len(args) || args[fcIdx+outThreadsIdx+1] != "1" {
+		t.Fatalf("expected output -threads 1 after -filter_complex in %v", args)
+	}
 
-	// Single-frame args omit hstack, use -vf with Lanczos, and keep -q:v 3.
+	// Single-frame args omit hstack, cap input threads, use -vf with Lanczos, and keep -q:v 3.
 	singleArgs := BuildFilmstripArgs("in.mp4", "out.jpg", 2*time.Second, 1, 0, 0)
+	singleI := slices.Index(singleArgs, "-i")
+	if singleI < 2 || singleArgs[singleI-2] != "-threads" || singleArgs[singleI-1] != "1" {
+		t.Fatalf("expected -threads 1 immediately before -i in single-frame args %v", singleArgs)
+	}
 	vfIdx := slices.Index(singleArgs, "-vf")
 	if vfIdx < 0 || vfIdx+1 >= len(singleArgs) || slices.Contains(singleArgs, "-filter_complex") {
 		t.Fatalf("expected -vf without -filter_complex for single frame in %v", singleArgs)
