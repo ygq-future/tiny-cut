@@ -203,14 +203,18 @@ const (
 	KeySnapshotErrFailed       Key = "snapshot.err_failed"
 
 	// Timeline Editing & Undo/Redo (Slice 05)
-	KeyTimelineSplit       Key = "timeline.split"
-	KeyTimelineRippleLeft  Key = "timeline.ripple_left"
-	KeyTimelineRippleRight Key = "timeline.ripple_right"
-	KeyTimelineDelete      Key = "timeline.delete"
-	KeyTimelineUndo        Key = "timeline.undo"
-	KeyTimelineRedo        Key = "timeline.redo"
-	KeyTimelineTrimIn      Key = "timeline.trim_in"
-	KeyTimelineTrimOut     Key = "timeline.trim_out"
+	KeyTimelineSplit              Key = "timeline.split"
+	KeyTimelineRippleLeft         Key = "timeline.ripple_left"
+	KeyTimelineRippleRight        Key = "timeline.ripple_right"
+	KeyTimelineDelete             Key = "timeline.delete"
+	KeyTimelineUndo               Key = "timeline.undo"
+	KeyTimelineRedo               Key = "timeline.redo"
+	KeyTimelineTrimIn             Key = "timeline.trim_in"
+	KeyTimelineTrimOut            Key = "timeline.trim_out"
+	KeyTimelineDeleteSplit        Key = "timeline.delete_split"
+	KeyTimelineContextDeleteSplit Key = "timeline.context.delete_split"
+	KeyTimelineContextSplitHere   Key = "timeline.context.split_here"
+	KeyTimelineContextDeleteClip  Key = "timeline.context.delete_clip"
 
 	// Anti-Freeze Export Pipeline (Slice 06)
 	KeyTimelineExport             Key = "timeline.export"
@@ -347,6 +351,7 @@ const (
 	KeyTooltipPreviewMute          Key = "tooltip.preview.mute"
 	KeyTooltipPreviewUnmute        Key = "tooltip.preview.unmute"
 	KeyTooltipTimelineSplit        Key = "tooltip.timeline.split"
+	KeyTooltipTimelineDeleteSplit  Key = "tooltip.timeline.delete_split"
 	KeyTooltipTimelineRippleLeft   Key = "tooltip.timeline.ripple_left"
 	KeyTooltipTimelineRippleRight  Key = "tooltip.timeline.ripple_right"
 	KeyTooltipTimelineDelete       Key = "tooltip.timeline.delete"
@@ -601,14 +606,18 @@ var catalogs = map[Language]map[Key]string{
 		KeySnapshotErrNoSource:     "当前没有可截帧的视频画面",
 		KeySnapshotErrFailed:       "截帧保存失败：%s",
 
-		KeyTimelineSplit:       "切分",
-		KeyTimelineRippleLeft:  "裁左",
-		KeyTimelineRippleRight: "裁右",
-		KeyTimelineDelete:      "删除",
-		KeyTimelineUndo:        "撤销",
-		KeyTimelineRedo:        "重做",
-		KeyTimelineTrimIn:      "入点",
-		KeyTimelineTrimOut:     "出点",
+		KeyTimelineSplit:              "切分",
+		KeyTimelineRippleLeft:         "裁左",
+		KeyTimelineRippleRight:        "裁右",
+		KeyTimelineDelete:             "删除",
+		KeyTimelineUndo:               "撤销",
+		KeyTimelineRedo:               "重做",
+		KeyTimelineTrimIn:             "入点",
+		KeyTimelineTrimOut:            "出点",
+		KeyTimelineDeleteSplit:        "去分割",
+		KeyTimelineContextDeleteSplit: "删除分割点",
+		KeyTimelineContextSplitHere:   "在此处切分",
+		KeyTimelineContextDeleteClip:  "删除片段",
 
 		KeyTimelineExport:             "导出",
 		KeyExportTitle:                "导出视频",
@@ -740,6 +749,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewMute:          "静音",
 		KeyTooltipPreviewUnmute:        "取消静音",
 		KeyTooltipTimelineSplit:        "在播放头处切分片段",
+		KeyTooltipTimelineDeleteSplit:  "删除播放头处的分割点",
 		KeyTooltipTimelineRippleLeft:   "波纹裁剪片段左侧",
 		KeyTooltipTimelineRippleRight:  "波纹裁剪片段右侧",
 		KeyTooltipTimelineDelete:       "删除选中片段",
@@ -991,14 +1001,18 @@ var catalogs = map[Language]map[Key]string{
 		KeySnapshotErrNoSource:     "No active video frame to capture",
 		KeySnapshotErrFailed:       "Failed to save snapshot: %s",
 
-		KeyTimelineSplit:       "Split",
-		KeyTimelineRippleLeft:  "Trim Left",
-		KeyTimelineRippleRight: "Trim Right",
-		KeyTimelineDelete:      "Delete",
-		KeyTimelineUndo:        "Undo",
-		KeyTimelineRedo:        "Redo",
-		KeyTimelineTrimIn:      "In",
-		KeyTimelineTrimOut:     "Out",
+		KeyTimelineSplit:              "Split",
+		KeyTimelineRippleLeft:         "Trim Left",
+		KeyTimelineRippleRight:        "Trim Right",
+		KeyTimelineDelete:             "Delete",
+		KeyTimelineUndo:               "Undo",
+		KeyTimelineRedo:               "Redo",
+		KeyTimelineTrimIn:             "In",
+		KeyTimelineTrimOut:            "Out",
+		KeyTimelineDeleteSplit:        "Unsplit",
+		KeyTimelineContextDeleteSplit: "Delete Split Point",
+		KeyTimelineContextSplitHere:   "Split Here",
+		KeyTimelineContextDeleteClip:  "Delete Clip",
 
 		KeyTimelineExport:             "Export",
 		KeyExportTitle:                "Export Video",
@@ -1130,6 +1144,7 @@ var catalogs = map[Language]map[Key]string{
 		KeyTooltipPreviewMute:          "Mute",
 		KeyTooltipPreviewUnmute:        "Unmute",
 		KeyTooltipTimelineSplit:        "Split clip at playhead",
+		KeyTooltipTimelineDeleteSplit:  "Delete split point at playhead",
 		KeyTooltipTimelineRippleLeft:   "Ripple trim clip start to playhead",
 		KeyTooltipTimelineRippleRight:  "Ripple trim clip end to playhead",
 		KeyTooltipTimelineDelete:       "Delete selected clips",

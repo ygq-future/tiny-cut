@@ -151,6 +151,10 @@ type SpacingTokens struct {
 	TimelineRulerMinMajorPx         float32
 	TimelineTrimHotzoneWidth        float32
 	TimelineTrimHandleWidth         float32
+	TimelineSplitMarkerSize         float32
+	TimelineSplitPillSize           float32
+	TimelineSplitHitRadius          float32
+	TimelineContextMenuWidth        float32
 	PreviewControlBarHeight         float32
 	VolumePopoverWidth              float32
 	VolumeSliderHeight              float32
@@ -258,6 +262,10 @@ var Spacing = SpacingTokens{
 	TimelineRulerMinMajorPx:         88,
 	TimelineTrimHotzoneWidth:        8,
 	TimelineTrimHandleWidth:         2,
+	TimelineSplitMarkerSize:         7,
+	TimelineSplitPillSize:           16,
+	TimelineSplitHitRadius:          8,
+	TimelineContextMenuWidth:        188,
 	PreviewControlBarHeight:         40,
 	VolumePopoverWidth:              40,
 	VolumeSliderHeight:              96,

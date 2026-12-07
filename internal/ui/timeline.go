@@ -46,37 +46,45 @@ type timelineEditOpts struct {
 
 // timelineRenderFrame is an immutable per-frame snapshot consumed by pure view drawing routines.
 type timelineRenderFrame struct {
-	pal              theme.Palette
-	lang             i18n.Language
-	now              time.Time
-	instant          bool
-	clips            []timeline.Clip
-	total            time.Duration
-	playhead         time.Duration
-	vp               timeline.Viewport
-	selected         map[string]bool
-	assetMeta        map[string]timelineAssetMeta
-	services         mygoui.Services
-	dragActive       bool
-	dragSlot         timeline.InsertSlot
-	trim             trimDragState
-	lastTrimHUD      TrimHUDState
-	reorder          reorderDragState
-	hoverClipID      string
-	hoverEdge        trimEdge
-	lastInsertLocalX float32
-	hasLastInsertX   bool
-	clipAnims        map[string]clipVisualAnim
-	exitingClips     []exitingClipAnim
-	splitPulse       splitPulseAnim
-	splitNudge       float32
-	splitAlpha       float32
-	insertAlpha      float32
-	trimHUDAlpha     float32
-	trimHoverAlpha   float32
-	reorderLift      float32
-	makeWayAlpha     float32
-	hasDynamicLayer  bool
+	pal               theme.Palette
+	lang              i18n.Language
+	now               time.Time
+	instant           bool
+	clips             []timeline.Clip
+	total             time.Duration
+	playhead          time.Duration
+	vp                timeline.Viewport
+	selected          map[string]bool
+	assetMeta         map[string]timelineAssetMeta
+	services          mygoui.Services
+	dragActive        bool
+	dragSlot          timeline.InsertSlot
+	splitPoints       []timeline.SplitPoint
+	trim              trimDragState
+	lastTrimHUD       TrimHUDState
+	reorder           reorderDragState
+	hoverClipID       string
+	hoverEdge         trimEdge
+	hoverSplit        timeline.SplitPoint
+	hasHoverSplit     bool
+	lastHoverSplit    timeline.SplitPoint
+	hasLastHoverSplit bool
+	contextSplit      timeline.SplitPoint
+	hasContextSplit   bool
+	lastInsertLocalX  float32
+	hasLastInsertX    bool
+	clipAnims         map[string]clipVisualAnim
+	exitingClips      []exitingClipAnim
+	splitPulse        splitPulseAnim
+	splitNudge        float32
+	splitAlpha        float32
+	insertAlpha       float32
+	trimHUDAlpha      float32
+	trimHoverAlpha    float32
+	splitHoverAlpha   float32
+	reorderLift       float32
+	makeWayAlpha      float32
+	hasDynamicLayer   bool
 }
 
 // TimelineConfig configures a TimelineState controller.
@@ -165,10 +173,17 @@ type TimelineState struct {
 	reorder           reorderDragState
 	hoverClipID       string
 	hoverEdge         trimEdge
+	hoverSplit        timeline.SplitPoint
+	hasHoverSplit     bool
+	lastHoverSplit    timeline.SplitPoint
+	hasLastHoverSplit bool
+	pendingSplit      splitClickState
+	contextMenu       timelineContextMenuState
 	selectionAnchorID string
 	insertLineAnim    floatAnim
 	trimHUDAnim       floatAnim
 	trimHoverAnim     floatAnim
+	splitHoverAnim    floatAnim
 	reorderLiftAnim   floatAnim
 	makeWayAnim       floatAnim
 	lastInsertLocalX  float32
@@ -694,9 +709,17 @@ func (s *TimelineState) TrimClipRight(clipID string, newSourceOut time.Duration,
 
 // SplitAtPlayhead splits the clip under the playhead and triggers a subtle split seam pulse.
 func (s *TimelineState) SplitAtPlayhead(now time.Time, animate bool) bool {
+	return s.splitAt(s.track.Playhead(), now, animate, false)
+}
+
+// SplitAtTime splits the clip spanning timeline timestamp t and moves the playhead to t.
+func (s *TimelineState) SplitAtTime(t time.Duration, now time.Time, animate bool) bool {
+	return s.splitAt(t, now, animate, true)
+}
+
+func (s *TimelineState) splitAt(t time.Duration, now time.Time, animate, notifyPlayhead bool) bool {
 	before := s.track.Snapshot()
-	playhead := s.track.Playhead()
-	left, right, ok := s.track.SplitAtPlayhead()
+	left, right, ok := s.track.SplitAt(t)
 	if !ok {
 		return false
 	}
@@ -705,10 +728,11 @@ func (s *TimelineState) SplitAtPlayhead(now time.Time, animate bool) bool {
 
 	s.mu.Lock()
 	s.selectionAnchorID = right.ID
+	s.contextMenu = timelineContextMenuState{}
 	if animate && !now.IsZero() {
 		s.splitPulse = splitPulseAnim{
 			active:  true,
-			cutTime: playhead,
+			cutTime: t,
 			leftID:  left.ID,
 			rightID: right.ID,
 			start:   now,
@@ -717,8 +741,60 @@ func (s *TimelineState) SplitAtPlayhead(now time.Time, animate bool) bool {
 	}
 	s.mu.Unlock()
 
+	if notifyPlayhead {
+		s.notifyPlayheadChanged(s.track.Playhead())
+	}
 	s.notifyClipsChanged()
 	return true
+}
+
+// DeleteSplitPoint removes the contiguous split boundary between leftClipID and rightClipID,
+// merging both adjacent clips into one clip and recording an undo entry.
+func (s *TimelineState) DeleteSplitPoint(leftClipID, rightClipID string, now time.Time, animate bool) bool {
+	sp, ok := s.track.SplitPointBetween(leftClipID, rightClipID)
+	if !ok {
+		return false
+	}
+	before := s.track.Snapshot()
+	merged, ok := s.track.DeleteSplitPoint(leftClipID, rightClipID)
+	if !ok {
+		return false
+	}
+	after := s.track.Snapshot()
+	s.history.Push(timelineHistoryEntry{Before: before, After: after})
+
+	s.mu.Lock()
+	delete(s.clipAnims, leftClipID)
+	delete(s.clipAnims, rightClipID)
+	if s.selectionAnchorID == rightClipID {
+		s.selectionAnchorID = merged.ID
+	}
+	s.hasHoverSplit = false
+	s.hoverSplit = timeline.SplitPoint{}
+	s.splitHoverAnim.setTarget(0, now, theme.Motion.Fast, animate)
+	s.pendingSplit = splitClickState{}
+	s.contextMenu = timelineContextMenuState{}
+	if animate && !now.IsZero() {
+		s.splitPulse = splitPulseAnim{
+			active:  true,
+			cutTime: sp.Time,
+			start:   now,
+			dur:     theme.Motion.Smooth,
+		}
+	}
+	s.mu.Unlock()
+
+	s.notifyClipsChanged()
+	return true
+}
+
+// DeleteSplitAtPlayhead removes the contiguous split boundary under the current playhead.
+func (s *TimelineState) DeleteSplitAtPlayhead(now time.Time, animate bool) bool {
+	sp, ok := s.track.FindSplitPointAt(s.track.Playhead(), 0)
+	if !ok {
+		return false
+	}
+	return s.DeleteSplitPoint(sp.LeftClipID, sp.RightClipID, now, animate)
 }
 
 // RippleTrimLeftAtPlayhead trims the start of the clip at playhead up to playhead.
@@ -1013,6 +1089,13 @@ func (s *TimelineState) LoadProject(clips []timeline.Clip, playhead time.Duratio
 	s.reorder = reorderDragState{}
 	s.hoverClipID = ""
 	s.hoverEdge = trimEdgeNone
+	s.hoverSplit = timeline.SplitPoint{}
+	s.hasHoverSplit = false
+	s.lastHoverSplit = timeline.SplitPoint{}
+	s.hasLastHoverSplit = false
+	s.pendingSplit = splitClickState{}
+	s.contextMenu = timelineContextMenuState{}
+	s.splitHoverAnim = floatAnim{}
 	s.selectionAnchorID = ""
 	s.autoFollowPaused = false
 	s.scrubbing = false
@@ -1174,7 +1257,7 @@ func (s *TimelineState) setCanvasLayout(bounds mygoui.Rect, laneTop, clipH float
 func (s *TimelineState) shortcutGuardState() (deleteEnabled, gestureActive bool) {
 	s.mu.Lock()
 	deleteEnabled = s.deleteEnabled
-	gestureActive = s.trim.active || s.reorder.active || s.reorder.pending
+	gestureActive = s.trim.active || s.reorder.active || s.reorder.pending || s.pendingSplit.pending
 	s.mu.Unlock()
 	return deleteEnabled, gestureActive
 }
@@ -1192,6 +1275,8 @@ func (s *TimelineState) snapshotRenderFrame(
 	assetMeta map[string]timelineAssetMeta,
 	services mygoui.Services,
 ) timelineRenderFrame {
+	splitPoints := s.track.SplitPoints()
+
 	s.mu.Lock()
 	var clipAnimCopy map[string]clipVisualAnim
 	if len(s.clipAnims) > 0 {
@@ -1200,34 +1285,42 @@ func (s *TimelineState) snapshotRenderFrame(
 	}
 	exitingCopy := append([]exitingClipAnim(nil), s.exitingClips...)
 	frame := timelineRenderFrame{
-		pal:              pal,
-		lang:             lang,
-		now:              now,
-		instant:          instant,
-		clips:            clips,
-		total:            total,
-		playhead:         playhead,
-		vp:               vp,
-		selected:         selected,
-		assetMeta:        assetMeta,
-		services:         services,
-		dragActive:       s.dragInsertActive,
-		dragSlot:         s.dragInsertSlot,
-		trim:             s.trim,
-		lastTrimHUD:      s.lastTrimHUD,
-		reorder:          s.reorder,
-		hoverClipID:      s.hoverClipID,
-		hoverEdge:        s.hoverEdge,
-		lastInsertLocalX: s.lastInsertLocalX,
-		hasLastInsertX:   s.hasLastInsertX,
-		clipAnims:        clipAnimCopy,
-		exitingClips:     exitingCopy,
-		splitPulse:       s.splitPulse,
-		insertAlpha:      s.insertLineAnim.cur,
-		trimHUDAlpha:     s.trimHUDAnim.cur,
-		trimHoverAlpha:   s.trimHoverAnim.cur,
-		reorderLift:      s.reorderLiftAnim.cur,
-		makeWayAlpha:     s.makeWayAnim.cur,
+		pal:               pal,
+		lang:              lang,
+		now:               now,
+		instant:           instant,
+		clips:             clips,
+		splitPoints:       splitPoints,
+		total:             total,
+		playhead:          playhead,
+		vp:                vp,
+		selected:          selected,
+		assetMeta:         assetMeta,
+		services:          services,
+		dragActive:        s.dragInsertActive,
+		dragSlot:          s.dragInsertSlot,
+		trim:              s.trim,
+		lastTrimHUD:       s.lastTrimHUD,
+		reorder:           s.reorder,
+		hoverClipID:       s.hoverClipID,
+		hoverEdge:         s.hoverEdge,
+		hoverSplit:        s.hoverSplit,
+		hasHoverSplit:     s.hasHoverSplit,
+		lastHoverSplit:    s.lastHoverSplit,
+		hasLastHoverSplit: s.hasLastHoverSplit,
+		contextSplit:      s.contextMenu.split,
+		hasContextSplit:   s.contextMenu.open && s.contextMenu.hasSplit,
+		lastInsertLocalX:  s.lastInsertLocalX,
+		hasLastInsertX:    s.hasLastInsertX,
+		clipAnims:         clipAnimCopy,
+		exitingClips:      exitingCopy,
+		splitPulse:        s.splitPulse,
+		insertAlpha:       s.insertLineAnim.cur,
+		trimHUDAlpha:      s.trimHUDAnim.cur,
+		trimHoverAlpha:    s.trimHoverAnim.cur,
+		splitHoverAlpha:   s.splitHoverAnim.cur,
+		reorderLift:       s.reorderLiftAnim.cur,
+		makeWayAlpha:      s.makeWayAnim.cur,
 		hasDynamicLayer: s.animActive ||
 			len(s.clipAnims) > 0 ||
 			len(s.exitingClips) > 0 ||
@@ -1236,6 +1329,7 @@ func (s *TimelineState) snapshotRenderFrame(
 			s.reorder.active ||
 			s.dragInsertActive ||
 			s.insertLineAnim.cur > 0.01 ||
+			s.splitHoverAnim.cur > 0.01 ||
 			s.reorderLiftAnim.cur > 0.01 ||
 			s.makeWayAnim.cur > 0.01,
 	}
@@ -1250,6 +1344,22 @@ func (s *TimelineState) snapshotRenderFrame(
 		}
 	}
 	return frame
+}
+
+func (s *TimelineState) contextMenuSnapshot() timelineContextMenuState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.contextMenu
+}
+
+func (s *TimelineState) closeContextMenu() {
+	s.mu.Lock()
+	wasOpen := s.contextMenu.open
+	s.contextMenu = timelineContextMenuState{}
+	s.mu.Unlock()
+	if wasOpen {
+		s.invalidate()
+	}
 }
 
 func (s *TimelineState) notifyClipsChanged() {

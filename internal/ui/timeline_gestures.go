@@ -91,6 +91,48 @@ func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, lane
 	return 0, timeline.Clip{}, trimEdgeNone, false
 }
 
+func splitHandleCenterY(laneTop, clipH float32) float32 {
+	return laneTop + clipH
+}
+
+func hitTestSplitHandle(splits []timeline.SplitPoint, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (timeline.SplitPoint, bool) {
+	if clipH <= 0 {
+		return timeline.SplitPoint{}, false
+	}
+	cy := float64(splitHandleCenterY(laneTop, clipH))
+	if y < cy-6 || y > cy+10 {
+		return timeline.SplitPoint{}, false
+	}
+	return nearestSplitPoint(splits, vp, x, float64(theme.Spacing.TimelineSplitHitRadius))
+}
+
+func hitTestSplitSeam(splits []timeline.SplitPoint, vp timeline.Viewport, x, y float64, waveTop, laneTop, clipH float32) (timeline.SplitPoint, bool) {
+	if clipH <= 0 || y < float64(waveTop) || y > float64(laneTop+clipH+10) {
+		return timeline.SplitPoint{}, false
+	}
+	return nearestSplitPoint(splits, vp, x, float64(theme.Spacing.TimelineSplitHitRadius)+2)
+}
+
+func nearestSplitPoint(splits []timeline.SplitPoint, vp timeline.Viewport, x, hitR float64) (timeline.SplitPoint, bool) {
+	if len(splits) == 0 {
+		return timeline.SplitPoint{}, false
+	}
+	var (
+		best     timeline.SplitPoint
+		bestDist float64
+		found    bool
+	)
+	for _, sp := range splits {
+		dist := math.Abs(x - vp.TimeToX(sp.Time))
+		if dist <= hitR && (!found || dist < bestDist) {
+			best = sp
+			bestDist = dist
+			found = true
+		}
+	}
+	return best, found
+}
+
 func computeReorderSlot(clips []timeline.Clip, origIndex int, vp timeline.Viewport, draggedCenterX float64) int {
 	destIdx := 0
 	for i, c := range clips {
@@ -140,22 +182,33 @@ func scrubEventTime(evTime, fallback time.Time) time.Time {
 }
 
 func (s *TimelineState) laneGeometry(fallbackVPWidth float64) (laneTop, clipH float32) {
+	_, laneTop, clipH = s.trackGeom(fallbackVPWidth)
+	return laneTop, clipH
+}
+
+func (s *TimelineState) trackGeom(fallbackVPWidth float64) (waveTop, laneTop, clipH float32) {
 	s.mu.Lock()
 	laneTop = s.lastLaneTop
 	clipH = s.lastClipH
+	canvasH := s.lastCanvasBounds.H
 	s.mu.Unlock()
 	if clipH <= 0 {
 		geom := computeTrackLaneLayout(mygoui.Rect{W: float32(fallbackVPWidth), H: 140})
-		laneTop = geom.laneTop
-		clipH = geom.clipH
+		return geom.waveTop, geom.laneTop, geom.clipH
 	}
-	return laneTop, clipH
+	if canvasH <= 0 {
+		canvasH = 140
+	}
+	geom := computeTrackLaneLayout(mygoui.Rect{W: float32(fallbackVPWidth), H: canvasH})
+	return geom.waveTop, laneTop, clipH
 }
 
 func (s *TimelineState) canvasCursorShape() mygoui.Cursor {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.hasHoverSplit || s.pendingSplit.pending:
+		return mygoui.CursorPointer
 	case s.trim.active || (s.hoverClipID != "" && s.hoverEdge != trimEdgeNone):
 		return mygoui.CursorResizeEW
 	case s.reorder.active:
@@ -171,8 +224,9 @@ func (s *TimelineState) cancelActiveGesture(now time.Time, animate bool) bool {
 	s.mu.Lock()
 	trimActive := s.trim.active
 	reorderActive := s.reorder.active || s.reorder.pending
+	splitPending := s.pendingSplit.pending
+	menuOpen := s.contextMenu.open
 	s.mu.Unlock()
-
 	if trimActive {
 		prevClips := s.track.Clips()
 		s.mu.Lock()
@@ -212,6 +266,14 @@ func (s *TimelineState) cancelActiveGesture(now time.Time, animate bool) bool {
 		return true
 	}
 
+	if splitPending || menuOpen {
+		s.mu.Lock()
+		s.pendingSplit = splitClickState{}
+		s.contextMenu = timelineContextMenuState{}
+		s.mu.Unlock()
+		s.invalidate()
+		return true
+	}
 	return false
 }
 
@@ -271,6 +333,12 @@ func (s *TimelineState) handleCanvasZoom(localX, scale float64, evTime time.Time
 }
 
 func (s *TimelineState) handleCanvasPointerDown(localX, localY float64, button, clicks int, mods mygoui.Modifiers, now time.Time, animate bool) bool {
+	if button == 1 {
+		if s.onTrackInteracted != nil {
+			s.onTrackInteracted()
+		}
+		return true
+	}
 	if button != 0 {
 		return false
 	}
@@ -290,6 +358,30 @@ func (s *TimelineState) handleCanvasPointerDown(localX, localY float64, button, 
 
 	idx, hitClip, edge, hit := hitTestClip(curClips, curVP, localX, localY, laneTop, clipH)
 
+	splits := s.track.SplitPoints()
+	if mods&(mygoui.Shift|mygoui.Ctrl) == 0 {
+		if sp, hitSplit := hitTestSplitHandle(splits, curVP, localX, localY, laneTop, clipH); hitSplit {
+			s.mu.Lock()
+			s.lastHeldMods = mods
+			s.contextMenu = timelineContextMenuState{}
+			s.pendingSplit = splitClickState{pending: true, split: sp}
+			s.hoverSplit = sp
+			s.hasHoverSplit = true
+			s.lastHoverSplit = sp
+			s.hasLastHoverSplit = true
+			s.hoverClipID = ""
+			s.hoverEdge = trimEdgeNone
+			s.trimHoverAnim.setTarget(0, now, theme.Motion.Fast, animate)
+			s.splitHoverAnim.setTarget(1, now, theme.Motion.Fast, animate)
+			s.mu.Unlock()
+			s.invalidate()
+			return true
+		}
+	}
+
+	s.mu.Lock()
+	s.contextMenu = timelineContextMenuState{}
+	s.mu.Unlock()
 	if hit && clicks >= 2 && mods&(mygoui.Shift|mygoui.Ctrl) == 0 && edge == trimEdgeNone {
 		s.track.SelectClip(hitClip.ID, false)
 		s.mu.Lock()
@@ -426,9 +518,13 @@ func (s *TimelineState) handleCanvasPointerMove(localX, localY float64, mods myg
 	trimState := s.trim
 	ro := s.reorder
 	scrub := s.scrubbing
+	splitPending := s.pendingSplit.pending
 	curVP := s.displayVP
 	s.mu.Unlock()
 
+	if splitPending {
+		return true
+	}
 	if trimState.active {
 		pps := trimState.pps
 		if pps <= 0 {
@@ -518,6 +614,25 @@ func (s *TimelineState) handleCanvasPointerMove(localX, localY float64, mods myg
 	}
 
 	laneTop, clipH := s.laneGeometry(curVP.Width)
+	splits := s.track.SplitPoints()
+	if sp, hitSplit := hitTestSplitHandle(splits, curVP, localX, localY, laneTop, clipH); hitSplit {
+		s.mu.Lock()
+		changed := !s.hasHoverSplit || s.hoverSplit != sp || s.hoverClipID != "" || s.hoverEdge != trimEdgeNone
+		s.hoverSplit = sp
+		s.hasHoverSplit = true
+		s.lastHoverSplit = sp
+		s.hasLastHoverSplit = true
+		s.hoverClipID = ""
+		s.hoverEdge = trimEdgeNone
+		s.trimHoverAnim.setTarget(0, now, theme.Motion.Fast, animate)
+		s.splitHoverAnim.setTarget(1, now, theme.Motion.Fast, animate)
+		s.mu.Unlock()
+		if changed {
+			s.invalidate()
+		}
+		return false
+	}
+
 	curClips := s.track.Clips()
 	_, hitClip, edge, hit := hitTestClip(curClips, curVP, localX, localY, laneTop, clipH)
 	newHoverID := ""
@@ -527,7 +642,10 @@ func (s *TimelineState) handleCanvasPointerMove(localX, localY float64, mods myg
 		newHoverEdge = edge
 	}
 	s.mu.Lock()
-	changed := newHoverID != s.hoverClipID || newHoverEdge != s.hoverEdge
+	changed := s.hasHoverSplit || newHoverID != s.hoverClipID || newHoverEdge != s.hoverEdge
+	s.hasHoverSplit = false
+	s.hoverSplit = timeline.SplitPoint{}
+	s.splitHoverAnim.setTarget(0, now, theme.Motion.Fast, animate)
 	s.hoverClipID = newHoverID
 	s.hoverEdge = newHoverEdge
 	targetHover := float32(0)
@@ -542,18 +660,80 @@ func (s *TimelineState) handleCanvasPointerMove(localX, localY float64, mods myg
 	return false
 }
 
-func (s *TimelineState) handleCanvasPointerUp(localX float64, canceled bool, now time.Time, animate bool) bool {
+func (s *TimelineState) handleCanvasPointerUp(localX, localY float64, button int, canceled bool, now time.Time, animate bool) bool {
+	if button == 1 {
+		if canceled {
+			return true
+		}
+		curClips := s.track.Clips()
+		splits := s.track.SplitPoints()
+		s.mu.Lock()
+		curVP := s.displayVP
+		s.mu.Unlock()
+		waveTop, laneTop, clipH := s.trackGeom(curVP.Width)
+
+		if sp, ok := hitTestSplitSeam(splits, curVP, localX, localY, waveTop, laneTop, clipH); ok {
+			s.mu.Lock()
+			s.contextMenu = timelineContextMenuState{
+				open:       true,
+				localX:     float32(localX),
+				localY:     float32(localY),
+				hasSplit:   true,
+				split:      sp,
+				timelineAt: sp.Time,
+			}
+			s.mu.Unlock()
+			s.invalidate()
+			return true
+		}
+		if _, hitClip, _, hit := hitTestClip(curClips, curVP, localX, localY, laneTop, clipH); hit {
+			if !s.track.IsSelected(hitClip.ID) {
+				s.track.SelectClip(hitClip.ID, false)
+			}
+			s.mu.Lock()
+			s.selectionAnchorID = hitClip.ID
+			s.contextMenu = timelineContextMenuState{
+				open:       true,
+				localX:     float32(localX),
+				localY:     float32(localY),
+				hasClip:    true,
+				timelineAt: curVP.XToTime(localX),
+			}
+			s.mu.Unlock()
+			s.invalidate()
+			return true
+		}
+		s.closeContextMenu()
+		return false
+	}
+
 	s.mu.Lock()
 	trimState := s.trim
 	ro := s.reorder
+	splitPending := s.pendingSplit
 	scrub := s.scrubbing
 	scrubVPDirty := s.scrubViewportDirty
+	s.pendingSplit = splitClickState{}
 	s.scrubbing = false
 	s.scrubAutoScrolling = false
 	s.lastScrubAutoScrollAt = time.Time{}
 	s.scrubViewportDirty = false
 	s.mu.Unlock()
 
+	if splitPending.pending {
+		if !canceled {
+			s.mu.Lock()
+			curVP := s.displayVP
+			s.mu.Unlock()
+			laneTop, clipH := s.laneGeometry(curVP.Width)
+			if sp, hit := hitTestSplitHandle(s.track.SplitPoints(), curVP, localX, localY, laneTop, clipH); hit &&
+				sp.LeftClipID == splitPending.split.LeftClipID &&
+				sp.RightClipID == splitPending.split.RightClipID {
+				s.DeleteSplitPoint(sp.LeftClipID, sp.RightClipID, now, animate)
+			}
+		}
+		return true
+	}
 	if trimState.active {
 		s.mu.Lock()
 		s.lastTrimHUD = TrimHUDState{

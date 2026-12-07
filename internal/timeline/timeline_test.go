@@ -546,3 +546,82 @@ func TestTimeline_RenameAndSyncAssetDuration(t *testing.T) {
 		t.Fatal("expected no-op SyncAssetDuration to return false")
 	}
 }
+
+func TestTimeline_SplitPointsAndDeleteSpecificSplitPoint(t *testing.T) {
+	tl := New()
+	tl.Append(
+		ClipInput{AssetID: "a1", Name: "one.mp4", SourceDuration: 15 * time.Second},
+		ClipInput{AssetID: "a2", Name: "two.mp4", SourceDuration: 5 * time.Second},
+	)
+	// Boundary between different assets is not a split point.
+	if pts := tl.SplitPoints(); len(pts) != 0 {
+		t.Fatalf("expected 0 split points between distinct assets, got %+v", pts)
+	}
+	if tl.CanDeleteSplitAt(15 * time.Second) {
+		t.Fatal("expected different-asset seam at 15s not to be deletable")
+	}
+
+	// Split a1 at 4s, 9s, and 12s -> 4 clips from a1 ([0..4], [4..9], [9..12], [12..15]) + a2 ([15..20]).
+	if _, _, ok := tl.SplitAt(4 * time.Second); !ok {
+		t.Fatal("split at 4s failed")
+	}
+	if _, _, ok := tl.SplitAt(9 * time.Second); !ok {
+		t.Fatal("split at 9s failed")
+	}
+	if _, _, ok := tl.SplitAt(12 * time.Second); !ok {
+		t.Fatal("split at 12s failed")
+	}
+
+	pts := tl.SplitPoints()
+	if len(pts) != 3 {
+		t.Fatalf("expected 3 split points, got %d (%+v)", len(pts), pts)
+	}
+	if pts[0].Time != 4*time.Second || pts[1].Time != 9*time.Second || pts[2].Time != 12*time.Second {
+		t.Fatalf("unexpected split point timestamps: %+v", pts)
+	}
+
+	// Delete ONLY the middle split point (at 9s) by clip pair IDs; keep 4s and 12s intact.
+	tl.SelectClip(pts[1].RightClipID, false)
+	merged, ok := tl.DeleteSplitPoint(pts[1].LeftClipID, pts[1].RightClipID)
+	if !ok {
+		t.Fatal("expected DeleteSplitPoint for 9s seam to succeed")
+	}
+	if merged.ID != pts[1].LeftClipID || merged.SourceIn != 4*time.Second || merged.SourceOut != 12*time.Second {
+		t.Fatalf("unexpected merged clip: %+v", merged)
+	}
+	if sel := tl.SelectedClipIDs(); !slices.Equal(sel, []string{merged.ID}) {
+		t.Fatalf("expected selection to migrate to merged clip %q, got %v", merged.ID, sel)
+	}
+	if tl.TotalDuration() != 20*time.Second {
+		t.Fatalf("expected total duration preserved at 20s, got %v", tl.TotalDuration())
+	}
+	ptsAfter := tl.SplitPoints()
+	if len(ptsAfter) != 2 || ptsAfter[0].Time != 4*time.Second || ptsAfter[1].Time != 12*time.Second {
+		t.Fatalf("expected remaining split points at 4s and 12s, got %+v", ptsAfter)
+	}
+
+	// Delete split point at playhead (12s) via DeleteSplitAtPlayhead.
+	tl.SetPlayhead(12 * time.Second)
+	if !tl.CanDeleteSplitAt(12 * time.Second) {
+		t.Fatal("expected CanDeleteSplitAt(12s) to be true")
+	}
+	merged2, ok := tl.DeleteSplitAtPlayhead()
+	if !ok || merged2.SourceIn != 4*time.Second || merged2.SourceOut != 15*time.Second {
+		t.Fatalf("expected DeleteSplitAtPlayhead to merge [4..15], got %+v ok=%v", merged2, ok)
+	}
+	if tl.Playhead() != 12*time.Second {
+		t.Fatalf("expected playhead preserved at 12s, got %v", tl.Playhead())
+	}
+
+	// Trimming a gap between two parts of the same asset makes the seam non-joinable.
+	clips := tl.Clips()
+	if _, ok := tl.TrimRight(clips[0].ID, 3*time.Second); !ok {
+		t.Fatal("expected TrimRight on left clip to succeed")
+	}
+	if ptsTrim := tl.SplitPoints(); len(ptsTrim) != 0 {
+		t.Fatalf("expected trimmed gap seam not to be joinable, got %+v", ptsTrim)
+	}
+	if _, ok := tl.DeleteSplitPoint(clips[0].ID, clips[1].ID); ok {
+		t.Fatal("expected DeleteSplitPoint on non-contiguous source seam to fail")
+	}
+}

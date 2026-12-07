@@ -78,6 +78,21 @@ type splitPulseAnim struct {
 	dur             time.Duration
 }
 
+type splitClickState struct {
+	pending bool
+	split   timeline.SplitPoint
+}
+
+type timelineContextMenuState struct {
+	open       bool
+	localX     float32
+	localY     float32
+	hasSplit   bool
+	split      timeline.SplitPoint
+	hasClip    bool
+	timelineAt time.Duration
+}
+
 type trimEdge uint8
 
 const (
@@ -427,6 +442,9 @@ func (s *TimelineState) stepTimelineAnimations(now time.Time, instant bool) bool
 	if s.makeWayAnim.step(now, instant) {
 		active = true
 	}
+	if s.splitHoverAnim.step(now, instant) {
+		active = true
+	}
 
 	return active
 }
@@ -441,7 +459,7 @@ func (s *TimelineState) HasActiveAnimations() bool {
 	if !s.reorder.active && len(s.clipAnims) > 0 {
 		return true
 	}
-	if s.insertLineAnim.active || s.trimHUDAnim.active || s.trimHoverAnim.active || s.reorderLiftAnim.active || s.makeWayAnim.active {
+	if s.insertLineAnim.active || s.trimHUDAnim.active || s.trimHoverAnim.active || s.splitHoverAnim.active || s.reorderLiftAnim.active || s.makeWayAnim.active {
 		return true
 	}
 	return false

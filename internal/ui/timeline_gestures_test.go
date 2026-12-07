@@ -10,8 +10,10 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/timeline"
+	"tiny-cut/internal/ui/theme"
 )
 
 func setupStandaloneTimelineForGestures(t *testing.T, specs map[string]media.ProbeResult) (*TimelineState, *media.Pool) {
@@ -101,7 +103,7 @@ func TestTimelineGestures_TrimLeftRightCommitUndoAndCancel(t *testing.T) {
 	if clips[1].TimelineStart != 10*time.Second || clips[1].TimelineEnd != 18*time.Second {
 		t.Fatalf("expected magnetic trim to 10..18s, got %+v", clips[1])
 	}
-	tl.handleCanvasPointerUp(bLeftX+dx2s, false, t0.Add(32*time.Millisecond), false)
+	tl.handleCanvasPointerUp(bLeftX+dx2s, midY, 0, false, t0.Add(32*time.Millisecond), false)
 	if tl.TrimHUD().Active || previewStarts != 1 || previewMoves == 0 || previewEnds != 1 || clipChanges == 0 {
 		t.Fatalf("unexpected trim end state: hud=%+v starts=%d moves=%d ends=%d changes=%d", tl.TrimHUD(), previewStarts, previewMoves, previewEnds, clipChanges)
 	}
@@ -138,7 +140,7 @@ func TestTimelineGestures_TrimLeftRightCommitUndoAndCancel(t *testing.T) {
 	bRightX = tl.DisplayViewport().TimeToX(18*time.Second) - 2
 	tl.handleCanvasPointerDown(bRightX, midY, 0, 1, 0, t0.Add(120*time.Millisecond), false)
 	tl.handleCanvasPointerMove(bRightX-dx2s, midY, 0, t0.Add(130*time.Millisecond), false)
-	tl.handleCanvasPointerUp(bRightX-dx2s, true, t0.Add(140*time.Millisecond), false)
+	tl.handleCanvasPointerUp(bRightX-dx2s, midY, 0, true, t0.Add(140*time.Millisecond), false)
 	if tl.TotalDuration() != 18*time.Second || previewEnds != 3 {
 		t.Fatalf("expected canceled pointer up to restore 18s and fire end callback, total=%v ends=%d", tl.TotalDuration(), previewEnds)
 	}
@@ -169,7 +171,7 @@ func TestTimelineGestures_ReorderDragThresholdCommitAndCancel(t *testing.T) {
 	if tl.canvasCursorShape() == mygoui.CursorGrabbing {
 		t.Fatal("did not expect active reorder before drag threshold")
 	}
-	tl.handleCanvasPointerUp(aMidX+1.5, false, t0.Add(20*time.Millisecond), false)
+	tl.handleCanvasPointerUp(aMidX+1.5, midY, 0, false, t0.Add(20*time.Millisecond), false)
 	if scrubEnds != 1 || math.Abs(tl.Playhead().Seconds()-5.0) > 0.2 {
 		t.Fatalf("expected click-to-scrub around 5s, playhead=%v scrubEnds=%d", tl.Playhead(), scrubEnds)
 	}
@@ -192,7 +194,7 @@ func TestTimelineGestures_ReorderDragThresholdCommitAndCancel(t *testing.T) {
 	undoBefore := tl.UndoLen()
 	tl.handleCanvasPointerDown(aMidX, midY, 0, 1, 0, t0.Add(60*time.Millisecond), false)
 	tl.handleCanvasPointerMove(bMidX+30, midY, 0, t0.Add(70*time.Millisecond), false)
-	tl.handleCanvasPointerUp(bMidX+30, false, t0.Add(80*time.Millisecond), false)
+	tl.handleCanvasPointerUp(bMidX+30, midY, 0, false, t0.Add(80*time.Millisecond), false)
 	clips = tl.Clips()
 	if clips[0].Name != "b.mp4" || clips[1].Name != "a.mp4" || tl.UndoLen() != undoBefore+1 {
 		t.Fatalf("expected committed reorder [b, a] with undo entry, got [%s, %s] undo=%d", clips[0].Name, clips[1].Name, tl.UndoLen())
@@ -229,7 +231,7 @@ func TestTimelineGestures_ScrubAndEdgeAutoScroll(t *testing.T) {
 	if tl.DisplayViewport().ScrollX <= 0 || tl.Playhead() <= 0 {
 		t.Fatalf("expected auto-scroll to advance scroll & playhead, scroll=%v playhead=%v", tl.DisplayViewport().ScrollX, tl.Playhead())
 	}
-	tl.handleCanvasPointerUp(vp.Width-8, false, t0.Add(64*time.Millisecond), false)
+	tl.handleCanvasPointerUp(vp.Width-8, 10, 0, false, t0.Add(64*time.Millisecond), false)
 	if vpChanges == 0 {
 		t.Fatal("expected scrub release after auto-scroll to fire onViewportChanged")
 	}
@@ -339,5 +341,80 @@ func TestTimelineGestures_CommitEditTransactions(t *testing.T) {
 	}
 	if n := tl.RemoveByAssetIDs([]string{idB}); n != 1 || tl.ClipCount() != 0 {
 		t.Fatalf("expected RemoveByAssetIDs to remove remaining clip, removed=%d count=%d", n, tl.ClipCount())
+	}
+}
+
+func TestTimelineGestures_HoverClickAndRightClickDeleteSpecificSplitPoint(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 15 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: media.HealthNative},
+	}
+	tl, pool := setupStandaloneTimelineForGestures(t, specs)
+	tl.AppendAsset(assetIDByBaseName(pool, "a.mp4"))
+	tl.AppendAsset(assetIDByBaseName(pool, "b.mp4"))
+
+	t0 := time.Unix(700, 0)
+	for _, cut := range []time.Duration{4 * time.Second, 9 * time.Second, 12 * time.Second} {
+		tl.SetPlayhead(cut)
+		if !tl.SplitAtPlayhead(t0, false) {
+			t.Fatalf("failed to split at %v", cut)
+		}
+	}
+
+	vp := tl.DisplayViewport()
+	laneTop, clipH := tl.laneGeometry(vp.Width)
+	handleY := float64(splitHandleCenterY(laneTop, clipH))
+	midY := float64(laneTop + clipH*0.5)
+	seam9X := vp.TimeToX(9 * time.Second)
+
+	// 1. Hovering the split handle activates pointer cursor and targets the 9s split point.
+	tl.handleCanvasPointerMove(seam9X, handleY, 0, t0.Add(10*time.Millisecond), false)
+	if tl.canvasCursorShape() != mygoui.CursorPointer {
+		t.Fatalf("expected CursorPointer over split handle, got %v", tl.canvasCursorShape())
+	}
+	frame := tl.snapshotRenderFrame(theme.Resolve(theme.ModeDark, true), i18n.LangZhCN, t0, true, tl.Clips(), tl.TotalDuration(), tl.Playhead(), vp, nil, nil, mygoui.Services{})
+	if !frame.hasHoverSplit || frame.hoverSplit.Time != 9*time.Second {
+		t.Fatalf("expected hover split at 9s, got has=%v sp=%+v", frame.hasHoverSplit, frame.hoverSplit)
+	}
+
+	// 2. Hovering at midY near the seam still preserves trim-edge ResizeEW cursor.
+	tl.handleCanvasPointerMove(seam9X+2, midY, 0, t0.Add(20*time.Millisecond), false)
+	if tl.canvasCursorShape() != mygoui.CursorResizeEW {
+		t.Fatalf("expected CursorResizeEW at midY trim edge, got %v", tl.canvasCursorShape())
+	}
+
+	// 3. Left-clicking the 9s split handle deletes ONLY the 9s split point; Undo/Redo roundtrips cleanly.
+	tl.handleCanvasPointerDown(seam9X, handleY, 0, 1, 0, t0.Add(30*time.Millisecond), false)
+	tl.handleCanvasPointerUp(seam9X, handleY, 0, false, t0.Add(40*time.Millisecond), false)
+
+	pts := tl.track.SplitPoints()
+	if len(pts) != 2 || pts[0].Time != 4*time.Second || pts[1].Time != 12*time.Second {
+		t.Fatalf("expected remaining split points [4s, 12s], got %+v", pts)
+	}
+	if tl.TotalDuration() != 20*time.Second {
+		t.Fatalf("expected total duration preserved at 20s, got %v", tl.TotalDuration())
+	}
+	if !tl.Undo(t0.Add(50*time.Millisecond), false) || len(tl.track.SplitPoints()) != 3 {
+		t.Fatalf("expected Undo to restore 3 split points, got %+v", tl.track.SplitPoints())
+	}
+	if !tl.Redo(t0.Add(60*time.Millisecond), false) || len(tl.track.SplitPoints()) != 2 {
+		t.Fatalf("expected Redo to re-delete 9s split point, got %+v", tl.track.SplitPoints())
+	}
+
+	// 4. Right-clicking on the 4s split seam opens split context menu; right-clicking 15s (different assets) opens clip menu.
+	seam4X := vp.TimeToX(4 * time.Second)
+	tl.handleCanvasPointerDown(seam4X, midY, 1, 1, 0, t0.Add(70*time.Millisecond), false)
+	tl.handleCanvasPointerUp(seam4X, midY, 1, false, t0.Add(80*time.Millisecond), false)
+	menu := tl.contextMenuSnapshot()
+	if !menu.open || !menu.hasSplit || menu.split.Time != 4*time.Second {
+		t.Fatalf("expected split context menu at 4s, got %+v", menu)
+	}
+
+	seam15X := vp.TimeToX(15 * time.Second)
+	tl.handleCanvasPointerDown(seam15X, midY, 1, 1, 0, t0.Add(90*time.Millisecond), false)
+	tl.handleCanvasPointerUp(seam15X, midY, 1, false, t0.Add(100*time.Millisecond), false)
+	menu2 := tl.contextMenuSnapshot()
+	if !menu2.open || menu2.hasSplit || !menu2.hasClip {
+		t.Fatalf("expected non-joinable boundary at 15s to open clip menu instead of split menu, got %+v", menu2)
 	}
 }

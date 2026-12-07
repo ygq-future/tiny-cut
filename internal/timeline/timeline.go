@@ -669,6 +669,188 @@ func (tl *Timeline) SplitAtPlayhead() (left, right Clip, ok bool) {
 	return tl.SplitAt(t)
 }
 
+// SplitPoint identifies a contiguous split boundary between two adjacent clips from the same source asset.
+type SplitPoint struct {
+	Index       int
+	LeftClipID  string
+	RightClipID string
+	Time        time.Duration
+	SourceTime  time.Duration
+	AssetID     string
+}
+
+func isJoinablePair(left, right Clip) bool {
+	return left.AssetID != "" &&
+		left.AssetID == right.AssetID &&
+		left.SourceIn < left.SourceOut &&
+		right.SourceIn < right.SourceOut &&
+		left.SourceOut == right.SourceIn
+}
+
+func makeSplitPoint(index int, left, right Clip) SplitPoint {
+	return SplitPoint{
+		Index:       index,
+		LeftClipID:  left.ID,
+		RightClipID: right.ID,
+		Time:        left.TimelineEnd,
+		SourceTime:  left.SourceOut,
+		AssetID:     left.AssetID,
+	}
+}
+
+// SplitPoints returns all contiguous split boundaries in timeline order.
+func (tl *Timeline) SplitPoints() []SplitPoint {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) < 2 {
+		return nil
+	}
+	var out []SplitPoint
+	for i := range len(tl.clips) - 1 {
+		left, right := tl.clips[i], tl.clips[i+1]
+		if !isJoinablePair(left, right) {
+			continue
+		}
+		out = append(out, makeSplitPoint(i, left, right))
+	}
+	return out
+}
+
+// SplitPointBetween returns the contiguous split point between leftClipID and rightClipID if valid.
+func (tl *Timeline) SplitPointBetween(leftClipID, rightClipID string) (SplitPoint, bool) {
+	if leftClipID == "" || rightClipID == "" {
+		return SplitPoint{}, false
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) < 2 {
+		return SplitPoint{}, false
+	}
+	for i := range len(tl.clips) - 1 {
+		left, right := tl.clips[i], tl.clips[i+1]
+		if left.ID == leftClipID && right.ID == rightClipID && isJoinablePair(left, right) {
+			return makeSplitPoint(i, left, right), true
+		}
+	}
+	return SplitPoint{}, false
+}
+
+// FindSplitPointAt returns the closest contiguous split point within tolerance of timeline timestamp t.
+func (tl *Timeline) FindSplitPointAt(t, tolerance time.Duration) (SplitPoint, bool) {
+	if tolerance < 0 {
+		tolerance = 0
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) < 2 {
+		return SplitPoint{}, false
+	}
+	var (
+		best     SplitPoint
+		bestDiff time.Duration
+		found    bool
+	)
+	for i := range len(tl.clips) - 1 {
+		left, right := tl.clips[i], tl.clips[i+1]
+		if !isJoinablePair(left, right) {
+			continue
+		}
+		diff := left.TimelineEnd - t
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= tolerance && (!found || diff < bestDiff) {
+			best = makeSplitPoint(i, left, right)
+			bestDiff = diff
+			found = true
+		}
+	}
+	return best, found
+}
+
+// CanDeleteSplitAt reports whether a contiguous split point exists exactly at timeline timestamp t.
+func (tl *Timeline) CanDeleteSplitAt(t time.Duration) bool {
+	_, ok := tl.FindSplitPointAt(t, 0)
+	return ok
+}
+
+// DeleteSplitPoint removes the contiguous split boundary between leftClipID and rightClipID,
+// merging both adjacent clips back into a single clip without changing total duration or playhead.
+func (tl *Timeline) DeleteSplitPoint(leftClipID, rightClipID string) (Clip, bool) {
+	if leftClipID == "" || rightClipID == "" {
+		return Clip{}, false
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) < 2 {
+		return Clip{}, false
+	}
+	for i := range len(tl.clips) - 1 {
+		if tl.clips[i].ID == leftClipID && tl.clips[i+1].ID == rightClipID {
+			return tl.deleteSplitAtIndexLocked(i)
+		}
+	}
+	return Clip{}, false
+}
+
+// DeleteSplitAt removes the contiguous split boundary exactly at timeline timestamp t.
+func (tl *Timeline) DeleteSplitAt(t time.Duration) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+
+	if len(tl.clips) < 2 {
+		return Clip{}, false
+	}
+	for i := range len(tl.clips) - 1 {
+		left, right := tl.clips[i], tl.clips[i+1]
+		if left.TimelineEnd == t && isJoinablePair(left, right) {
+			return tl.deleteSplitAtIndexLocked(i)
+		}
+	}
+	return Clip{}, false
+}
+
+// DeleteSplitAtPlayhead removes the contiguous split boundary under the current playhead.
+func (tl *Timeline) DeleteSplitAtPlayhead() (Clip, bool) {
+	tl.mu.Lock()
+	t := tl.playhead
+	tl.mu.Unlock()
+	return tl.DeleteSplitAt(t)
+}
+
+func (tl *Timeline) deleteSplitAtIndexLocked(i int) (Clip, bool) {
+	if i < 0 || i+1 >= len(tl.clips) {
+		return Clip{}, false
+	}
+	left := tl.clips[i]
+	right := tl.clips[i+1]
+	if !isJoinablePair(left, right) {
+		return Clip{}, false
+	}
+
+	merged := left
+	merged.SourceOut = right.SourceOut
+	if right.SourceDuration > merged.SourceDuration {
+		merged.SourceDuration = right.SourceDuration
+	}
+	tl.clips[i] = merged
+	tl.clips = slices.Delete(tl.clips, i+1, i+2)
+
+	_, leftSel := tl.selected[left.ID]
+	_, rightSel := tl.selected[right.ID]
+	delete(tl.selected, right.ID)
+	if leftSel || rightSel {
+		tl.selected[merged.ID] = true
+	}
+
+	tl.recomputeLocked()
+	return tl.clips[i], true
+}
+
 // CanRippleTrimLeftAt reports whether ripple-trimming left at t would shorten a clip.
 func (tl *Timeline) CanRippleTrimLeftAt(t time.Duration) bool {
 	tl.mu.Lock()

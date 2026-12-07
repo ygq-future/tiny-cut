@@ -2616,3 +2616,109 @@ func TestTimelineUI_UndoRedoPreservesCurrentPlayhead(t *testing.T) {
 		t.Fatalf("expected playhead clamped to 10s when undo shrinks timeline, got %v", got)
 	}
 }
+
+func TestTimelineUI_DeleteSpecificSplitPointByHandleContextMenuAndShortcut(t *testing.T) {
+	specs := map[string]media.ProbeResult{
+		"a.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 15 * time.Second, Health: media.HealthNative},
+		"b.mp4": {Width: 1920, Height: 1080, VideoCodec: "h264", AvgFrameRate: 30, Duration: 5 * time.Second, Health: media.HealthNative},
+	}
+	factory := newFakePlayerFactory(map[string]time.Duration{
+		"a.mp4": 15 * time.Second,
+		"b.mp4": 5 * time.Second,
+	}, true)
+	shell, pool := setupPreviewTestShell(t, specs, factory)
+	if !shell.Timeline().AppendAsset(assetIDByBaseName(pool, "a.mp4")) ||
+		!shell.Timeline().AppendAsset(assetIDByBaseName(pool, "b.mp4")) {
+		t.Fatal("failed to append test assets")
+	}
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	for _, cut := range []time.Duration{4 * time.Second, 9 * time.Second, 12 * time.Second} {
+		shell.Timeline().SetPlayhead(cut)
+		if !shell.Timeline().SplitAtPlayhead(tester.Now(), false) {
+			t.Fatalf("failed to split at %v", cut)
+		}
+	}
+	tester.Frame()
+
+	fitRect, ok := tester.Find(i18n.T(i18n.LangZhCN, i18n.KeyTimelineFitWindow))
+	if !ok {
+		t.Fatal("expected Fit button in toolbar")
+	}
+	vp := shell.Timeline().DisplayViewport()
+	canvasLeftX := float32(1280) - float32(vp.Width)
+	canvasTopY := fitRect.Y + fitRect.H + 5
+	handleY := canvasTopY + splitHandleCenterY(shell.Timeline().lastLaneTop, shell.Timeline().lastClipH)
+	midY := canvasTopY + shell.Timeline().lastLaneTop + shell.Timeline().lastClipH*0.5
+
+	// 1. Hover & click the 9s split handle on the canvas -> deletes ONLY the 9s split point.
+	seam9WinX := canvasLeftX + float32(vp.TimeToX(9*time.Second))
+	tester.Move(seam9WinX, handleY)
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if tester.Cursor() != mygoui.CursorPointer {
+		t.Fatalf("expected CursorPointer when hovering split handle, got %v", tester.Cursor())
+	}
+	tester.ClickAt(seam9WinX, handleY)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	pts := shell.Timeline().Track().SplitPoints()
+	if len(pts) != 2 || pts[0].Time != 4*time.Second || pts[1].Time != 12*time.Second {
+		t.Fatalf("expected 9s split deleted leaving [4s, 12s], got %+v", pts)
+	}
+
+	// 2. Right-click the 4s split seam -> context menu opens -> click "删除分割点" -> deletes 4s split point.
+	seam4WinX := canvasLeftX + float32(vp.TimeToX(4*time.Second))
+	tester.RightClickAt(seam4WinX, midY)
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+
+	deleteSplitLabel := i18n.T(i18n.LangZhCN, i18n.KeyTimelineContextDeleteSplit)
+	if !tester.HasText(deleteSplitLabel) || !tester.HasText("00:00:04.00") {
+		t.Fatalf("expected context menu item %q with 00:00:04.00, got texts %q", deleteSplitLabel, tester.Texts())
+	}
+	if err := tester.Click(deleteSplitLabel); err != nil {
+		t.Fatalf("click context menu %q failed: %v", deleteSplitLabel, err)
+	}
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	pts = shell.Timeline().Track().SplitPoints()
+	if len(pts) != 1 || pts[0].Time != 12*time.Second {
+		t.Fatalf("expected 4s split deleted leaving [12s], got %+v", pts)
+	}
+
+	// 3. Move playhead to 12s and press M -> deletes remaining 12s split point.
+	shell.Timeline().SetPlayhead(12 * time.Second)
+	tester.Frame()
+	tester.Key(0, mygoui.KeyM)
+	tester.Advance(theme.Motion.Smooth + 20*time.Millisecond)
+	tester.Frame()
+
+	if got := shell.Timeline().Track().SplitPoints(); len(got) != 0 {
+		t.Fatalf("expected all split points deleted after M at 12s, got %+v", got)
+	}
+	assertGaplessClips(t, shell.Timeline().Clips(), "a.mp4", "b.mp4")
+
+	// 4. Right-clicking boundary between different assets (a.mp4 / b.mp4 at 15s) does NOT offer Delete Split Point.
+	seam15WinX := canvasLeftX + float32(vp.TimeToX(15*time.Second))
+	tester.RightClickAt(seam15WinX, midY)
+	tester.Advance(theme.Motion.Fast + 20*time.Millisecond)
+	tester.Frame()
+	if tester.HasText(deleteSplitLabel) {
+		t.Fatalf("did not expect %q on different-asset boundary at 15s", deleteSplitLabel)
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyTimelineContextDeleteClip)) {
+		t.Fatalf("expected clip context menu item %q on clip boundary, got texts %q",
+			i18n.T(i18n.LangZhCN, i18n.KeyTimelineContextDeleteClip), tester.Texts())
+	}
+}
