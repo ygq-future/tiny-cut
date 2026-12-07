@@ -663,3 +663,377 @@ func TestExportUI_ProjectTargetFPSSyncsToolbarPoolAndExportModal(t *testing.T) {
 		t.Fatal("expected 30fps asset no longer flagged NeedsUnify under 30fps target")
 	}
 }
+
+func TestExport_SeamlessPreprocessHandoffProgressAndCancel(t *testing.T) {
+	srcDir := t.TempDir()
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	rawPath := filepath.Join(srcDir, "raw_ts.ts")
+	if err := os.WriteFile(rawPath, []byte("ts-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remuxOut := filepath.Join(cacheDir, "preprocessed", "raw_ts_remux.mp4")
+
+	prepHalfway := make(chan struct{})
+	allowPrepFinish := make(chan struct{})
+
+	var (
+		mu                 sync.Mutex
+		exportStartedPaths []string
+		exportCalled       bool
+		taskbarFractions   []float64
+	)
+	exportRelease := make(chan struct{})
+	exportEntered := make(chan struct{})
+
+	var shell *ShellState
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir: cacheDir,
+		Workers:  1,
+		GetBinaries: func() media.Binaries {
+			return media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`}
+		},
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			if filePath == remuxOut {
+				return media.ProbeResult{
+					Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+					AvgFrameRate: 30, RealFrameRate: 30, HasAudio: true, AudioCodec: "aac",
+					AudioSampleRate: 48000, AudioChannels: 2, Duration: 10 * time.Second,
+					Health: media.HealthNative,
+				}, nil
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30, HasAudio: true, AudioCodec: "aac",
+				AudioSampleRate: 48000, AudioChannels: 2, Duration: 10 * time.Second,
+				Health: media.HealthRemux,
+			}, nil
+		},
+		ThumbFunc: func(_ context.Context, _, _, _ string, _ time.Duration) (string, error) { return "", nil },
+		PreprocessFunc: func(ctx context.Context, _ media.PreprocessRequest, onProgress func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			onProgress(media.PreprocessProgress{
+				Processed: 6 * time.Second, Total: 10 * time.Second, Speed: 8.0, Percent: 60,
+			})
+			select {
+			case <-prepHalfway:
+			default:
+				close(prepHalfway)
+			}
+			select {
+			case <-allowPrepFinish:
+			case <-ctx.Done():
+				return media.PreprocessResult{}, ctx.Err()
+			}
+			if err := os.MkdirAll(filepath.Dir(remuxOut), 0o755); err != nil {
+				return media.PreprocessResult{}, err
+			}
+			if err := os.WriteFile(remuxOut, []byte("mp4-remuxed"), 0o644); err != nil {
+				return media.PreprocessResult{}, err
+			}
+			onProgress(media.PreprocessProgress{
+				Processed: 10 * time.Second, Total: 10 * time.Second, Speed: 8.0, Percent: 100, Done: true,
+			})
+			return media.PreprocessResult{OutputPath: remuxOut, Mode: media.PreprocessRemux, Encoder: "copy"}, nil
+		},
+		OnChange: func() {
+			if shell != nil {
+				shell.Invalidate()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell = NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			AppVersion: "0.1.0", DataRoot: dataRoot, CacheDir: cacheDir,
+			SettingsPath: settings.FilePath(dataRoot), Initial: settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			Pool: pool, DetectEncoder: stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract, WaveformExtract: stubWaveformExtract,
+			OpenVideo: stubPreviewOpener,
+			RunExport: func(ctx context.Context, req media.ExportRequest, onProgress func(media.ExportProgress)) (media.ExportResult, error) {
+				mu.Lock()
+				exportCalled = true
+				for _, c := range req.Clips {
+					exportStartedPaths = append(exportStartedPaths, c.Path)
+				}
+				mu.Unlock()
+				select {
+				case <-exportEntered:
+				default:
+					close(exportEntered)
+				}
+				onProgress(media.ExportProgress{
+					Processed: 5 * time.Second, Total: 10 * time.Second, Speed: 2.0, Percent: 50, Encoder: "libx264",
+				})
+				select {
+				case <-exportRelease:
+				case <-ctx.Done():
+					return media.ExportResult{}, ctx.Err()
+				}
+				return media.ExportResult{OutputPath: req.OutputPath, Mode: req.Mode, Encoder: "libx264", Duration: 10 * time.Second, FileSize: 2048}, nil
+			},
+		},
+	})
+	defer shell.Close()
+
+	shell.Export().SetTaskbarProgress(func(active bool, frac float64) {
+		if active && frac > 0 {
+			mu.Lock()
+			taskbarFractions = append(taskbarFractions, frac)
+			mu.Unlock()
+		}
+	})
+
+	importTestClipAndAddToTimeline(t, shell, pool, rawPath)
+	assetID := pool.Snapshot()[0].ID
+	if !pool.PreprocessAsset(assetID) {
+		t.Fatal("expected PreprocessAsset to enqueue remux job")
+	}
+	<-prepHalfway
+
+	// Open export modal and start while preprocessing is at 60%.
+	tester := mygoui.NewTester(func(c *mygoui.Context) { RenderShell(c, shell) }, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	if !shell.Export().Open() {
+		t.Fatal("expected Export().Open() to succeed")
+	}
+	if !shell.Export().Start(mygoui.Services{}) {
+		t.Fatal("expected Export().Start() to succeed while preprocessing is active")
+	}
+
+	// Export must immediately attach to preprocessing progress (60% * 0.20 = 12%) without starting RunExport yet.
+	waitExportUntil(t, func() bool {
+		return shell.Export().Stage() == ExportStagePreprocess && shell.Export().Progress().Percent >= 11.9
+	})
+	mu.Lock()
+	calledEarly := exportCalled
+	mu.Unlock()
+	if calledEarly {
+		t.Fatal("expected RunExport to wait until active preprocessing finishes")
+	}
+	tester.Frame()
+	if !tester.HasText(i18n.Tf(i18n.LangZhCN, i18n.KeyExportPreprocessLabel, 1, 1)) {
+		t.Fatalf("expected export modal to show preprocess stage label; texts=%v", tester.Texts())
+	}
+
+	// Allow preprocessing to finish -> export must seamlessly hand off using remuxOut and monotonic progress.
+	close(allowPrepFinish)
+	select {
+	case <-exportEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RunExport after preprocessing completed")
+	}
+
+	// During RunExport at 50%, combined progress must be 20% + 50%*80% = 60%.
+	waitExportUntil(t, func() bool {
+		return shell.Export().Stage() == ExportStageExport && shell.Export().Progress().Percent >= 59.9
+	})
+	close(exportRelease)
+	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportDone })
+
+	mu.Lock()
+	gotPaths := append([]string(nil), exportStartedPaths...)
+	fracs := append([]float64(nil), taskbarFractions...)
+	mu.Unlock()
+	if len(gotPaths) != 1 || gotPaths[0] != remuxOut {
+		t.Fatalf("expected RunExport to receive freshly preprocessed path %q, got %v", remuxOut, gotPaths)
+	}
+	for i := 1; i < len(fracs); i++ {
+		if fracs[i]+1e-6 < fracs[i-1] {
+			t.Fatalf("expected monotonic taskbar progress across preprocess->export handoff, got %v", fracs)
+		}
+	}
+}
+
+func TestExport_CancelDuringPreprocessWaitLeavesPreprocessAliveAndFallbackOnFailure(t *testing.T) {
+	srcDir := t.TempDir()
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	rawPath := filepath.Join(srcDir, "vfr.mp4")
+	unrelatedPath := filepath.Join(srcDir, "other.ts")
+	if err := os.WriteFile(rawPath, []byte("vfr-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedPath, []byte("other-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prepEntered := make(chan struct{})
+	releasePrep := make(chan struct{})
+	var failPrep sync.Once
+	var exportPaths []string
+	var exportMu sync.Mutex
+
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir: cacheDir,
+		Workers:  1,
+		GetBinaries: func() media.Binaries {
+			return media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`}
+		},
+		ProbeFunc: func(_ context.Context, _, _ string) (media.ProbeResult, error) {
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30, HasAudio: true, AudioCodec: "aac",
+				AudioSampleRate: 48000, AudioChannels: 2, Duration: 6 * time.Second,
+				Health: media.HealthTranscode, IsVFR: true,
+			}, nil
+		},
+		ThumbFunc: func(_ context.Context, _, _, _ string, _ time.Duration) (string, error) { return "", nil },
+		PreprocessFunc: func(ctx context.Context, _ media.PreprocessRequest, onProgress func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			onProgress(media.PreprocessProgress{Processed: 2 * time.Second, Total: 6 * time.Second, Percent: 33})
+			failPrep.Do(func() { close(prepEntered) })
+			select {
+			case <-releasePrep:
+				return media.PreprocessResult{}, errors.New("simulated preprocess failure")
+			case <-ctx.Done():
+				return media.PreprocessResult{}, ctx.Err()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell := NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			AppVersion: "0.1.0", DataRoot: dataRoot, CacheDir: cacheDir,
+			SettingsPath: settings.FilePath(dataRoot), Initial: settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			Pool: pool, DetectEncoder: stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract, WaveformExtract: stubWaveformExtract,
+			OpenVideo: stubPreviewOpener,
+			RunExport: func(_ context.Context, req media.ExportRequest, _ func(media.ExportProgress)) (media.ExportResult, error) {
+				exportMu.Lock()
+				for _, c := range req.Clips {
+					exportPaths = append(exportPaths, c.Path)
+				}
+				exportMu.Unlock()
+				return media.ExportResult{OutputPath: req.OutputPath, Mode: req.Mode, Encoder: "libx264", Duration: 6 * time.Second, FileSize: 1024}, nil
+			},
+		},
+	})
+	defer shell.Close()
+
+	importTestClipAndAddToTimeline(t, shell, pool, rawPath)
+	assetID := pool.Snapshot()[0].ID
+	if !pool.PreprocessAsset(assetID) {
+		t.Fatal("expected PreprocessAsset to enqueue")
+	}
+	<-prepEntered
+
+	// 1. Start inline export while preprocessing runs, then cancel export -> preprocessing stays running!
+	if !shell.Export().StartInline(mygoui.Services{}) {
+		t.Fatal("expected StartInline to succeed")
+	}
+	waitExportUntil(t, func() bool { return shell.Export().Stage() == ExportStagePreprocess })
+	shell.Export().Cancel()
+	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportCanceled })
+	if a, ok := pool.AssetByID(assetID); !ok || a.PreprocessState != media.PreprocessRunning {
+		t.Fatalf("expected canceling export to keep background preprocessing alive, got state=%v", a.PreprocessState)
+	}
+
+	// 2. Start export again and simulate preprocessing failure -> export falls back to rawPath and succeeds.
+	if !shell.Export().StartInline(mygoui.Services{}) {
+		t.Fatal("expected second StartInline to succeed")
+	}
+	waitExportUntil(t, func() bool { return shell.Export().Stage() == ExportStagePreprocess })
+	close(releasePrep)
+	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportDone })
+
+	exportMu.Lock()
+	got := append([]string(nil), exportPaths...)
+	exportMu.Unlock()
+	if len(got) != 1 || got[0] != rawPath {
+		t.Fatalf("expected fallback export from raw source %q after preprocess failure, got %v", rawPath, got)
+	}
+}
+
+func TestExport_UnrelatedAssetPreprocessDoesNotBlockExport(t *testing.T) {
+	srcDir := t.TempDir()
+	dataRoot := t.TempDir()
+	cacheDir := filepath.Join(dataRoot, "cache")
+	timelinePath := filepath.Join(srcDir, "ready.mp4")
+	unrelatedPath := filepath.Join(srcDir, "unrelated.ts")
+	if err := os.WriteFile(timelinePath, []byte("ready-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedPath, []byte("ts-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unrelatedStarted := make(chan struct{})
+	blockUnrelated := make(chan struct{})
+	defer close(blockUnrelated)
+
+	pool := media.NewPool(media.PoolOptions{
+		CacheDir: cacheDir,
+		Workers:  1,
+		GetBinaries: func() media.Binaries {
+			return media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`}
+		},
+		ProbeFunc: func(_ context.Context, _, filePath string) (media.ProbeResult, error) {
+			health := media.HealthNative
+			if filepath.Base(filePath) == "unrelated.ts" {
+				health = media.HealthRemux
+			}
+			return media.ProbeResult{
+				Width: 1920, Height: 1080, VideoCodec: "h264", PixFmt: "yuv420p",
+				AvgFrameRate: 30, RealFrameRate: 30, HasAudio: true, AudioCodec: "aac",
+				AudioSampleRate: 48000, AudioChannels: 2, Duration: 5 * time.Second,
+				Health: health,
+			}, nil
+		},
+		ThumbFunc: func(_ context.Context, _, _, _ string, _ time.Duration) (string, error) { return "", nil },
+		PreprocessFunc: func(ctx context.Context, _ media.PreprocessRequest, _ func(media.PreprocessProgress)) (media.PreprocessResult, error) {
+			close(unrelatedStarted)
+			select {
+			case <-blockUnrelated:
+				return media.PreprocessResult{}, context.Canceled
+			case <-ctx.Done():
+				return media.PreprocessResult{}, ctx.Err()
+			}
+		},
+	})
+	defer pool.Close()
+
+	shell := NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			AppVersion: "0.1.0", DataRoot: dataRoot, CacheDir: cacheDir,
+			SettingsPath: settings.FilePath(dataRoot), Initial: settings.Default(),
+			InitialBins: media.Binaries{FFmpeg: `C:\ffmpeg\ffmpeg.exe`, FFprobe: `C:\ffmpeg\ffprobe.exe`},
+		},
+		Media: ShellMediaHooks{
+			Pool: pool, DetectEncoder: stubDetectEncoder,
+			FilmstripExtract: stubFilmstripExtract, WaveformExtract: stubWaveformExtract,
+			OpenVideo: stubPreviewOpener,
+			RunExport: func(_ context.Context, req media.ExportRequest, _ func(media.ExportProgress)) (media.ExportResult, error) {
+				return media.ExportResult{OutputPath: req.OutputPath, Mode: req.Mode, Encoder: "libx264", Duration: 5 * time.Second, FileSize: 1024}, nil
+			},
+		},
+	})
+	defer shell.Close()
+
+	importTestClipAndAddToTimeline(t, shell, pool, timelinePath)
+	summary := shell.MediaBin().ImportPaths([]string{unrelatedPath}, mygoui.Services{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := pool.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !pool.PreprocessAsset(summary.AddedIDs[0]) {
+		t.Fatal("expected unrelated asset preprocess to start")
+	}
+	<-unrelatedStarted
+
+	// Exporting ready.mp4 must complete immediately even though unrelated.ts is still blocked in preprocessing.
+	if !shell.Export().StartInline(mygoui.Services{}) {
+		t.Fatal("expected StartInline to succeed")
+	}
+	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportDone })
+}

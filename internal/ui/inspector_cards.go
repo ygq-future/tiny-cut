@@ -543,7 +543,13 @@ func renderInspectorExportCard(
 				if exp.Progress.Speed > 0 {
 					speedStr = fmt.Sprintf("%.1fx", exp.Progress.Speed)
 				}
-				mygoui.Text(c, fmt.Sprintf("%5.1f%% · %s · %s", pctDisplay, speedStr, media.FormatETA(exp.Progress.ETA))).
+				progressLine := fmt.Sprintf("%5.1f%% · %s · %s", pctDisplay, speedStr, media.FormatETA(exp.Progress.ETA))
+				if exp.Stage == ExportStagePreprocess {
+					totalItems := max(exp.PrepTotal, 1)
+					curItem := min(exp.PrepDone+1, totalItems)
+					progressLine = fmt.Sprintf("%5.1f%% · %s · %s", pctDisplay, i18n.Tf(lang, i18n.KeyInspectorExportPreprocess, curItem, totalItems), media.FormatETA(exp.Progress.ETA))
+				}
+				mygoui.Text(c, progressLine).
 					SingleLine().
 					Font(theme.Typography.MonoFamily).
 					FontFeatures(theme.Typography.TabularNums).
@@ -555,7 +561,7 @@ func renderInspectorExportCard(
 			}
 		}
 
-		if snap.prepSummary.Running > 0 || snap.prepSummary.Queued > 0 {
+		if (!exp.Running || exp.Stage != ExportStagePreprocess) && (snap.prepSummary.Running > 0 || snap.prepSummary.Queued > 0) {
 			done := min(snap.prepSummary.Completed+snap.prepSummary.Running, max(snap.prepSummary.BatchTotal, snap.prepSummary.Running))
 			total := max(snap.prepSummary.BatchTotal, done)
 			mygoui.Text(c, i18n.Tf(lang, i18n.KeyInspectorPreprocessActive, done, total)).

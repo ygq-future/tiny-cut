@@ -37,6 +37,14 @@ const (
 	ExportFailed
 )
 
+// ExportStage identifies the active sub-stage while Status() == ExportRunning.
+type ExportStage uint8
+
+const (
+	ExportStageExport ExportStage = iota
+	ExportStagePreprocess
+)
+
 // ExportConfig configures an ExportState controller.
 type ExportConfig struct {
 	Pool                *media.Pool
@@ -71,6 +79,10 @@ type ExportState struct {
 	open              bool
 	browsing          bool
 	status            ExportStatus
+	stage             ExportStage
+	prepDone          int
+	prepTotal         int
+	tlClips           []timeline.Clip
 	clips             []media.ExportClip
 	targetFPS         int
 	target            media.TargetSpec
@@ -189,6 +201,9 @@ func (s *ExportState) SetTaskbarProgress(fn func(active bool, fraction float64))
 // or the frozen running job snapshot (when an export is in progress).
 type ExportInlineSnapshot struct {
 	Status           ExportStatus
+	Stage            ExportStage
+	PrepDone         int
+	PrepTotal        int
 	Running          bool
 	Browsing         bool
 	ClipCount        int
@@ -263,6 +278,9 @@ func (s *ExportState) computeTimelineDraft(tlClips []timeline.Clip) exportDraft 
 func (s *ExportState) inlineSnapshotLocked() ExportInlineSnapshot {
 	return ExportInlineSnapshot{
 		Status:           s.status,
+		Stage:            s.stage,
+		PrepDone:         s.prepDone,
+		PrepTotal:        s.prepTotal,
 		Running:          s.status == ExportRunning,
 		Browsing:         s.browsing,
 		ClipCount:        len(s.clips),
@@ -304,6 +322,7 @@ func (s *ExportState) InlineSnapshot() ExportInlineSnapshot {
 		s.mu.Unlock()
 		return snap
 	}
+	s.tlClips = append([]timeline.Clip(nil), tlClips...)
 	s.clips = draft.clips
 	s.missingClips = draft.missingClips
 	s.targetFPS = draft.targetFPS
@@ -343,6 +362,7 @@ func (s *ExportState) StartInline(services mygoui.Services) bool {
 		s.mu.Unlock()
 		return false
 	}
+	s.tlClips = append([]timeline.Clip(nil), tlClips...)
 	s.clips = draft.clips
 	s.missingClips = draft.missingClips
 	s.targetFPS = draft.targetFPS
@@ -433,6 +453,10 @@ func (s *ExportState) Open() bool {
 	}
 	s.open = true
 	s.status = ExportIdle
+	s.stage = ExportStageExport
+	s.prepDone = 0
+	s.prepTotal = 0
+	s.tlClips = append([]timeline.Clip(nil), tlClips...)
 	s.clips = draft.clips
 	s.targetFPS = draft.targetFPS
 	s.target = draft.target
@@ -622,16 +646,51 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 		return false
 	}
 
-	mode := media.ExportModeReencode
-	activeEncoder := s.preferredEncoder
-	if activeEncoder == "" {
-		activeEncoder = "libx264"
+	frozenTLClips := append([]timeline.Clip(nil), s.tlClips...)
+	wantLossless := s.lossless
+	targetFPS := s.targetFPS
+	origPrefEnc := s.preferredEncoder
+	prefEnc := origPrefEnc
+	if prefEnc == "" {
+		prefEnc = "libx264"
 	}
-	if s.lossless && s.eligibility.Eligible {
+	var (
+		activePrepIDs []string
+		hasTranscode  bool
+		prepWeight    float64
+	)
+	if s.cfg.Pool != nil && len(frozenTLClips) > 0 {
+		activePrepIDs, hasTranscode = s.cfg.Pool.ActivePreprocessAssets(uniqueTimelineAssetIDs(frozenTLClips))
+		if len(activePrepIDs) > 0 {
+			switch {
+			case !hasTranscode:
+				prepWeight = 0.20
+			case wantLossless:
+				prepWeight = 0.85
+			default:
+				prepWeight = 0.50
+			}
+		} else {
+			// Refresh clips in case background preprocessing finished between Open() and Start().
+			if freshClips, _, freshMissing := collectTimelineExportClips(s.cfg.Pool, frozenTLClips); freshMissing == 0 && len(freshClips) > 0 {
+				s.clips = freshClips
+				s.target = media.ResolveExportTargetWithFPS(freshClips, targetFPS)
+				s.totalDur = media.TotalExportDuration(freshClips)
+				s.eligibility = media.CheckLosslessEligibilityForTarget(freshClips, targetFPS)
+				if !s.eligibility.Eligible {
+					s.lossless = false
+					wantLossless = false
+				}
+			}
+		}
+	}
+
+	mode := media.ExportModeReencode
+	activeEncoder := prefEnc
+	if wantLossless && s.eligibility.Eligible {
 		mode = media.ExportModeLossless
 		activeEncoder = "copy"
 	}
-
 	var encoders []string
 	if mode == media.ExportModeReencode && s.preferredEncoder != "" {
 		encoders = []string{s.preferredEncoder}
@@ -642,6 +701,15 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 	runCtx, runCancel := context.WithCancel(s.rootCtx)
 	s.runCancel = runCancel
 	s.status = ExportRunning
+	if len(activePrepIDs) > 0 {
+		s.stage = ExportStagePreprocess
+		s.prepDone = 0
+		s.prepTotal = len(activePrepIDs)
+	} else {
+		s.stage = ExportStageExport
+		s.prepDone = 0
+		s.prepTotal = 0
+	}
 	s.progress = media.ExportProgress{
 		Total:   s.totalDur,
 		Encoder: activeEncoder,
@@ -670,10 +738,147 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 	s.wg.Go(func() {
 		defer runCancel()
 
-		res, err := s.cfg.RunExport(runCtx, req, func(prog media.ExportProgress) {
+		finishCanceled := func() {
+			s.notifyTaskbar(false, 0)
+			s.mu.Lock()
+			if s.jobSeq != mySeq {
+				s.mu.Unlock()
+				return
+			}
+			s.runCancel = nil
+			s.status = ExportCanceled
+			s.stage = ExportStageExport
+			s.prepDone = 0
+			s.prepTotal = 0
+			s.progress = media.ExportProgress{}
+			s.errKind = exportErrNone
+			s.errDetail = ""
+			s.rawLog = ""
+			s.mu.Unlock()
+			s.invalidateWith(services)
+		}
+
+		finishKindError := func(kind exportErrorKind, missing int) {
+			s.notifyTaskbar(false, 0)
+			s.mu.Lock()
+			if s.jobSeq != mySeq {
+				s.mu.Unlock()
+				return
+			}
+			s.runCancel = nil
+			s.status = ExportFailed
+			s.stage = ExportStageExport
+			s.prepDone = 0
+			s.prepTotal = 0
+			s.missingClips = missing
+			s.errKind = kind
+			s.errDetail = ""
+			s.rawLog = ""
+			s.mu.Unlock()
+			s.invalidateWith(services)
+		}
+
+		if len(activePrepIDs) > 0 && s.cfg.Pool != nil {
+			prepStart := time.Now()
+			waitErr := s.cfg.Pool.WaitAssetsPreprocess(runCtx, activePrepIDs, func(ap media.AssetPreprocessProgress) {
+				overallPct := -1.0
+				if ap.Percent >= 0 {
+					overallPct = min(max(ap.Percent*prepWeight, 0), prepWeight*100)
+				}
+				eta := media.ComputeExportETA(ap.Processed, ap.TotalDur, ap.Speed, time.Since(prepStart))
+				enc := ap.Encoder
+				if enc == "" {
+					enc = activeEncoder
+				}
+				s.mu.Lock()
+				active := !s.closed && s.jobSeq == mySeq && s.status == ExportRunning
+				if active {
+					s.stage = ExportStagePreprocess
+					s.prepDone = ap.Completed
+					s.prepTotal = ap.Total
+					s.progress = media.ExportProgress{
+						Processed: ap.Processed,
+						Total:     ap.TotalDur,
+						Speed:     ap.Speed,
+						Percent:   overallPct,
+						ETA:       eta,
+						Encoder:   enc,
+					}
+				}
+				s.mu.Unlock()
+				if active {
+					if overallPct >= 0 {
+						s.notifyTaskbar(true, overallPct/100)
+					}
+					s.invalidateWith(services)
+				}
+			})
+			if waitErr != nil || runCtx.Err() != nil {
+				finishCanceled()
+				return
+			}
+
+			freshClips, _, freshMissing := collectTimelineExportClips(s.cfg.Pool, frozenTLClips)
+			if freshMissing > 0 {
+				finishKindError(exportErrMissingClips, freshMissing)
+				return
+			}
+			if len(freshClips) == 0 {
+				finishKindError(exportErrNoClips, 0)
+				return
+			}
+			freshTarget := media.ResolveExportTargetWithFPS(freshClips, targetFPS)
+			freshTotal := media.TotalExportDuration(freshClips)
+			freshElig := media.CheckLosslessEligibilityForTarget(freshClips, targetFPS)
+			freshMode := media.ExportModeReencode
+			freshEnc := prefEnc
+			var freshEncoders []string
+			if wantLossless && freshElig.Eligible {
+				freshMode = media.ExportModeLossless
+				freshEnc = "copy"
+			} else if origPrefEnc != "" {
+				freshEncoders = []string{origPrefEnc}
+			}
+			req.Clips = freshClips
+			req.Target = freshTarget
+			req.Mode = freshMode
+			req.Encoders = freshEncoders
+
 			s.mu.Lock()
 			active := !s.closed && s.jobSeq == mySeq && s.status == ExportRunning
 			if active {
+				s.clips = freshClips
+				s.target = freshTarget
+				s.totalDur = freshTotal
+				s.eligibility = freshElig
+				if !freshElig.Eligible {
+					s.lossless = false
+				}
+				s.stage = ExportStageExport
+				s.prepDone = 0
+				s.prepTotal = 0
+				s.progress = media.ExportProgress{
+					Total:   freshTotal,
+					Percent: prepWeight * 100,
+					Encoder: freshEnc,
+				}
+			}
+			s.mu.Unlock()
+			if !active {
+				return
+			}
+			s.notifyTaskbar(true, prepWeight)
+			s.invalidateWith(services)
+		}
+
+		res, err := s.cfg.RunExport(runCtx, req, func(prog media.ExportProgress) {
+			if prepWeight > 0 && prog.Percent >= 0 {
+				prog.Percent = min(max(prepWeight*100+prog.Percent*(1-prepWeight), 0), 100)
+			}
+			s.mu.Lock()
+			active := !s.closed && s.jobSeq == mySeq && s.status == ExportRunning
+			if active {
+				s.stage = ExportStageExport
 				s.progress = prog
 			}
 			s.mu.Unlock()
@@ -693,6 +898,9 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 			return
 		}
 		s.runCancel = nil
+		s.stage = ExportStageExport
+		s.prepDone = 0
+		s.prepTotal = 0
 
 		if err == nil {
 			s.status = ExportDone
@@ -848,6 +1056,13 @@ func (s *ExportState) Status() ExportStatus {
 	return s.status
 }
 
+// Stage returns the current running sub-stage (preprocessing handoff vs FFmpeg export).
+func (s *ExportState) Stage() ExportStage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stage
+}
+
 // Eligibility returns the lossless stream-copy eligibility for the opened timeline snapshot.
 func (s *ExportState) Eligibility() media.LosslessEligibility {
 	s.mu.Lock()
@@ -944,6 +1159,9 @@ func (s *ExportState) invalidateWith(services mygoui.Services) {
 type exportModalSnapshot struct {
 	open         bool
 	status       ExportStatus
+	stage        ExportStage
+	prepDone     int
+	prepTotal    int
 	clipCount    int
 	targetFPS    int
 	target       media.TargetSpec
@@ -969,6 +1187,9 @@ func (s *ExportState) modalSnapshot(services mygoui.Services) exportModalSnapsho
 	snap := exportModalSnapshot{
 		open:         s.open,
 		status:       s.status,
+		stage:        s.stage,
+		prepDone:     s.prepDone,
+		prepTotal:    s.prepTotal,
 		clipCount:    len(s.clips),
 		targetFPS:    s.targetFPS,
 		target:       s.target,
@@ -989,4 +1210,23 @@ func (s *ExportState) modalSnapshot(services mygoui.Services) exportModalSnapsho
 	}
 	s.mu.Unlock()
 	return snap
+}
+
+func uniqueTimelineAssetIDs(clips []timeline.Clip) []string {
+	if len(clips) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(clips))
+	ids := make([]string, 0, len(clips))
+	for _, c := range clips {
+		if c.AssetID == "" {
+			continue
+		}
+		if _, dup := seen[c.AssetID]; dup {
+			continue
+		}
+		seen[c.AssetID] = struct{}{}
+		ids = append(ids, c.AssetID)
+	}
+	return ids
 }

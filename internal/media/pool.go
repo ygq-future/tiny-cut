@@ -96,6 +96,19 @@ type PreprocessSummary struct {
 	OverallPercent float64
 }
 
+// AssetPreprocessProgress captures live aggregated preprocessing progress for a target asset subset.
+type AssetPreprocessProgress struct {
+	Total     int
+	Completed int
+	Running   int
+	Queued    int
+	Processed time.Duration
+	TotalDur  time.Duration
+	Speed     float64
+	Percent   float64 // 0..100, or -1 if indeterminate
+	Encoder   string
+}
+
 // PoolOptions configures a concurrent media inspection and preprocessing Pool.
 type PoolOptions struct {
 	CacheDir          string
@@ -156,8 +169,10 @@ type Pool struct {
 
 	prepCond        *sync.Cond
 	prepIdleCond    *sync.Cond
+	prepEventCond   *sync.Cond
 	prepQueue       []preprocessJob
 	prepCancels     map[string]prepCancelEntry
+	prepLive        map[string]PreprocessProgress
 	prepInFlight    int
 	prepBatchTotal  int
 	prepBatchDone   int
@@ -204,12 +219,13 @@ func NewPool(opts PoolOptions) *Pool {
 		byKey:       make(map[string]*Asset),
 		jobCancels:  make(map[string]context.CancelFunc),
 		prepCancels: make(map[string]prepCancelEntry),
+		prepLive:    make(map[string]PreprocessProgress),
 	}
 	p.cond = sync.NewCond(&p.mu)
 	p.idleCond = sync.NewCond(&p.mu)
 	p.prepCond = sync.NewCond(&p.mu)
 	p.prepIdleCond = sync.NewCond(&p.mu)
-
+	p.prepEventCond = sync.NewCond(&p.mu)
 	for range opts.Workers {
 		p.wg.Add(1)
 		go p.workerLoop()
@@ -618,12 +634,14 @@ func (p *Pool) CancelPreprocess(assetID string) bool {
 		p.prepBatchTotal--
 	}
 
+	delete(p.prepLive, assetID)
 	resetAssetPreprocessIdleLocked(a)
 	if len(p.prepQueue) == 0 && p.prepInFlight == 0 {
 		p.prepBatchTotal = 0
 		p.prepBatchDone = 0
 		p.prepIdleCond.Broadcast()
 	}
+	p.prepEventCond.Broadcast()
 	p.mu.Unlock()
 
 	if entry.cancel != nil {
@@ -649,9 +667,11 @@ func (p *Pool) CancelAllPreprocess() int {
 		}
 	}
 	p.prepQueue = nil
+	clear(p.prepLive)
 	p.prepBatchTotal = 0
 	p.prepBatchDone = 0
 	p.prepIdleCond.Broadcast()
+	p.prepEventCond.Broadcast()
 	p.mu.Unlock()
 
 	for _, cancel := range cancels {
@@ -754,6 +774,7 @@ func (p *Pool) RemoveReturning(ids []string) []Asset {
 				cancels = append(cancels, entry.cancel)
 				delete(p.prepCancels, a.ID)
 			}
+			delete(p.prepLive, a.ID)
 			if (a.PreprocessState == PreprocessQueued || a.PreprocessState == PreprocessRunning) && p.prepBatchTotal > p.prepBatchDone {
 				p.prepBatchTotal--
 			}
@@ -783,6 +804,7 @@ func (p *Pool) RemoveReturning(ids []string) []Asset {
 		p.recomputeSpecMismatchLocked()
 		p.idleCond.Broadcast()
 		p.prepIdleCond.Broadcast()
+		p.prepEventCond.Broadcast()
 	}
 	p.mu.Unlock()
 
@@ -1169,6 +1191,169 @@ func (p *Pool) WaitPreprocessIdle(ctx context.Context) error {
 	})
 }
 
+type trackedPrepAsset struct {
+	id  string
+	dur time.Duration
+}
+
+// ActivePreprocessAssets returns the deduplicated subset of assetIDs currently queued or running preprocessing,
+// along with whether any of them requires transcoding (vs remux-only).
+func (p *Pool) ActivePreprocessAssets(assetIDs []string) (activeIDs []string, hasTranscode bool) {
+	if len(assetIDs) == 0 {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := make(map[string]struct{}, len(assetIDs))
+	for _, id := range assetIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		a, ok := p.byID[id]
+		if !ok || (a.PreprocessState != PreprocessQueued && a.PreprocessState != PreprocessRunning) {
+			continue
+		}
+		activeIDs = append(activeIDs, id)
+		if a.PreprocessMode != PreprocessRemux {
+			hasTranscode = true
+		}
+	}
+	return activeIDs, hasTranscode
+}
+
+// WaitAssetsPreprocess waits until all currently queued/running preprocessing jobs among assetIDs finish
+// (or are canceled/removed), streaming live aggregated progress to onProgress until completion or ctx cancellation.
+func (p *Pool) WaitAssetsPreprocess(ctx context.Context, assetIDs []string, onProgress func(AssetPreprocessProgress)) error {
+	if len(assetIDs) == 0 {
+		return nil
+	}
+	p.mu.Lock()
+	seen := make(map[string]struct{}, len(assetIDs))
+	tracked := make([]trackedPrepAsset, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if a, ok := p.byID[id]; ok && (a.PreprocessState == PreprocessQueued || a.PreprocessState == PreprocessRunning) {
+			tracked = append(tracked, trackedPrepAsset{id: id, dur: max(a.Probe.Duration, 0)})
+		}
+	}
+	if len(tracked) == 0 {
+		p.mu.Unlock()
+		return nil
+	}
+
+	stopWake := context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		p.prepEventCond.Broadcast()
+		p.mu.Unlock()
+	})
+	defer stopWake()
+
+	for {
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return ctx.Err()
+		}
+		agg := p.aggregateAssetsPreprocessLocked(tracked)
+		done := p.closed || (agg.Running == 0 && agg.Queued == 0)
+		p.mu.Unlock()
+
+		if onProgress != nil {
+			onProgress(agg)
+		}
+		if done {
+			return ctx.Err()
+		}
+
+		p.mu.Lock()
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return ctx.Err()
+		}
+		if !p.closed && p.anyAssetPrepPendingLocked(tracked) {
+			p.prepEventCond.Wait()
+		}
+	}
+}
+
+func (p *Pool) anyAssetPrepPendingLocked(tracked []trackedPrepAsset) bool {
+	for _, t := range tracked {
+		if a, ok := p.byID[t.id]; ok && (a.PreprocessState == PreprocessQueued || a.PreprocessState == PreprocessRunning) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) aggregateAssetsPreprocessLocked(tracked []trackedPrepAsset) AssetPreprocessProgress {
+	agg := AssetPreprocessProgress{Total: len(tracked)}
+	var totalWeight, doneWeight float64
+	var indeterminateRunning int
+	for _, t := range tracked {
+		w := t.dur.Seconds()
+		if w <= 0 {
+			w = 1
+		}
+		totalWeight += w
+		agg.TotalDur += t.dur
+
+		a, ok := p.byID[t.id]
+		if !ok || (a.PreprocessState != PreprocessQueued && a.PreprocessState != PreprocessRunning) {
+			agg.Completed++
+			doneWeight += w
+			agg.Processed += t.dur
+			continue
+		}
+		switch a.PreprocessState {
+		case PreprocessQueued:
+			agg.Queued++
+		case PreprocessRunning:
+			agg.Running++
+			if live, hasLive := p.prepLive[t.id]; hasLive {
+				if live.Processed > 0 {
+					if t.dur > 0 {
+						agg.Processed += min(live.Processed, t.dur)
+					} else {
+						agg.Processed += live.Processed
+					}
+				}
+				if live.Speed > 0 {
+					agg.Speed = live.Speed
+				}
+			} else if t.dur > 0 && a.PreprocessPercent > 0 {
+				agg.Processed += time.Duration(float64(t.dur) * min(max(a.PreprocessPercent, 0), 100) / 100)
+			}
+			if a.PreprocessPercent < 0 {
+				indeterminateRunning++
+			} else {
+				doneWeight += w * min(max(a.PreprocessPercent, 0), 100) / 100
+			}
+			if agg.Encoder == "" {
+				if a.PreprocessEncoder != "" {
+					agg.Encoder = a.PreprocessEncoder
+				} else if a.PreprocessMode == PreprocessRemux {
+					agg.Encoder = "copy"
+				}
+			}
+		}
+	}
+	if agg.Running > 0 && indeterminateRunning == agg.Running && agg.Completed == 0 {
+		agg.Percent = -1
+	} else if totalWeight > 0 {
+		agg.Percent = min(max((doneWeight/totalWeight)*100, 0), 100)
+	}
+	return agg
+}
+
 func (p *Pool) waitCondIdle(ctx context.Context, cond *sync.Cond, isBusy func() bool) error {
 	done := make(chan struct{})
 	go func() {
@@ -1208,10 +1393,12 @@ func (p *Pool) Close() {
 		entry.cancel()
 		delete(p.prepCancels, id)
 	}
+	clear(p.prepLive)
 	p.cond.Broadcast()
 	p.idleCond.Broadcast()
 	p.prepCond.Broadcast()
 	p.prepIdleCond.Broadcast()
+	p.prepEventCond.Broadcast()
 	p.mu.Unlock()
 
 	p.wg.Wait()
@@ -1270,6 +1457,7 @@ func (p *Pool) preprocessLoop() {
 
 		p.mu.Lock()
 		p.prepInFlight--
+		delete(p.prepLive, job.assetID)
 		if entry, ok := p.prepCancels[job.assetID]; ok && entry.jobID == job.jobID {
 			delete(p.prepCancels, job.assetID)
 		}
@@ -1278,6 +1466,7 @@ func (p *Pool) preprocessLoop() {
 			p.prepBatchDone = 0
 			p.prepIdleCond.Broadcast()
 		}
+		p.prepEventCond.Broadcast()
 		p.mu.Unlock()
 	}
 }
@@ -1579,8 +1768,15 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 	} else {
 		a.PreprocessPercent = 0
 	}
+	if job.mode == PreprocessRemux {
+		a.PreprocessEncoder = "copy"
+	} else {
+		a.PreprocessEncoder = ""
+	}
 	a.PreprocessErr = ""
 	a.PreprocessRawLog = ""
+	p.prepLive[job.assetID] = PreprocessProgress{Total: job.source.Duration, Percent: a.PreprocessPercent}
+	p.prepEventCond.Broadcast()
 	p.mu.Unlock()
 	p.notifyChange()
 
@@ -1592,6 +1788,16 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 	var encoders []string
 	if job.mode == PreprocessTranscode {
 		encoders = p.resolveEncoders(job.ctx, bins.FFmpeg)
+		if len(encoders) > 0 {
+			p.mu.Lock()
+			if curEntry, stillActive := p.prepCancels[job.assetID]; stillActive && curEntry.jobID == job.jobID {
+				if asset, exists := p.byID[job.assetID]; exists && asset.PreprocessState == PreprocessRunning {
+					asset.PreprocessEncoder = encoders[0]
+					p.prepEventCond.Broadcast()
+				}
+			}
+			p.mu.Unlock()
+		}
 	}
 
 	req := PreprocessRequest{
@@ -1612,9 +1818,12 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 		changed := false
 		curEntry, stillActive := p.prepCancels[job.assetID]
 		if asset, exists := p.byID[job.assetID]; exists && stillActive && curEntry.jobID == job.jobID && asset.PreprocessState == PreprocessRunning {
-			if asset.PreprocessPercent != prog.Percent {
+			prevLive := p.prepLive[job.assetID]
+			p.prepLive[job.assetID] = prog
+			if asset.PreprocessPercent != prog.Percent || prevLive.Processed != prog.Processed || prevLive.Speed != prog.Speed {
 				asset.PreprocessPercent = prog.Percent
 				changed = true
+				p.prepEventCond.Broadcast()
 			}
 		}
 		p.mu.Unlock()
@@ -1724,7 +1933,9 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 			asset.PreprocessPercent = 0
 			asset.PreprocessErr = err.Error()
 			asset.PreprocessRawLog = rawLog
+			delete(p.prepLive, job.assetID)
 			p.prepBatchDone++
+			p.prepEventCond.Broadcast()
 		}
 		p.mu.Unlock()
 		p.notifyChange()
@@ -1751,11 +1962,13 @@ func (p *Pool) processPreprocessJob(job preprocessJob) {
 		asset.PreprocessRawLog = ""
 		asset.Probe = probed
 		asset.Status = probed.Health
+		delete(p.prepLive, job.assetID)
 		p.prepBatchDone++
 		p.recomputeSpecMismatchLocked()
 		replacedPath = res.OutputPath
 		onReplaced = p.opts.OnSourceReplaced
 		obsReplaced = p.obsSourceReplaced
+		p.prepEventCond.Broadcast()
 	}
 	p.mu.Unlock()
 
@@ -1864,6 +2077,7 @@ func (p *Pool) enqueuePreprocessLocked(a *Asset, mode PreprocessMode, target Tar
 		ctx:       jobCtx,
 	})
 	p.prepCond.Broadcast()
+	p.prepEventCond.Broadcast()
 }
 
 func (p *Pool) singleAssetPreprocessPlanLocked(a *Asset, baseline *ProbeResult) (PreprocessMode, TargetSpec, bool) {

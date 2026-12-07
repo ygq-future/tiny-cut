@@ -168,7 +168,7 @@ func RenderExportModal(
 
 		switch snap.status {
 		case ExportRunning:
-			renderExportRunningState(c, s, pal, lang, snap.prog, snap.totalDur)
+			renderExportRunningState(c, s, pal, lang, snap.stage, snap.prepDone, snap.prepTotal, snap.prog, snap.totalDur)
 		case ExportDone:
 			renderExportDoneState(c, s, pal, lang, snap.res, snap.actionErr)
 		case ExportCanceled:
@@ -234,6 +234,9 @@ func renderExportRunningState(
 	s *ExportState,
 	pal theme.Palette,
 	lang i18n.Language,
+	stage ExportStage,
+	prepDone int,
+	prepTotal int,
 	prog media.ExportProgress,
 	totalDur time.Duration,
 ) {
@@ -251,11 +254,17 @@ func renderExportRunningState(
 	if prog.Speed > 0 {
 		speedStr = fmt.Sprintf("%.1fx", prog.Speed)
 	}
+	stageLabel := i18n.T(lang, i18n.KeyExportRunningLabel)
+	if stage == ExportStagePreprocess {
+		totalItems := max(prepTotal, 1)
+		curItem := min(prepDone+1, totalItems)
+		stageLabel = i18n.Tf(lang, i18n.KeyExportPreprocessLabel, curItem, totalItems)
+	}
 
 	mygoui.Column(c).FillWidth().Gap(theme.Spacing.SM).Children(func() {
 		mygoui.Row(c).FillWidth().Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
 			components.Spinner(c, pal, theme.Spacing.SpinnerSizeSM, "", false)
-			mygoui.Text(c, i18n.T(lang, i18n.KeyExportRunningLabel)).
+			mygoui.Text(c, stageLabel).
 				SingleLine().
 				FontSize(theme.Typography.SizeSM).
 				FontWeight(theme.Typography.WeightMedium).
