@@ -24,6 +24,7 @@ type ShellRuntimeConfig struct {
 	AppVersion       string
 	RepoURL          string
 	Portable         bool
+	AutoRemux        bool
 	SystemLocale     string
 	DataRoot         string
 	CacheDir         string
@@ -265,6 +266,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if pool == nil {
 		pool = media.NewPool(media.PoolOptions{
 			CacheDir:         rt.CacheDir,
+			AutoRemux:        rt.AutoRemux,
 			GetBinaries:      s.Binaries,
 			OnAssetProbed:    onAssetProbed,
 			OnSourceReplaced: onSourceReplaced,

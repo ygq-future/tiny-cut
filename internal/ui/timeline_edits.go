@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"math"
 	"time"
+
 	"tiny-cut/internal/media"
 	"tiny-cut/internal/timeline"
 	"tiny-cut/internal/ui/theme"
@@ -9,31 +11,7 @@ import (
 
 // AppendAsset appends a single ready asset from the media pool onto the end of the timeline.
 func (s *TimelineState) AppendAsset(assetID string) bool {
-	if s.pool == nil || assetID == "" {
-		return false
-	}
-	a, ok := s.pool.AssetByID(assetID)
-	if !ok || !assetEligibleForTimeline(a) {
-		return false
-	}
-	return s.commitEdit(timelineEditOpts{
-		now:              time.Now(),
-		animate:          true,
-		recordHistory:    true,
-		fitOnFirstInsert: true,
-		resetAutoFollow:  true,
-	}, func() (string, bool) {
-		inserted := s.track.Append(timeline.ClipInput{
-			AssetID:        a.ID,
-			Name:           a.Name,
-			SourceDuration: a.Probe.Duration,
-		})
-		if len(inserted) == 0 {
-			return "", false
-		}
-		s.track.SelectClip(inserted[0].ID, false)
-		return inserted[0].ID, true
-	})
+	return s.InsertAssetsAt(s.track.ClipCount(), []string{assetID}) > 0
 }
 
 // InsertAssetsAt inserts one or more ready pool assets contiguously at index.
@@ -43,27 +21,18 @@ func (s *TimelineState) InsertAssetsAt(index int, assetIDs []string) int {
 	}
 	inputs := make([]timeline.ClipInput, 0, len(assetIDs))
 	for _, id := range assetIDs {
-		a, ok := s.pool.AssetByID(id)
-		if !ok || !assetEligibleForTimeline(a) {
+		if id == "" {
 			continue
 		}
-		inputs = append(inputs, timeline.ClipInput{
-			AssetID:        a.ID,
-			Name:           a.Name,
-			SourceDuration: a.Probe.Duration,
-		})
+		if a, ok := s.pool.AssetByID(id); ok && assetEligibleForTimeline(a) {
+			inputs = append(inputs, timeline.ClipInput{AssetID: a.ID, Name: a.Name, SourceDuration: a.Probe.Duration})
+		}
 	}
 	if len(inputs) == 0 {
 		return 0
 	}
 	insertedCount := 0
-	s.commitEdit(timelineEditOpts{
-		now:              time.Now(),
-		animate:          true,
-		recordHistory:    true,
-		fitOnFirstInsert: true,
-		resetAutoFollow:  true,
-	}, func() (string, bool) {
+	s.commitEdit(timelineEditOpts{now: time.Now(), animate: true, recordHistory: true, fitOnFirstInsert: true, resetAutoFollow: true}, func() (string, bool) {
 		inserted := s.track.InsertAt(index, inputs...)
 		if len(inserted) == 0 {
 			return "", false
@@ -78,84 +47,51 @@ func (s *TimelineState) InsertAssetsAt(index int, assetIDs []string) int {
 	return insertedCount
 }
 
-// RemoveByAssetIDs removes every timeline clip referencing any ID in assetIDs.
 func (s *TimelineState) RemoveByAssetIDs(assetIDs []string) int {
 	removed := 0
-	s.commitEdit(timelineEditOpts{
-		now:           time.Now(),
-		animate:       true,
-		recordHistory: true,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	s.commitEdit(timelineEditOpts{now: time.Now(), animate: true, recordHistory: true, clampScroll: true}, func() (string, bool) {
 		removed = s.track.RemoveByAssetIDs(assetIDs)
 		return "", removed > 0
 	})
 	return removed
 }
 
-// RemoveByAssetIDsNoHistory removes clips referencing assetIDs with smooth reflow without pushing undo history.
 func (s *TimelineState) RemoveByAssetIDsNoHistory(assetIDs []string, now time.Time, animate bool) int {
 	removed := 0
-	s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: false,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	s.commitEdit(timelineEditOpts{now: now, animate: animate, clampScroll: true}, func() (string, bool) {
 		removed = s.track.RemoveByAssetIDs(assetIDs)
 		return "", removed > 0
 	})
 	return removed
 }
 
-// RecordMediaRemoval pushes a single atomic undo entry combining media pool asset removal and timeline removal.
-func (s *TimelineState) RecordMediaRemoval(
-	beforeTL, afterTL timeline.Snapshot,
-	removedAssets []media.Asset,
-	mediaSelBefore []string,
-	mediaActiveBefore string,
-) {
+func (s *TimelineState) RecordMediaRemoval(beforeTL, afterTL timeline.Snapshot, removedAssets []media.Asset, mediaSelBefore []string, mediaActiveBefore string) {
 	s.history.Push(timelineHistoryEntry{
-		Before:              beforeTL,
-		After:               afterTL,
+		Before: beforeTL, After: afterTL,
 		RemovedAssets:       append([]media.Asset(nil), removedAssets...),
 		MediaSelectedBefore: append([]string(nil), mediaSelBefore...),
 		MediaActiveBefore:   mediaActiveBefore,
 	})
 }
 
-// TrimClipLeft updates a clip's SourceIn and records an undo entry.
 func (s *TimelineState) TrimClipLeft(clipID string, newSourceIn time.Duration, now time.Time, animate bool) bool {
-	return s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: true,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	return s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true}, func() (string, bool) {
 		_, ok := s.track.TrimLeft(clipID, newSourceIn)
 		return "", ok
 	})
 }
 
-// TrimClipRight updates a clip's SourceOut and records an undo entry.
 func (s *TimelineState) TrimClipRight(clipID string, newSourceOut time.Duration, now time.Time, animate bool) bool {
-	return s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: true,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	return s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true}, func() (string, bool) {
 		_, ok := s.track.TrimRight(clipID, newSourceOut)
 		return "", ok
 	})
 }
 
-// SplitAtPlayhead splits the clip under the playhead and triggers a subtle split seam pulse.
 func (s *TimelineState) SplitAtPlayhead(now time.Time, animate bool) bool {
 	return s.splitAt(s.track.Playhead(), now, animate, false)
 }
 
-// SplitAtTime splits the clip spanning timeline timestamp t and moves the playhead to t.
 func (s *TimelineState) SplitAtTime(t time.Duration, now time.Time, animate bool) bool {
 	return s.splitAt(t, now, animate, true)
 }
@@ -166,24 +102,13 @@ func (s *TimelineState) splitAt(t time.Duration, now time.Time, animate, notifyP
 	if !ok {
 		return false
 	}
-	after := s.track.Snapshot()
-	s.history.Push(timelineHistoryEntry{Before: before, After: after})
-
+	s.history.Push(timelineHistoryEntry{Before: before, After: s.track.Snapshot()})
 	s.mu.Lock()
-	s.selectionAnchorID = right.ID
-	s.contextMenu = timelineContextMenuState{}
+	s.selectionAnchorID, s.contextMenu = right.ID, timelineContextMenuState{}
 	if animate && !now.IsZero() {
-		s.splitPulse = splitPulseAnim{
-			active:  true,
-			cutTime: t,
-			leftID:  left.ID,
-			rightID: right.ID,
-			start:   now,
-			dur:     theme.Motion.Smooth,
-		}
+		s.splitPulse = splitPulseAnim{active: true, cutTime: t, leftID: left.ID, rightID: right.ID, start: now, dur: theme.Motion.Smooth}
 	}
 	s.mu.Unlock()
-
 	if notifyPlayhead {
 		s.notifyPlayheadChanged(s.track.Playhead())
 	}
@@ -191,8 +116,6 @@ func (s *TimelineState) splitAt(t time.Duration, now time.Time, animate, notifyP
 	return true
 }
 
-// DeleteSplitPoint removes the contiguous split boundary between leftClipID and rightClipID,
-// merging both adjacent clips into one clip and recording an undo entry.
 func (s *TimelineState) DeleteSplitPoint(leftClipID, rightClipID string, now time.Time, animate bool) bool {
 	sp, ok := s.track.SplitPointBetween(leftClipID, rightClipID)
 	if !ok {
@@ -203,52 +126,31 @@ func (s *TimelineState) DeleteSplitPoint(leftClipID, rightClipID string, now tim
 	if !ok {
 		return false
 	}
-	after := s.track.Snapshot()
-	s.history.Push(timelineHistoryEntry{Before: before, After: after})
-
+	s.history.Push(timelineHistoryEntry{Before: before, After: s.track.Snapshot()})
 	s.mu.Lock()
 	delete(s.clipAnims, leftClipID)
 	delete(s.clipAnims, rightClipID)
 	if s.selectionAnchorID == rightClipID {
 		s.selectionAnchorID = merged.ID
 	}
-	s.hasHoverSplit = false
-	s.hoverSplit = timeline.SplitPoint{}
+	s.hasHoverSplit, s.hoverSplit = false, timeline.SplitPoint{}
 	s.splitHoverAnim.setTarget(0, now, theme.Motion.Fast, animate)
-	s.pendingSplit = splitClickState{}
-	s.contextMenu = timelineContextMenuState{}
+	s.pendingSplit, s.contextMenu = splitClickState{}, timelineContextMenuState{}
 	if animate && !now.IsZero() {
-		s.splitPulse = splitPulseAnim{
-			active:  true,
-			cutTime: sp.Time,
-			start:   now,
-			dur:     theme.Motion.Smooth,
-		}
+		s.splitPulse = splitPulseAnim{active: true, cutTime: sp.Time, start: now, dur: theme.Motion.Smooth}
 	}
 	s.mu.Unlock()
-
 	s.notifyClipsChanged()
 	return true
 }
 
-// DeleteSplitAtPlayhead removes the contiguous split boundary under the current playhead.
 func (s *TimelineState) DeleteSplitAtPlayhead(now time.Time, animate bool) bool {
 	sp, ok := s.track.FindSplitPointAt(s.track.Playhead(), 0)
-	if !ok {
-		return false
-	}
-	return s.DeleteSplitPoint(sp.LeftClipID, sp.RightClipID, now, animate)
+	return ok && s.DeleteSplitPoint(sp.LeftClipID, sp.RightClipID, now, animate)
 }
 
-// RippleTrimLeftAtPlayhead trims the start of the clip at playhead up to playhead.
 func (s *TimelineState) RippleTrimLeftAtPlayhead(now time.Time, animate bool) bool {
-	ok := s.commitEdit(timelineEditOpts{
-		now:             now,
-		animate:         animate,
-		recordHistory:   true,
-		clampScroll:     true,
-		resetAutoFollow: true,
-	}, func() (string, bool) {
+	ok := s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true, resetAutoFollow: true}, func() (string, bool) {
 		_, trimmed := s.track.RippleTrimLeftAtPlayhead()
 		return "", trimmed
 	})
@@ -258,15 +160,8 @@ func (s *TimelineState) RippleTrimLeftAtPlayhead(now time.Time, animate bool) bo
 	return ok
 }
 
-// RippleTrimRightAtPlayhead trims the end of the clip at playhead down to playhead.
 func (s *TimelineState) RippleTrimRightAtPlayhead(now time.Time, animate bool) bool {
-	ok := s.commitEdit(timelineEditOpts{
-		now:             now,
-		animate:         animate,
-		recordHistory:   true,
-		clampScroll:     true,
-		resetAutoFollow: true,
-	}, func() (string, bool) {
+	ok := s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true, resetAutoFollow: true}, func() (string, bool) {
 		_, trimmed := s.track.RippleTrimRightAtPlayhead()
 		return "", trimmed
 	})
@@ -276,33 +171,21 @@ func (s *TimelineState) RippleTrimRightAtPlayhead(now time.Time, animate bool) b
 	return ok
 }
 
-// DeleteSelected removes all currently selected clips with smooth reflow and records an undo entry.
 func (s *TimelineState) DeleteSelected(now time.Time, animate bool) int {
 	removed := 0
-	s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: true,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true}, func() (string, bool) {
 		removed = s.track.DeleteSelected()
 		return "", removed > 0
 	})
 	return removed
 }
 
-// MoveClip reorders clipID to destIndex with smooth reflow and records an undo entry.
 func (s *TimelineState) MoveClip(clipID string, destIndex int, now time.Time, animate bool) bool {
-	return s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: true,
-	}, func() (string, bool) {
+	return s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true}, func() (string, bool) {
 		return "", s.track.MoveClip(clipID, destIndex)
 	})
 }
 
-// Undo reverts the most recent timeline or combined media-removal action.
 func (s *TimelineState) Undo(now time.Time, animate bool) bool {
 	s.mu.Lock()
 	dragging := s.trim.active || s.reorder.active
@@ -321,7 +204,6 @@ func (s *TimelineState) Undo(now time.Time, animate bool) bool {
 	return true
 }
 
-// Redo re-applies the most recently undone timeline or combined media-removal action.
 func (s *TimelineState) Redo(now time.Time, animate bool) bool {
 	s.mu.Lock()
 	dragging := s.trim.active || s.reorder.active
@@ -344,89 +226,303 @@ func (s *TimelineState) Redo(now time.Time, animate bool) bool {
 	return true
 }
 
-// LoadProject replaces the timeline sequence, playhead, and viewport zoom/scroll from a loaded
-// or recovered project, clearing undo/redo history and active visual transitions.
 func (s *TimelineState) LoadProject(clips []timeline.Clip, playhead time.Duration, zoomPPS, scrollX float64) {
 	s.mu.Lock()
 	clear(s.clipAnims)
-	s.exitingClips = nil
-	s.splitPulse = splitPulseAnim{}
-	s.trim = trimDragState{}
-	s.reorder = reorderDragState{}
-	s.hoverClipID = ""
-	s.hoverEdge = trimEdgeNone
-	s.hoverSplit = timeline.SplitPoint{}
-	s.hasHoverSplit = false
-	s.lastHoverSplit = timeline.SplitPoint{}
-	s.hasLastHoverSplit = false
-	s.pendingSplit = splitClickState{}
-	s.contextMenu = timelineContextMenuState{}
-	s.splitHoverAnim = floatAnim{}
-	s.selectionAnchorID = ""
-	s.autoFollowPaused = false
-	s.scrubbing = false
-	s.lastInsertLocalX = 0
-	s.hasLastInsertX = false
+	s.exitingClips, s.splitPulse, s.trim, s.reorder = nil, splitPulseAnim{}, trimDragState{}, reorderDragState{}
+	s.hoverClipID, s.hoverEdge, s.hoverSplit, s.hasHoverSplit = "", trimEdgeNone, timeline.SplitPoint{}, false
+	s.lastHoverSplit, s.hasLastHoverSplit = timeline.SplitPoint{}, false
+	s.pendingSplit, s.contextMenu, s.splitHoverAnim = splitClickState{}, timelineContextMenuState{}, floatAnim{}
+	s.selectionAnchorID, s.autoFollowPaused, s.scrubbing = "", false, false
+	s.lastInsertLocalX, s.hasLastInsertX = 0, false
 	s.mu.Unlock()
 
 	s.history.Clear()
-	s.track.Restore(timeline.Snapshot{
-		Clips:    clips,
-		Playhead: playhead,
-	})
-	total := s.track.TotalDuration()
-	clampedPlayhead := s.track.Playhead()
+	s.track.Restore(timeline.Snapshot{Clips: clips, Playhead: playhead})
+	total, clampedPH := s.track.TotalDuration(), s.track.Playhead()
 
 	s.mu.Lock()
 	s.clearFitToggleLocked()
 	if zoomPPS > 0 {
-		s.targetVP.PixelsPerSecond = timeline.ClampPPS(zoomPPS)
-		s.targetVP.ScrollX = max(scrollX, 0)
+		s.targetVP.PixelsPerSecond, s.targetVP.ScrollX = timeline.ClampPPS(zoomPPS), max(scrollX, 0)
 	} else {
-		s.targetVP.PixelsPerSecond = timeline.DefaultPixelsPerSecond
-		s.targetVP.ScrollX = 0
-		if clampedPlayhead > 0 && s.targetVP.Width > 0 && s.targetVP.TimeToX(clampedPlayhead) > s.targetVP.Width*0.85 {
-			s.targetVP.ScrollX = max(clampedPlayhead.Seconds()*s.targetVP.PixelsPerSecond-s.targetVP.Width*0.25, 0)
+		s.targetVP.PixelsPerSecond, s.targetVP.ScrollX = timeline.DefaultPixelsPerSecond, 0
+		if clampedPH > 0 && s.targetVP.Width > 0 && s.targetVP.TimeToX(clampedPH) > s.targetVP.Width*0.85 {
+			s.targetVP.ScrollX = max(clampedPH.Seconds()*s.targetVP.PixelsPerSecond-s.targetVP.Width*0.25, 0)
 		}
 	}
 	s.targetVP.ClampScroll(total)
-	s.displayVP = s.targetVP
-	s.animActive = false
+	s.displayVP, s.animActive = s.targetVP, false
 	s.mu.Unlock()
-
 	s.notifyClipsChanged()
 }
 
-// Reset clears the timeline, playhead, selection, and undo/redo history.
-func (s *TimelineState) Reset() {
-	s.LoadProject(nil, 0, 0, 0)
-}
+func (s *TimelineState) Reset() { s.LoadProject(nil, 0, 0, 0) }
 
-// RenameAssetClips updates clip labels referencing assetID (e.g. after relocating a missing file).
 func (s *TimelineState) RenameAssetClips(assetID, newName string) {
 	if s.track.RenameAssetClips(assetID, newName) > 0 {
 		s.invalidate()
 	}
 }
 
-// SyncAssetDuration reconciles clip durations after background probing completes without pushing undo history.
 func (s *TimelineState) SyncAssetDuration(assetID string, dur time.Duration) {
 	if s.track.SyncAssetDuration(assetID, dur) {
 		s.notifyClipsChanged()
 	}
 }
 
-// RemoveClipByID removes a single clip by ID with smooth reflow and records an undo entry.
 func (s *TimelineState) RemoveClipByID(clipID string, now time.Time, animate bool) bool {
 	if clipID == "" {
 		return false
 	}
-	return s.commitEdit(timelineEditOpts{
-		now:           now,
-		animate:       animate,
-		recordHistory: true,
-		clampScroll:   true,
-	}, func() (string, bool) {
+	return s.commitEdit(timelineEditOpts{now: now, animate: animate, recordHistory: true, clampScroll: true}, func() (string, bool) {
 		return "", s.track.RemoveClips([]string{clipID}) > 0
 	})
+}
+
+// --- Viewport navigation & smooth zoom/scroll animations ---
+
+func (s *TimelineState) clearFitToggleLocked() {
+	s.fitToggleActive, s.fitPrevPPS, s.fitPrevScrollX = false, 0, 0
+}
+
+func (s *TimelineState) applyViewportTransitionLocked(fromPPS, fromScrollX float64, dur time.Duration, now time.Time, animate bool) {
+	if !animate || now.IsZero() {
+		s.displayVP, s.animActive = s.targetVP, false
+		return
+	}
+	s.animActive, s.animStart, s.animDur = true, now, dur
+	s.animFromPPS, s.animToPPS = fromPPS, s.targetVP.PixelsPerSecond
+	s.animFromScrollX, s.animToScrollX, s.animAnchored = fromScrollX, s.targetVP.ScrollX, false
+}
+
+func (s *TimelineState) syncViewportAfterInsertLocked(prevCount int, total time.Duration) bool {
+	s.clearFitToggleLocked()
+	if prevCount != 0 || total <= 0 {
+		return false
+	}
+	s.targetVP.FitInitial(total)
+	s.displayVP, s.animActive = s.targetVP, false
+	return true
+}
+
+func (s *TimelineState) EnsurePlayheadVisible(playhead time.Duration, now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.autoFollowPaused || s.scrubbing || s.trim.active || s.reorder.active || s.targetVP.Width <= 0 || total <= 0 {
+		s.mu.Unlock()
+		return
+	}
+	px := s.targetVP.TimeToX(playhead)
+	rightTrigger := s.targetVP.Width * 0.92
+	if s.targetVP.Width < 250 {
+		rightTrigger = max(s.targetVP.Width-20, 0)
+	}
+	if px >= 0 && px <= rightTrigger {
+		s.mu.Unlock()
+		return
+	}
+	desired := min(max(playhead.Seconds()*timeline.ClampPPS(s.targetVP.PixelsPerSecond)-s.targetVP.Width*0.15, 0), s.targetVP.MaxScrollX(total))
+	if math.Abs(desired-s.targetVP.ScrollX) < 1 {
+		s.mu.Unlock()
+		return
+	}
+	fromScroll := s.displayVP.ScrollX
+	s.targetVP.ScrollX = desired
+	s.applyViewportTransitionLocked(s.targetVP.PixelsPerSecond, fromScroll, theme.Motion.Smooth, now, animate)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *TimelineState) ZoomAt(anchorX, factor float64, now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return
+	}
+	s.clearFitToggleLocked()
+	fromPPS, fromScrollX := s.displayVP.PixelsPerSecond, s.displayVP.ScrollX
+	var anchorTimeSec float64
+	if s.animActive {
+		if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
+			factor = 1
+		}
+		anchorTimeSec = max((anchorX+fromScrollX)/timeline.ClampPPS(fromPPS), 0)
+		newPPS := timeline.ClampPPS(s.targetVP.PixelsPerSecond * factor)
+		s.targetVP.PixelsPerSecond, s.targetVP.ScrollX = newPPS, anchorTimeSec*newPPS-anchorX
+		s.targetVP.ClampScroll(total)
+	} else {
+		anchorTimeSec = s.targetVP.ZoomAt(anchorX, factor, total)
+	}
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Fast, now, animate)
+	if s.animActive {
+		s.animAnchored, s.animAnchorX, s.animAnchorTimeSec = true, anchorX, anchorTimeSec
+	}
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+func (s *TimelineState) ZoomByCenter(factor float64, now time.Time, animate bool) {
+	s.mu.Lock()
+	anchorX := s.targetVP.Width * 0.5
+	s.mu.Unlock()
+	s.ZoomAt(anchorX, factor, now, animate)
+}
+
+func (s *TimelineState) ScrollBy(deltaX float64) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.autoFollowPaused = true
+	s.clearFitToggleLocked()
+	s.targetVP.ScrollBy(deltaX, total)
+	s.displayVP, s.animActive = s.targetVP, false
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+func (s *TimelineState) SetScrollX(scrollX float64) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	s.autoFollowPaused = true
+	s.clearFitToggleLocked()
+	s.targetVP.ScrollX = scrollX
+	s.targetVP.ClampScroll(total)
+	s.displayVP, s.animActive = s.targetVP, false
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+func (s *TimelineState) FitToWindow(now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return
+	}
+	s.autoFollowPaused = false
+	s.clearFitToggleLocked()
+	fromPPS, fromScrollX := s.displayVP.PixelsPerSecond, s.displayVP.ScrollX
+	s.targetVP.FitToWindow(total)
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+func (s *TimelineState) ToggleFitToWindow(now time.Time, animate bool) {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return
+	}
+	s.autoFollowPaused = false
+	fromPPS, fromScrollX := s.displayVP.PixelsPerSecond, s.displayVP.ScrollX
+	switch {
+	case total <= 0:
+		s.clearFitToggleLocked()
+		s.targetVP.FitToWindow(total)
+	case s.fitToggleActive:
+		s.targetVP.PixelsPerSecond, s.targetVP.ScrollX = timeline.ClampPPS(s.fitPrevPPS), s.fitPrevScrollX
+		s.targetVP.ClampScroll(total)
+		s.clearFitToggleLocked()
+	default:
+		fitVP := s.targetVP
+		fitVP.FitToWindow(total)
+		if math.Abs(s.targetVP.PixelsPerSecond-fitVP.PixelsPerSecond)/max(fitVP.PixelsPerSecond, 1e-6) > 0.02 || math.Abs(s.targetVP.ScrollX-fitVP.ScrollX) > 2.0 {
+			s.fitPrevPPS, s.fitPrevScrollX, s.fitToggleActive = s.targetVP.PixelsPerSecond, s.targetVP.ScrollX, true
+		} else {
+			s.clearFitToggleLocked()
+		}
+		s.targetVP = fitVP
+	}
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+}
+
+func (s *TimelineState) FocusClip(clipID string, now time.Time, animate bool) bool {
+	clip, ok := s.track.ClipByID(clipID)
+	if !ok {
+		return false
+	}
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if s.trim.active || s.reorder.active {
+		s.mu.Unlock()
+		return false
+	}
+	s.autoFollowPaused = false
+	s.clearFitToggleLocked()
+	fromPPS, fromScrollX := s.displayVP.PixelsPerSecond, s.displayVP.ScrollX
+	s.targetVP.FocusRange(clip.TimelineStart, clip.Duration(), total)
+	s.applyViewportTransitionLocked(fromPPS, fromScrollX, theme.Motion.Standard, now, animate)
+	s.mu.Unlock()
+	s.notifyViewportChanged()
+	s.invalidate()
+	return true
+}
+
+func (s *TimelineState) SetPlayhead(t time.Duration) time.Duration {
+	clamped := s.track.SetPlayhead(t)
+	s.notifyPlayheadChanged(clamped)
+	s.invalidate()
+	return clamped
+}
+
+func (s *TimelineState) ScrubToX(localX float64) time.Duration {
+	clamped := s.scrubToXQuiet(localX)
+	s.invalidate()
+	return clamped
+}
+
+func (s *TimelineState) scrubToXQuiet(localX float64) time.Duration {
+	s.mu.Lock()
+	s.autoFollowPaused = false
+	vp := s.displayVP
+	s.mu.Unlock()
+	return s.track.SetPlayhead(vp.XToTime(localX))
+}
+
+func (s *TimelineState) setViewportWidth(w float64) {
+	if w <= 0 {
+		return
+	}
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	if math.Abs(s.targetVP.Width-w) > 0.5 || math.Abs(s.displayVP.Width-w) > 0.5 {
+		s.targetVP.Width, s.displayVP.Width = w, w
+		s.targetVP.ClampScroll(total)
+		s.displayVP.ClampScroll(total)
+	}
+	s.mu.Unlock()
+}
+
+func (s *TimelineState) stepAnimation(now time.Time, instant bool) bool {
+	total := s.track.TotalDuration()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.animActive {
+		return false
+	}
+	if instant || s.animDur <= 0 || now.Sub(s.animStart) >= s.animDur {
+		s.displayVP, s.animActive = s.targetVP, false
+		return false
+	}
+	eased := easeOutCubic(float64(now.Sub(s.animStart)) / float64(s.animDur))
+	fromPPS, toPPS := timeline.ClampPPS(s.animFromPPS), timeline.ClampPPS(s.animToPPS)
+	curPPS := timeline.ClampPPS(math.Exp(math.Log(fromPPS) + (math.Log(toPPS)-math.Log(fromPPS))*eased))
+	s.displayVP.PixelsPerSecond = curPPS
+	if s.animAnchored {
+		s.displayVP.ScrollX = s.animAnchorTimeSec*curPPS - s.animAnchorX
+	} else {
+		s.displayVP.ScrollX = s.animFromScrollX + (s.animToScrollX-s.animFromScrollX)*eased
+	}
+	s.displayVP.ClampScroll(total)
+	return true
 }

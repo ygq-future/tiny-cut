@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -36,13 +37,25 @@ func IsSupportedVideoFile(path string) bool {
 	return ok
 }
 
+var normPathKeyCache sync.Map // absolute path -> canonical lowercase path
+
 // NormalizePathKey returns a canonical case-insensitive path key for Windows deduplication.
 func NormalizePathKey(path string) string {
+	if path == "" {
+		return ""
+	}
+	if v, ok := normPathKeyCache.Load(path); ok {
+		return v.(string)
+	}
 	cleaned := filepath.Clean(path)
 	if abs, err := filepath.Abs(cleaned); err == nil {
 		cleaned = abs
 	}
-	return strings.ToLower(cleaned)
+	key := strings.ToLower(cleaned)
+	if len(path) > 2 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') {
+		normPathKeyCache.Store(path, key)
+	}
+	return key
 }
 
 // NaturalLess compares two strings in natural order so embedded numbers sort numerically

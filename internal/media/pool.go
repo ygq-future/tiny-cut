@@ -101,6 +101,7 @@ type PoolOptions struct {
 	CacheDir          string
 	Workers           int
 	PreprocessWorkers int
+	AutoRemux         bool
 	GetBinaries       func() Binaries
 	ProbeFunc         func(ctx context.Context, ffprobePath, filePath string) (ProbeResult, error)
 	ThumbFunc         func(ctx context.Context, ffmpegPath, videoPath, destPath string, duration time.Duration) (string, error)
@@ -372,6 +373,23 @@ func (p *Pool) EffectivePath(assetID string) (string, bool) {
 		return "", false
 	}
 	return a.EffectivePath(), true
+}
+
+// AssetPreviewInfo returns the hot playback metadata for assetID without cloning Probe.Reasons.
+func (p *Pool) AssetPreviewInfo(assetID string) (effPath string, duration time.Duration, fps float64, hasAudio, missing, eligible bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a, ok := p.byID[assetID]
+	if !ok {
+		return "", 0, 0, false, true, false
+	}
+	missing = a.IsMissing()
+	duration = a.Probe.Duration
+	hasAudio = a.Probe.HasAudio
+	fps = EffectiveFPS(a.Probe)
+	eligible = a.Status != HealthPending && a.Status != HealthError && duration > 0
+	effPath = a.EffectivePath()
+	return effPath, duration, fps, hasAudio, missing, eligible
 }
 
 // ActiveCachePaths returns all thumbnail and preprocessed cache paths currently referenced by pool assets.
@@ -1375,6 +1393,10 @@ func (p *Pool) processJob(job poolJob) {
 		a.ErrDetail = ""
 		a.RawLog = ""
 		p.recomputeSpecMismatchLocked()
+		if !cacheHit && p.opts.AutoRemux && p.opts.CacheDir != "" && strings.TrimSpace(bins.FFmpeg) != "" &&
+			a.Status == HealthRemux && a.PreprocessState == PreprocessIdle {
+			p.enqueuePreprocessLocked(a, PreprocessRemux, TargetSpec{})
+		}
 		probedCopy = copyAssetSnapshot(*a)
 		hasProbed = true
 	}

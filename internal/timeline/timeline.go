@@ -1,10 +1,8 @@
 package timeline
 
 import (
-	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,23 +21,15 @@ type Snapshot struct {
 
 // ClipInput describes a source asset slice to append or insert into the magnetic timeline.
 type ClipInput struct {
-	AssetID        string
-	Name           string
-	SourceDuration time.Duration
-	SourceIn       time.Duration
-	SourceOut      time.Duration
+	AssetID, Name                       string
+	SourceDuration, SourceIn, SourceOut time.Duration
 }
 
 // Clip represents a single contiguous clip segment placed on the magnetic timeline.
 type Clip struct {
-	ID             string
-	AssetID        string
-	Name           string
-	SourceDuration time.Duration
-	SourceIn       time.Duration
-	SourceOut      time.Duration
-	TimelineStart  time.Duration
-	TimelineEnd    time.Duration
+	ID, AssetID, Name                   string
+	SourceDuration, SourceIn, SourceOut time.Duration
+	TimelineStart, TimelineEnd          time.Duration
 }
 
 // Duration returns the active trimmed duration of the clip on the timeline.
@@ -47,24 +37,33 @@ func (c Clip) Duration() time.Duration {
 	if c.TimelineEnd > c.TimelineStart {
 		return c.TimelineEnd - c.TimelineStart
 	}
-	if c.SourceOut > c.SourceIn {
-		return c.SourceOut - c.SourceIn
-	}
-	return 0
+	return max(c.SourceOut-c.SourceIn, 0)
 }
 
 // ClipLocation maps a global timeline timestamp onto a concrete clip and its source offset.
 type ClipLocation struct {
-	ClipIndex   int
-	Clip        Clip
-	LocalOffset time.Duration
-	SourceTime  time.Duration
+	ClipIndex               int
+	Clip                    Clip
+	LocalOffset, SourceTime time.Duration
+}
+
+// SplitPoint identifies a contiguous split boundary between two adjacent clips from the same source asset.
+type SplitPoint struct {
+	Index                   int
+	LeftClipID, RightClipID string
+	Time, SourceTime        time.Duration
+	AssetID                 string
 }
 
 // Timeline manages a gapless, single-track magnetic sequence of clips, selection, and playhead.
+// Internally it maintains a Fenwick tree over clip durations plus an ID->index map so lookups,
+// trims, split queries, and playback ticks run in O(1)/O(log N) time.
 type Timeline struct {
 	mu       sync.Mutex
 	clips    []Clip
+	bit      []time.Duration // 1-indexed Fenwick tree of clip durations
+	bitPow   int             // highest power of two <= len(clips)
+	byID     map[string]int  // clip.ID -> index in clips
 	selected map[string]bool
 	playhead time.Duration
 	total    time.Duration
@@ -73,9 +72,117 @@ type Timeline struct {
 
 // New creates an empty single magnetic Timeline.
 func New() *Timeline {
-	return &Timeline{
-		selected: make(map[string]bool),
+	return &Timeline{byID: make(map[string]int), selected: make(map[string]bool)}
+}
+
+func (tl *Timeline) bitPrefixLocked(n int) time.Duration {
+	var s time.Duration
+	for i := n; i > 0; i -= i & -i {
+		s += tl.bit[i]
 	}
+	return s
+}
+
+func (tl *Timeline) bitFindLocked(t time.Duration) (int, time.Duration) {
+	n, pos := len(tl.clips), 0
+	var acc time.Duration
+	for step := tl.bitPow; step > 0; step >>= 1 {
+		if next := pos + step; next <= n && acc+tl.bit[next] <= t {
+			pos, acc = next, acc+tl.bit[next]
+		}
+	}
+	if pos >= n {
+		pos = n - 1
+		acc = tl.bitPrefixLocked(pos)
+	}
+	return pos, acc
+}
+
+func (tl *Timeline) clipAtLocked(i int, start time.Duration) Clip {
+	c := tl.clips[i]
+	c.TimelineStart = start
+	c.TimelineEnd = start + max(c.SourceOut-c.SourceIn, 0)
+	return c
+}
+
+func (tl *Timeline) rebuildIndexLocked() {
+	n := len(tl.clips)
+	if cap(tl.bit) < n+1 {
+		tl.bit = make([]time.Duration, n+1)
+	} else {
+		tl.bit = tl.bit[:n+1]
+		clear(tl.bit)
+	}
+	clear(tl.byID)
+	var cursor time.Duration
+	for i := range n {
+		dur := max(tl.clips[i].SourceOut-tl.clips[i].SourceIn, 0)
+		tl.clips[i].TimelineStart = cursor
+		cursor += dur
+		tl.clips[i].TimelineEnd = cursor
+		tl.byID[tl.clips[i].ID] = i
+		tl.bit[i+1] += dur
+		if j := i + 1 + ((i + 1) & -(i + 1)); j <= n {
+			tl.bit[j] += tl.bit[i+1]
+		}
+	}
+	p := 0
+	if n > 0 {
+		for p = 1; p<<1 <= n; p <<= 1 {
+		}
+	}
+	tl.bitPow, tl.total = p, cursor
+	tl.playhead = min(max(tl.playhead, 0), tl.total)
+}
+
+func (tl *Timeline) updateDurLocked(i int, oldDur, newDur time.Duration) {
+	delta := newDur - oldDur
+	if delta == 0 {
+		return
+	}
+	for k := i + 1; k <= len(tl.clips); k += k & -k {
+		tl.bit[k] += delta
+	}
+	tl.total += delta
+	tl.playhead = min(max(tl.playhead, 0), tl.total)
+}
+
+func (tl *Timeline) nextClipIDLocked() string {
+	tl.nextSeq++
+	return "clip-" + strconv.FormatUint(tl.nextSeq, 10)
+}
+
+func (tl *Timeline) locateLocked(t time.Duration) (ClipLocation, bool) {
+	n := len(tl.clips)
+	if n == 0 {
+		return ClipLocation{}, false
+	}
+	if t <= 0 {
+		first := tl.clipAtLocked(0, 0)
+		return ClipLocation{Clip: first, SourceTime: first.SourceIn}, true
+	}
+	if t >= tl.total {
+		lastIdx := n - 1
+		dur := max(tl.clips[lastIdx].SourceOut-tl.clips[lastIdx].SourceIn, 0)
+		last := tl.clipAtLocked(lastIdx, tl.total-dur)
+		return ClipLocation{ClipIndex: lastIdx, Clip: last, LocalOffset: dur, SourceTime: last.SourceOut}, true
+	}
+	idx, start := tl.bitFindLocked(t)
+	c := tl.clipAtLocked(idx, start)
+	off := min(max(t-start, 0), c.Duration())
+	return ClipLocation{ClipIndex: idx, Clip: c, LocalOffset: off, SourceTime: c.SourceIn + off}, true
+}
+
+func (tl *Timeline) materializeClipsLocked() []Clip {
+	out := make([]Clip, len(tl.clips))
+	var cursor time.Duration
+	for i, c := range tl.clips {
+		dur := max(c.SourceOut-c.SourceIn, 0)
+		c.TimelineStart, c.TimelineEnd = cursor, cursor+dur
+		cursor += dur
+		out[i] = c
+	}
+	return out
 }
 
 // Append adds one or more valid clips to the end of the magnetic timeline.
@@ -85,8 +192,7 @@ func (tl *Timeline) Append(inputs ...ClipInput) []Clip {
 	return tl.insertAtLocked(len(tl.clips), inputs...)
 }
 
-// InsertAt inserts one or more valid clips at index (clamped to [0, len]),
-// preserving the gapless magnetic invariant across all clips.
+// InsertAt inserts one or more valid clips at index (clamped to [0, len]).
 func (tl *Timeline) InsertAt(index int, inputs ...ClipInput) []Clip {
 	if len(inputs) == 0 {
 		return nil
@@ -100,55 +206,39 @@ func (tl *Timeline) insertAtLocked(index int, inputs ...ClipInput) []Clip {
 	if len(inputs) == 0 {
 		return nil
 	}
-	if index < 0 {
-		index = 0
-	}
-	if index > len(tl.clips) {
-		index = len(tl.clips)
-	}
-
+	index = min(max(index, 0), len(tl.clips))
 	valid := make([]Clip, 0, len(inputs))
 	for _, in := range inputs {
-		clip, ok := tl.normalizeInputLocked(in)
-		if !ok {
+		if in.AssetID == "" || in.SourceDuration <= 0 {
 			continue
 		}
-		valid = append(valid, clip)
+		srcIn, srcOut := max(in.SourceIn, 0), in.SourceOut
+		if srcOut <= 0 || srcOut > in.SourceDuration {
+			srcOut = in.SourceDuration
+		}
+		if srcOut <= srcIn {
+			continue
+		}
+		valid = append(valid, Clip{
+			ID: tl.nextClipIDLocked(), AssetID: in.AssetID, Name: in.Name,
+			SourceDuration: in.SourceDuration, SourceIn: srcIn, SourceOut: srcOut,
+		})
 	}
 	if len(valid) == 0 {
 		return nil
 	}
-
 	tl.clips = slices.Insert(tl.clips, index, valid...)
-	tl.recomputeLocked()
-
+	tl.rebuildIndexLocked()
 	inserted := make([]Clip, len(valid))
 	copy(inserted, tl.clips[index:index+len(valid)])
 	return inserted
 }
 
-// RemoveByAssetIDs removes every clip referencing any ID in assetIDs and reflows the track gaplessly.
-func (tl *Timeline) RemoveByAssetIDs(assetIDs []string) int {
-	if len(assetIDs) == 0 {
-		return 0
-	}
-	drop := make(map[string]struct{}, len(assetIDs))
-	for _, id := range assetIDs {
-		if id != "" {
-			drop[id] = struct{}{}
-		}
-	}
-	if len(drop) == 0 {
-		return 0
-	}
-
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
+func (tl *Timeline) filterOutLocked(dropFn func(Clip) bool) int {
 	kept := make([]Clip, 0, len(tl.clips))
 	removed := 0
 	for _, c := range tl.clips {
-		if _, ok := drop[c.AssetID]; ok {
+		if dropFn(c) {
 			delete(tl.selected, c.ID)
 			removed++
 			continue
@@ -159,36 +249,70 @@ func (tl *Timeline) RemoveByAssetIDs(assetIDs []string) int {
 		return 0
 	}
 	tl.clips = kept
-	tl.recomputeLocked()
+	tl.rebuildIndexLocked()
 	return removed
+}
+
+// RemoveByAssetIDs removes every clip referencing any ID in assetIDs and reflows gaplessly.
+func (tl *Timeline) RemoveByAssetIDs(assetIDs []string) int {
+	drop := toIDSet(assetIDs)
+	if len(drop) == 0 {
+		return 0
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return tl.filterOutLocked(func(c Clip) bool { _, ok := drop[c.AssetID]; return ok })
+}
+
+// RemoveClips removes clips matching clipIDs, cleans up selection, and reflows gaplessly.
+func (tl *Timeline) RemoveClips(clipIDs []string) int {
+	drop := toIDSet(clipIDs)
+	if len(drop) == 0 {
+		return 0
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return tl.filterOutLocked(func(c Clip) bool { _, ok := drop[c.ID]; return ok })
+}
+
+// DeleteSelected removes all currently selected clips and reflows gaplessly.
+func (tl *Timeline) DeleteSelected() int {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.selected) == 0 {
+		return 0
+	}
+	return tl.filterOutLocked(func(c Clip) bool { return tl.selected[c.ID] })
 }
 
 // Clips returns a value-copied slice of all clips in timeline order.
 func (tl *Timeline) Clips() []Clip {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	out := make([]Clip, len(tl.clips))
-	copy(out, tl.clips)
-	return out
+	return tl.materializeClipsLocked()
 }
 
 // ClipCount returns the number of clips currently on the timeline.
-func (tl *Timeline) ClipCount() int {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-	return len(tl.clips)
-}
+func (tl *Timeline) ClipCount() int { tl.mu.Lock(); defer tl.mu.Unlock(); return len(tl.clips) }
 
 // ClipByID returns a copy of the clip matching id if present.
 func (tl *Timeline) ClipByID(id string) (Clip, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	for _, c := range tl.clips {
-		if c.ID == id {
-			return c, true
-		}
+	if i, ok := tl.byID[id]; ok {
+		return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), true
 	}
 	return Clip{}, false
+}
+
+// ClipAt returns the clip at index with authoritative timeline bounds in O(log N).
+func (tl *Timeline) ClipAt(index int) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if index < 0 || index >= len(tl.clips) {
+		return Clip{}, false
+	}
+	return tl.clipAtLocked(index, tl.bitPrefixLocked(index)), true
 }
 
 // TotalDuration returns the total gapless duration of the timeline.
@@ -199,17 +323,13 @@ func (tl *Timeline) TotalDuration() time.Duration {
 }
 
 // Playhead returns the current playhead timestamp on the timeline.
-func (tl *Timeline) Playhead() time.Duration {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-	return tl.playhead
-}
+func (tl *Timeline) Playhead() time.Duration { tl.mu.Lock(); defer tl.mu.Unlock(); return tl.playhead }
 
 // SetPlayhead clamps t to [0, TotalDuration()] and updates the playhead position.
 func (tl *Timeline) SetPlayhead(t time.Duration) time.Duration {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	tl.playhead = clampDuration(t, 0, tl.total)
+	tl.playhead = min(max(t, 0), tl.total)
 	return tl.playhead
 }
 
@@ -217,16 +337,52 @@ func (tl *Timeline) SetPlayhead(t time.Duration) time.Duration {
 func (tl *Timeline) StepPlayhead(delta time.Duration) time.Duration {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	tl.playhead = clampDuration(tl.playhead+delta, 0, tl.total)
+	tl.playhead = min(max(tl.playhead+delta, 0), tl.total)
 	return tl.playhead
 }
 
-// FrameDuration returns the single-frame duration for fps, falling back to 30fps
-// when fps is invalid or out of range.
+// TrackTickState atomically reads playhead, total, active clip location, and optional next clip in one lock.
+func (tl *Timeline) TrackTickState() (playhead, total time.Duration, loc ClipLocation, next Clip, hasNext, ok bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.clips) == 0 {
+		return tl.playhead, tl.total, ClipLocation{}, Clip{}, false, false
+	}
+	loc, ok = tl.locateLocked(tl.playhead)
+	if ok && loc.ClipIndex+1 < len(tl.clips) {
+		next = tl.clipAtLocked(loc.ClipIndex+1, loc.Clip.TimelineEnd)
+		hasNext = true
+	}
+	return tl.playhead, tl.total, loc, next, hasNext, ok
+}
+
+// AdvanceAndLocate advances playhead by advance (clamped to total) and resolves its clip location in one lock.
+func (tl *Timeline) AdvanceAndLocate(advance time.Duration) (playhead, total time.Duration, loc ClipLocation, hasClips, ok bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.clips) == 0 {
+		return tl.playhead, tl.total, ClipLocation{}, false, false
+	}
+	if advance > 0 {
+		tl.playhead = min(tl.playhead+advance, tl.total)
+	}
+	loc, ok = tl.locateLocked(tl.playhead)
+	return tl.playhead, tl.total, loc, true, ok
+}
+
+// SetPlayheadAndLocate clamps t, updates playhead, and resolves its ClipLocation in one lock.
+func (tl *Timeline) SetPlayheadAndLocate(t time.Duration) (clamped time.Duration, loc ClipLocation, ok bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.playhead = min(max(t, 0), tl.total)
+	loc, ok = tl.locateLocked(tl.playhead)
+	return tl.playhead, loc, ok
+}
+
+// FrameDuration returns the single-frame duration for fps, falling back to 30fps when invalid.
 func FrameDuration(fps float64) time.Duration {
 	if fps > 0 && fps <= 240 && !math.IsNaN(fps) && !math.IsInf(fps, 0) {
-		d := time.Duration(math.Round(float64(time.Second) / fps))
-		if d > 0 {
+		if d := time.Duration(math.Round(float64(time.Second) / fps)); d > 0 {
 			return d
 		}
 	}
@@ -237,21 +393,12 @@ func FrameDuration(fps float64) time.Duration {
 func (tl *Timeline) SelectClip(clipID string, toggle bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	exists := false
-	for _, c := range tl.clips {
-		if c.ID == clipID {
-			exists = true
-			break
-		}
-	}
-	if !exists {
+	if _, ok := tl.byID[clipID]; !ok {
 		if !toggle {
 			clear(tl.selected)
 		}
 		return
 	}
-
 	if toggle {
 		if tl.selected[clipID] {
 			delete(tl.selected, clipID)
@@ -268,12 +415,31 @@ func (tl *Timeline) SelectClip(clipID string, toggle bool) {
 func (tl *Timeline) SelectedClipIDs() []string {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
 	out := make([]string, 0, len(tl.selected))
+	if len(tl.selected) == 0 {
+		return out
+	}
 	for _, c := range tl.clips {
 		if tl.selected[c.ID] {
 			out = append(out, c.ID)
 		}
+	}
+	return out
+}
+
+// SelectedCount returns the number of currently selected clips in O(1).
+func (tl *Timeline) SelectedCount() int { tl.mu.Lock(); defer tl.mu.Unlock(); return len(tl.selected) }
+
+// SelectedSet returns a shallow copy of the selected clip ID set.
+func (tl *Timeline) SelectedSet() map[string]bool {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.selected) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(tl.selected))
+	for id := range tl.selected {
+		out[id] = true
 	}
 	return out
 }
@@ -286,11 +452,7 @@ func (tl *Timeline) IsSelected(clipID string) bool {
 }
 
 // ClearSelection deselects all timeline clips.
-func (tl *Timeline) ClearSelection() {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-	clear(tl.selected)
-}
+func (tl *Timeline) ClearSelection() { tl.mu.Lock(); defer tl.mu.Unlock(); clear(tl.selected) }
 
 // SelectAll selects every clip currently on the timeline and returns the selected count.
 func (tl *Timeline) SelectAll() int {
@@ -304,32 +466,22 @@ func (tl *Timeline) SelectAll() int {
 }
 
 // SelectRange selects the contiguous range of clips between anchorID and targetID.
-// When additive is false, existing selection is replaced; when true, the range is added.
 func (tl *Timeline) SelectRange(anchorID, targetID string, additive bool) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	anchorIdx, targetIdx := -1, -1
-	for i, c := range tl.clips {
-		if c.ID == anchorID {
-			anchorIdx = i
-		}
-		if c.ID == targetID {
-			targetIdx = i
-		}
-	}
-	if targetIdx < 0 {
+	targetIdx, ok := tl.byID[targetID]
+	if !ok {
 		return false
 	}
 	if !additive {
 		clear(tl.selected)
 	}
-	if anchorIdx < 0 {
+	anchorIdx, ok := tl.byID[anchorID]
+	if !ok {
 		tl.selected[targetID] = true
 		return true
 	}
-	lo, hi := min(anchorIdx, targetIdx), max(anchorIdx, targetIdx)
-	for i := lo; i <= hi; i++ {
+	for i := min(anchorIdx, targetIdx); i <= max(anchorIdx, targetIdx); i++ {
 		tl.selected[tl.clips[i].ID] = true
 	}
 	return true
@@ -347,260 +499,122 @@ func (tl *Timeline) AssetRefCounts() map[string]int {
 }
 
 // MapTimelineToClip resolves a timeline timestamp onto its corresponding clip and source timestamp.
-// Exact internal boundaries map to the right-hand clip at its SourceIn.
 func (tl *Timeline) MapTimelineToClip(t time.Duration) (ClipLocation, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) == 0 {
-		return ClipLocation{}, false
-	}
-	if t <= 0 {
-		first := tl.clips[0]
-		return ClipLocation{
-			ClipIndex:   0,
-			Clip:        first,
-			LocalOffset: 0,
-			SourceTime:  first.SourceIn,
-		}, true
-	}
-	if t >= tl.total {
-		lastIdx := len(tl.clips) - 1
-		last := tl.clips[lastIdx]
-		dur := last.Duration()
-		return ClipLocation{
-			ClipIndex:   lastIdx,
-			Clip:        last,
-			LocalOffset: dur,
-			SourceTime:  last.SourceOut,
-		}, true
-	}
-
-	idx := sort.Search(len(tl.clips), func(i int) bool {
-		return tl.clips[i].TimelineEnd > t
-	})
-	if idx >= len(tl.clips) {
-		idx = len(tl.clips) - 1
-	}
-	c := tl.clips[idx]
-	offset := clampDuration(t-c.TimelineStart, 0, c.Duration())
-	return ClipLocation{
-		ClipIndex:   idx,
-		Clip:        c,
-		LocalOffset: offset,
-		SourceTime:  c.SourceIn + offset,
-	}, true
+	return tl.locateLocked(t)
 }
 
 // MapClipToTimeline maps a source timestamp within clipID back to a global timeline timestamp.
 func (tl *Timeline) MapClipToTimeline(clipID string, sourceTime time.Duration) (time.Duration, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	for _, c := range tl.clips {
-		if c.ID != clipID {
-			continue
-		}
-		clamped := clampDuration(sourceTime, c.SourceIn, c.SourceOut)
-		return c.TimelineStart + (clamped - c.SourceIn), true
+	i, ok := tl.byID[clipID]
+	if !ok {
+		return 0, false
 	}
-	return 0, false
-}
-
-// FormatTimecode formats a duration as tabular HH:MM:SS.cc (centiseconds).
-func FormatTimecode(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	totalCentis := int64((d + 5*time.Millisecond) / (10 * time.Millisecond))
-	cc := totalCentis % 100
-	totalSec := totalCentis / 100
-	sec := totalSec % 60
-	totalMin := totalSec / 60
-	minPart := totalMin % 60
-	hours := totalMin / 60
-	return fmt.Sprintf("%02d:%02d:%02d.%02d", hours, minPart, sec, cc)
-}
-
-// FormatRulerLabel formats a concise ruler tick label adapted to the active major tick step.
-func FormatRulerLabel(d time.Duration, step time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	if step > 0 && step < time.Second {
-		tenths := int64((d + 50*time.Millisecond) / (100 * time.Millisecond))
-		tPart := tenths % 10
-		totalSec := tenths / 10
-		sec := totalSec % 60
-		totalMin := totalSec / 60
-		minPart := totalMin % 60
-		hours := totalMin / 60
-		if hours > 0 {
-			return fmt.Sprintf("%02d:%02d:%02d.%d", hours, minPart, sec, tPart)
-		}
-		return fmt.Sprintf("%02d:%02d.%d", minPart, sec, tPart)
-	}
-
-	totalSec := int64((d + 500*time.Millisecond) / time.Second)
-	sec := totalSec % 60
-	totalMin := totalSec / 60
-	minPart := totalMin % 60
-	hours := totalMin / 60
-	if hours > 0 {
-		return fmt.Sprintf("%02d:%02d:%02d", hours, minPart, sec)
-	}
-	return fmt.Sprintf("%02d:%02d", minPart, sec)
-}
-
-func (tl *Timeline) normalizeInputLocked(in ClipInput) (Clip, bool) {
-	if in.AssetID == "" || in.SourceDuration <= 0 {
-		return Clip{}, false
-	}
-	srcIn := max(in.SourceIn, 0)
-	srcOut := in.SourceOut
-	if srcOut <= 0 || srcOut > in.SourceDuration {
-		srcOut = in.SourceDuration
-	}
-	if srcOut <= srcIn {
-		return Clip{}, false
-	}
-
-	tl.nextSeq++
-	return Clip{
-		ID:             fmt.Sprintf("clip-%d", tl.nextSeq),
-		AssetID:        in.AssetID,
-		Name:           in.Name,
-		SourceDuration: in.SourceDuration,
-		SourceIn:       srcIn,
-		SourceOut:      srcOut,
-	}, true
-}
-
-func (tl *Timeline) recomputeLocked() {
-	var cursor time.Duration
-	for i := range tl.clips {
-		dur := max(tl.clips[i].SourceOut-tl.clips[i].SourceIn, 0)
-		tl.clips[i].TimelineStart = cursor
-		cursor += dur
-		tl.clips[i].TimelineEnd = cursor
-	}
-	tl.total = cursor
-	tl.playhead = clampDuration(tl.playhead, 0, tl.total)
-}
-
-func clampDuration(v, lo, hi time.Duration) time.Duration {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-func minClipDurFor(sourceDur time.Duration) time.Duration {
-	if sourceDur <= 0 {
-		return 0
-	}
-	d := min(MinClipDuration, sourceDur)
-	if d < time.Millisecond {
-		return time.Millisecond
-	}
-	return d
+	c := tl.clips[i]
+	return tl.bitPrefixLocked(i) + (min(max(sourceTime, c.SourceIn), c.SourceOut) - c.SourceIn), true
 }
 
 // Snapshot returns a thread-safe deep copy of clips, selected clip IDs in timeline order, and playhead.
 func (tl *Timeline) Snapshot() Snapshot {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	clips := make([]Clip, len(tl.clips))
-	copy(clips, tl.clips)
+	clips := tl.materializeClipsLocked()
 	selected := make([]string, 0, len(tl.selected))
-	for _, c := range tl.clips {
+	for _, c := range clips {
 		if tl.selected[c.ID] {
 			selected = append(selected, c.ID)
 		}
 	}
-	return Snapshot{
-		Clips:    clips,
-		Selected: selected,
-		Playhead: tl.playhead,
-	}
+	return Snapshot{Clips: clips, Selected: selected, Playhead: tl.playhead}
 }
 
-// Restore replaces the timeline state from snap, recomputes timings, and ensures future clip IDs never collide.
+// Restore replaces the timeline state from snap, recomputes timings, and prevents clip ID collisions.
 func (tl *Timeline) Restore(snap Snapshot) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
 	clips := make([]Clip, len(snap.Clips))
 	copy(clips, snap.Clips)
-	present := make(map[string]struct{}, len(clips))
 	for _, c := range clips {
-		present[c.ID] = struct{}{}
 		if after, ok := strings.CutPrefix(c.ID, "clip-"); ok {
 			if n, err := strconv.ParseUint(after, 10, 64); err == nil && n > tl.nextSeq {
 				tl.nextSeq = n
 			}
 		}
 	}
-
 	tl.clips = clips
+	tl.rebuildIndexLocked()
 	clear(tl.selected)
 	for _, id := range snap.Selected {
-		if _, ok := present[id]; ok {
+		if _, ok := tl.byID[id]; ok {
 			tl.selected[id] = true
 		}
 	}
-	tl.recomputeLocked()
-	tl.playhead = clampDuration(snap.Playhead, 0, tl.total)
+	tl.playhead = min(max(snap.Playhead, 0), tl.total)
 }
 
-// TrimLeft updates a clip's SourceIn, clamping to [0, SourceOut-minDur] and reflowing the track.
+// TrimLeft updates a clip's SourceIn, clamping to [0, SourceOut-minDur] and reflowing in O(log N).
 func (tl *Timeline) TrimLeft(clipID string, newSourceIn time.Duration) (Clip, bool) {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	for i := range tl.clips {
-		if tl.clips[i].ID != clipID {
-			continue
-		}
-		c := tl.clips[i]
-		minDur := minClipDurFor(c.SourceDuration)
-		maxIn := max(c.SourceOut-minDur, 0)
-		clamped := clampDuration(newSourceIn, 0, maxIn)
-		if clamped == c.SourceIn {
-			return c, false
-		}
-		tl.clips[i].SourceIn = clamped
-		tl.recomputeLocked()
-		return tl.clips[i], true
-	}
-	return Clip{}, false
+	return tl.trimEdge(clipID, newSourceIn, false)
 }
 
-// TrimRight updates a clip's SourceOut, clamping to [SourceIn+minDur, SourceDuration] and reflowing the track.
+// TrimRight updates a clip's SourceOut, clamping to [SourceIn+minDur, SourceDuration] and reflowing in O(log N).
 func (tl *Timeline) TrimRight(clipID string, newSourceOut time.Duration) (Clip, bool) {
+	return tl.trimEdge(clipID, newSourceOut, true)
+}
+
+func (tl *Timeline) trimEdge(clipID string, target time.Duration, right bool) (Clip, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	for i := range tl.clips {
-		if tl.clips[i].ID != clipID {
-			continue
-		}
-		c := tl.clips[i]
-		minDur := minClipDurFor(c.SourceDuration)
-		minOut := min(c.SourceIn+minDur, c.SourceDuration)
-		clamped := clampDuration(newSourceOut, minOut, c.SourceDuration)
+	i, ok := tl.byID[clipID]
+	if !ok {
+		return Clip{}, false
+	}
+	c := tl.clips[i]
+	oldDur := max(c.SourceOut-c.SourceIn, 0)
+	minDur := minClipDurFor(c.SourceDuration)
+	if right {
+		clamped := min(max(target, min(c.SourceIn+minDur, c.SourceDuration)), c.SourceDuration)
 		if clamped == c.SourceOut {
-			return c, false
+			return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), false
 		}
 		tl.clips[i].SourceOut = clamped
-		tl.recomputeLocked()
-		return tl.clips[i], true
+	} else {
+		clamped := min(max(target, 0), max(c.SourceOut-minDur, 0))
+		if clamped == c.SourceIn {
+			return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), false
+		}
+		tl.clips[i].SourceIn = clamped
 	}
-	return Clip{}, false
+	tl.updateDurLocked(i, oldDur, max(tl.clips[i].SourceOut-tl.clips[i].SourceIn, 0))
+	return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), true
+}
+
+func (tl *Timeline) findInteriorLocked(t time.Duration) (int, time.Duration, bool) {
+	if len(tl.clips) == 0 || t <= 0 || t >= tl.total {
+		return -1, 0, false
+	}
+	idx, start := tl.bitFindLocked(t)
+	dur := max(tl.clips[idx].SourceOut-tl.clips[idx].SourceIn, 0)
+	if t <= start || t >= start+dur {
+		return -1, 0, false
+	}
+	return idx, t - start, true
+}
+
+func (tl *Timeline) findSplitTargetLocked(t time.Duration) (int, time.Duration, bool) {
+	idx, off, ok := tl.findInteriorLocked(t)
+	if !ok {
+		return -1, 0, false
+	}
+	c := tl.clips[idx]
+	dur := max(c.SourceOut-c.SourceIn, 0)
+	if minDur := minClipDurFor(c.SourceDuration); off >= minDur && dur-off >= minDur {
+		return idx, off, true
+	}
+	return -1, 0, false
 }
 
 // CanSplitAt reports whether a clip can be split at timeline timestamp t.
@@ -611,108 +625,57 @@ func (tl *Timeline) CanSplitAt(t time.Duration) bool {
 	return ok
 }
 
-func (tl *Timeline) findSplitTargetLocked(t time.Duration) (int, time.Duration, bool) {
-	for i, c := range tl.clips {
-		if c.TimelineStart < t && t < c.TimelineEnd {
-			localOffset := t - c.TimelineStart
-			minDur := minClipDurFor(c.SourceDuration)
-			if localOffset >= minDur && (c.Duration()-localOffset) >= minDur {
-				return i, localOffset, true
-			}
-			return -1, 0, false
-		}
-	}
-	return -1, 0, false
-}
-
 // SplitAt splits the clip spanning timeline timestamp t into two adjacent clips and selects the right clip.
 func (tl *Timeline) SplitAt(t time.Duration) (left, right Clip, ok bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	idx, localOffset, found := tl.findSplitTargetLocked(t)
+	idx, off, found := tl.findSplitTargetLocked(t)
 	if !found {
 		return Clip{}, Clip{}, false
 	}
 	orig := tl.clips[idx]
-	splitSource := orig.SourceIn + localOffset
-
+	splitSrc := orig.SourceIn + off
 	leftClip := orig
-	leftClip.SourceOut = splitSource
-
-	tl.nextSeq++
+	leftClip.SourceOut = splitSrc
 	rightClip := Clip{
-		ID:             fmt.Sprintf("clip-%d", tl.nextSeq),
-		AssetID:        orig.AssetID,
-		Name:           orig.Name,
-		SourceDuration: orig.SourceDuration,
-		SourceIn:       splitSource,
-		SourceOut:      orig.SourceOut,
+		ID: tl.nextClipIDLocked(), AssetID: orig.AssetID, Name: orig.Name,
+		SourceDuration: orig.SourceDuration, SourceIn: splitSrc, SourceOut: orig.SourceOut,
 	}
-
 	tl.clips[idx] = leftClip
 	tl.clips = slices.Insert(tl.clips, idx+1, rightClip)
-	tl.recomputeLocked()
-
+	tl.rebuildIndexLocked()
 	clear(tl.selected)
 	tl.selected[rightClip.ID] = true
-	tl.playhead = clampDuration(t, 0, tl.total)
-
+	tl.playhead = min(max(t, 0), tl.total)
 	return tl.clips[idx], tl.clips[idx+1], true
 }
 
 // SplitAtPlayhead splits the clip under the current playhead.
-func (tl *Timeline) SplitAtPlayhead() (left, right Clip, ok bool) {
-	tl.mu.Lock()
-	t := tl.playhead
-	tl.mu.Unlock()
-	return tl.SplitAt(t)
+func (tl *Timeline) SplitAtPlayhead() (left, right Clip, ok bool) { return tl.SplitAt(tl.Playhead()) }
+
+func isJoinablePair(l, r Clip) bool {
+	return l.AssetID != "" && l.AssetID == r.AssetID && l.SourceIn < l.SourceOut && r.SourceIn < r.SourceOut && l.SourceOut == r.SourceIn
 }
 
-// SplitPoint identifies a contiguous split boundary between two adjacent clips from the same source asset.
-type SplitPoint struct {
-	Index       int
-	LeftClipID  string
-	RightClipID string
-	Time        time.Duration
-	SourceTime  time.Duration
-	AssetID     string
-}
-
-func isJoinablePair(left, right Clip) bool {
-	return left.AssetID != "" &&
-		left.AssetID == right.AssetID &&
-		left.SourceIn < left.SourceOut &&
-		right.SourceIn < right.SourceOut &&
-		left.SourceOut == right.SourceIn
-}
-
-func makeSplitPoint(index int, left, right Clip) SplitPoint {
-	return SplitPoint{
-		Index:       index,
-		LeftClipID:  left.ID,
-		RightClipID: right.ID,
-		Time:        left.TimelineEnd,
-		SourceTime:  left.SourceOut,
-		AssetID:     left.AssetID,
-	}
+func makeSplitPoint(i int, l, r Clip, boundary time.Duration) SplitPoint {
+	return SplitPoint{Index: i, LeftClipID: l.ID, RightClipID: r.ID, Time: boundary, SourceTime: l.SourceOut, AssetID: l.AssetID}
 }
 
 // SplitPoints returns all contiguous split boundaries in timeline order.
 func (tl *Timeline) SplitPoints() []SplitPoint {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
 	if len(tl.clips) < 2 {
 		return nil
 	}
 	var out []SplitPoint
+	var cursor time.Duration
 	for i := range len(tl.clips) - 1 {
-		left, right := tl.clips[i], tl.clips[i+1]
-		if !isJoinablePair(left, right) {
-			continue
+		l, r := tl.clips[i], tl.clips[i+1]
+		cursor += max(l.SourceOut-l.SourceIn, 0)
+		if isJoinablePair(l, r) {
+			out = append(out, makeSplitPoint(i, l, r, cursor))
 		}
-		out = append(out, makeSplitPoint(i, left, right))
 	}
 	return out
 }
@@ -724,48 +687,53 @@ func (tl *Timeline) SplitPointBetween(leftClipID, rightClipID string) (SplitPoin
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) < 2 {
+	i, ok := tl.byID[leftClipID]
+	if !ok || i+1 >= len(tl.clips) || tl.clips[i+1].ID != rightClipID || !isJoinablePair(tl.clips[i], tl.clips[i+1]) {
 		return SplitPoint{}, false
 	}
-	for i := range len(tl.clips) - 1 {
-		left, right := tl.clips[i], tl.clips[i+1]
-		if left.ID == leftClipID && right.ID == rightClipID && isJoinablePair(left, right) {
-			return makeSplitPoint(i, left, right), true
-		}
-	}
-	return SplitPoint{}, false
+	return makeSplitPoint(i, tl.clips[i], tl.clips[i+1], tl.bitPrefixLocked(i+1)), true
 }
 
-// FindSplitPointAt returns the closest contiguous split point within tolerance of timeline timestamp t.
+// FindSplitPointAt returns the closest contiguous split point within tolerance of t in O(log N).
 func (tl *Timeline) FindSplitPointAt(t, tolerance time.Duration) (SplitPoint, bool) {
-	if tolerance < 0 {
-		tolerance = 0
-	}
+	tolerance = max(tolerance, 0)
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) < 2 {
+	n := len(tl.clips)
+	if n < 2 {
 		return SplitPoint{}, false
 	}
-	var (
-		best     SplitPoint
-		bestDiff time.Duration
-		found    bool
-	)
-	for i := range len(tl.clips) - 1 {
-		left, right := tl.clips[i], tl.clips[i+1]
-		if !isJoinablePair(left, right) {
+	loT, hiT := max(t-tolerance, 0), min(t+tolerance, tl.total)
+	if loT > tl.total || hiT < 0 {
+		return SplitPoint{}, false
+	}
+	var startIdx int
+	var cursor time.Duration
+	if loT >= tl.total {
+		startIdx = n - 2
+		cursor = tl.bitPrefixLocked(startIdx)
+	} else if startIdx, cursor = tl.bitFindLocked(loT); startIdx > 0 {
+		startIdx--
+		cursor -= max(tl.clips[startIdx].SourceOut-tl.clips[startIdx].SourceIn, 0)
+	}
+	var best SplitPoint
+	var bestDiff time.Duration
+	found := false
+	for i := startIdx; i < n-1; i++ {
+		l, r := tl.clips[i], tl.clips[i+1]
+		cursor += max(l.SourceOut-l.SourceIn, 0)
+		if cursor > hiT {
+			break
+		}
+		if cursor < loT || !isJoinablePair(l, r) {
 			continue
 		}
-		diff := left.TimelineEnd - t
+		diff := cursor - t
 		if diff < 0 {
 			diff = -diff
 		}
 		if diff <= tolerance && (!found || diff < bestDiff) {
-			best = makeSplitPoint(i, left, right)
-			bestDiff = diff
-			found = true
+			best, bestDiff, found = makeSplitPoint(i, l, r, cursor), diff, true
 		}
 	}
 	return best, found
@@ -777,291 +745,147 @@ func (tl *Timeline) CanDeleteSplitAt(t time.Duration) bool {
 	return ok
 }
 
-// DeleteSplitPoint removes the contiguous split boundary between leftClipID and rightClipID,
-// merging both adjacent clips back into a single clip without changing total duration or playhead.
+// DeleteSplitPoint removes the contiguous split boundary between leftClipID and rightClipID.
 func (tl *Timeline) DeleteSplitPoint(leftClipID, rightClipID string) (Clip, bool) {
 	if leftClipID == "" || rightClipID == "" {
 		return Clip{}, false
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) < 2 {
+	i, ok := tl.byID[leftClipID]
+	if !ok || i+1 >= len(tl.clips) || tl.clips[i+1].ID != rightClipID || !isJoinablePair(tl.clips[i], tl.clips[i+1]) {
 		return Clip{}, false
 	}
-	for i := range len(tl.clips) - 1 {
-		if tl.clips[i].ID == leftClipID && tl.clips[i+1].ID == rightClipID {
-			return tl.deleteSplitAtIndexLocked(i)
-		}
+	l, r := tl.clips[i], tl.clips[i+1]
+	merged := l
+	merged.SourceOut = r.SourceOut
+	merged.SourceDuration = max(merged.SourceDuration, r.SourceDuration)
+	tl.clips[i] = merged
+	tl.clips = slices.Delete(tl.clips, i+1, i+2)
+	_, lSel := tl.selected[l.ID]
+	_, rSel := tl.selected[r.ID]
+	delete(tl.selected, r.ID)
+	if lSel || rSel {
+		tl.selected[merged.ID] = true
 	}
-	return Clip{}, false
+	tl.rebuildIndexLocked()
+	return tl.clips[i], true
 }
 
 // DeleteSplitAt removes the contiguous split boundary exactly at timeline timestamp t.
 func (tl *Timeline) DeleteSplitAt(t time.Duration) (Clip, bool) {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	if len(tl.clips) < 2 {
-		return Clip{}, false
-	}
-	for i := range len(tl.clips) - 1 {
-		left, right := tl.clips[i], tl.clips[i+1]
-		if left.TimelineEnd == t && isJoinablePair(left, right) {
-			return tl.deleteSplitAtIndexLocked(i)
-		}
+	if sp, ok := tl.FindSplitPointAt(t, 0); ok {
+		return tl.DeleteSplitPoint(sp.LeftClipID, sp.RightClipID)
 	}
 	return Clip{}, false
 }
 
 // DeleteSplitAtPlayhead removes the contiguous split boundary under the current playhead.
-func (tl *Timeline) DeleteSplitAtPlayhead() (Clip, bool) {
-	tl.mu.Lock()
-	t := tl.playhead
-	tl.mu.Unlock()
-	return tl.DeleteSplitAt(t)
+func (tl *Timeline) DeleteSplitAtPlayhead() (Clip, bool) { return tl.DeleteSplitAt(tl.Playhead()) }
+
+func (tl *Timeline) findRippleLocked(t time.Duration, right bool) (int, time.Duration, bool) {
+	idx, off, ok := tl.findInteriorLocked(t)
+	if !ok {
+		return -1, 0, false
+	}
+	c := tl.clips[idx]
+	minDur := minClipDurFor(c.SourceDuration)
+	if right {
+		if cut := max(c.SourceIn+off, c.SourceIn+minDur); cut < c.SourceOut {
+			return idx, cut, true
+		}
+		return -1, 0, false
+	}
+	if cut := min(c.SourceIn+off, c.SourceOut-minDur); cut > c.SourceIn {
+		return idx, cut, true
+	}
+	return -1, 0, false
 }
 
-func (tl *Timeline) deleteSplitAtIndexLocked(i int) (Clip, bool) {
-	if i < 0 || i+1 >= len(tl.clips) {
+func (tl *Timeline) rippleTrim(t time.Duration, right bool) (Clip, bool) {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	idx, cut, ok := tl.findRippleLocked(t, right)
+	if !ok {
 		return Clip{}, false
 	}
-	left := tl.clips[i]
-	right := tl.clips[i+1]
-	if !isJoinablePair(left, right) {
-		return Clip{}, false
+	oldDur := max(tl.clips[idx].SourceOut-tl.clips[idx].SourceIn, 0)
+	if right {
+		tl.clips[idx].SourceOut = cut
+	} else {
+		tl.clips[idx].SourceIn = cut
 	}
-
-	merged := left
-	merged.SourceOut = right.SourceOut
-	if right.SourceDuration > merged.SourceDuration {
-		merged.SourceDuration = right.SourceDuration
+	tl.updateDurLocked(idx, oldDur, max(tl.clips[idx].SourceOut-tl.clips[idx].SourceIn, 0))
+	c := tl.clipAtLocked(idx, tl.bitPrefixLocked(idx))
+	if right {
+		tl.playhead = min(max(c.TimelineEnd, 0), tl.total)
+	} else {
+		tl.playhead = c.TimelineStart
 	}
-	tl.clips[i] = merged
-	tl.clips = slices.Delete(tl.clips, i+1, i+2)
-
-	_, leftSel := tl.selected[left.ID]
-	_, rightSel := tl.selected[right.ID]
-	delete(tl.selected, right.ID)
-	if leftSel || rightSel {
-		tl.selected[merged.ID] = true
-	}
-
-	tl.recomputeLocked()
-	return tl.clips[i], true
+	clear(tl.selected)
+	tl.selected[c.ID] = true
+	return c, true
 }
 
 // CanRippleTrimLeftAt reports whether ripple-trimming left at t would shorten a clip.
 func (tl *Timeline) CanRippleTrimLeftAt(t time.Duration) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	_, _, ok := tl.findRippleLeftLocked(t)
+	_, _, ok := tl.findRippleLocked(t, false)
 	return ok
 }
 
-func (tl *Timeline) findRippleLeftLocked(t time.Duration) (int, time.Duration, bool) {
-	for i, c := range tl.clips {
-		if c.TimelineStart < t && t < c.TimelineEnd {
-			minDur := minClipDurFor(c.SourceDuration)
-			cutSource := min(c.SourceIn+(t-c.TimelineStart), c.SourceOut-minDur)
-			if cutSource <= c.SourceIn {
-				return -1, 0, false
-			}
-			return i, cutSource, true
-		}
-	}
-	return -1, 0, false
-}
-
-// RippleTrimLeft trims the start of the clip at t up to t (respecting MinClipDuration),
-// reflows the track, and keeps the cut frame under the playhead.
-func (tl *Timeline) RippleTrimLeft(t time.Duration) (Clip, bool) {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	idx, cutSource, ok := tl.findRippleLeftLocked(t)
-	if !ok {
-		return Clip{}, false
-	}
-	tl.clips[idx].SourceIn = cutSource
-	tl.recomputeLocked()
-	tl.playhead = tl.clips[idx].TimelineStart
-	clear(tl.selected)
-	tl.selected[tl.clips[idx].ID] = true
-	return tl.clips[idx], true
-}
+// RippleTrimLeft trims the start of the clip at t up to t and keeps the cut frame under the playhead.
+func (tl *Timeline) RippleTrimLeft(t time.Duration) (Clip, bool) { return tl.rippleTrim(t, false) }
 
 // RippleTrimLeftAtPlayhead performs RippleTrimLeft at the current playhead.
 func (tl *Timeline) RippleTrimLeftAtPlayhead() (Clip, bool) {
-	tl.mu.Lock()
-	t := tl.playhead
-	tl.mu.Unlock()
-	return tl.RippleTrimLeft(t)
+	return tl.rippleTrim(tl.Playhead(), false)
 }
 
 // CanRippleTrimRightAt reports whether ripple-trimming right at t would shorten a clip.
 func (tl *Timeline) CanRippleTrimRightAt(t time.Duration) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	_, _, ok := tl.findRippleRightLocked(t)
+	_, _, ok := tl.findRippleLocked(t, true)
 	return ok
 }
 
-func (tl *Timeline) findRippleRightLocked(t time.Duration) (int, time.Duration, bool) {
-	for i, c := range tl.clips {
-		if c.TimelineStart < t && t < c.TimelineEnd {
-			minDur := minClipDurFor(c.SourceDuration)
-			cutSource := max(c.SourceIn+(t-c.TimelineStart), c.SourceIn+minDur)
-			if cutSource >= c.SourceOut {
-				return -1, 0, false
-			}
-			return i, cutSource, true
-		}
-	}
-	return -1, 0, false
-}
-
-// RippleTrimRight trims the end of the clip at t down to t (respecting MinClipDuration),
-// reflows the track, and keeps the playhead at the new clip end.
-func (tl *Timeline) RippleTrimRight(t time.Duration) (Clip, bool) {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-
-	idx, cutSource, ok := tl.findRippleRightLocked(t)
-	if !ok {
-		return Clip{}, false
-	}
-	tl.clips[idx].SourceOut = cutSource
-	tl.recomputeLocked()
-	tl.playhead = clampDuration(tl.clips[idx].TimelineEnd, 0, tl.total)
-	clear(tl.selected)
-	tl.selected[tl.clips[idx].ID] = true
-	return tl.clips[idx], true
-}
+// RippleTrimRight trims the end of the clip at t down to t and keeps the playhead at the new clip end.
+func (tl *Timeline) RippleTrimRight(t time.Duration) (Clip, bool) { return tl.rippleTrim(t, true) }
 
 // RippleTrimRightAtPlayhead performs RippleTrimRight at the current playhead.
 func (tl *Timeline) RippleTrimRightAtPlayhead() (Clip, bool) {
-	tl.mu.Lock()
-	t := tl.playhead
-	tl.mu.Unlock()
-	return tl.RippleTrimRight(t)
-}
-
-// RemoveClips removes clips matching clipIDs, cleans up selection, and reflows the track gaplessly.
-func (tl *Timeline) RemoveClips(clipIDs []string) int {
-	if len(clipIDs) == 0 {
-		return 0
-	}
-	drop := make(map[string]struct{}, len(clipIDs))
-	for _, id := range clipIDs {
-		if id != "" {
-			drop[id] = struct{}{}
-		}
-	}
-	if len(drop) == 0 {
-		return 0
-	}
-
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-	return tl.removeClipsLocked(drop)
-}
-
-// DeleteSelected removes all currently selected clips and reflows the track gaplessly.
-func (tl *Timeline) DeleteSelected() int {
-	tl.mu.Lock()
-	defer tl.mu.Unlock()
-	if len(tl.selected) == 0 {
-		return 0
-	}
-	drop := make(map[string]struct{}, len(tl.selected))
-	for id := range tl.selected {
-		drop[id] = struct{}{}
-	}
-	return tl.removeClipsLocked(drop)
-}
-
-func (tl *Timeline) removeClipsLocked(drop map[string]struct{}) int {
-	kept := make([]Clip, 0, len(tl.clips))
-	removed := 0
-	for _, c := range tl.clips {
-		if _, ok := drop[c.ID]; ok {
-			delete(tl.selected, c.ID)
-			removed++
-			continue
-		}
-		kept = append(kept, c)
-	}
-	if removed == 0 {
-		return 0
-	}
-	tl.clips = kept
-	tl.recomputeLocked()
-	return removed
+	return tl.rippleTrim(tl.Playhead(), true)
 }
 
 // MoveClip moves clipID to final index destIndex (clamped to [0, len(clips)-1]).
 func (tl *Timeline) MoveClip(clipID string, destIndex int) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) <= 1 {
+	fromIdx, ok := tl.byID[clipID]
+	if !ok || len(tl.clips) <= 1 {
 		return false
 	}
-	fromIdx := -1
-	for i, c := range tl.clips {
-		if c.ID == clipID {
-			fromIdx = i
-			break
-		}
-	}
-	if fromIdx < 0 {
-		return false
-	}
-	if destIndex < 0 {
-		destIndex = 0
-	}
-	if destIndex >= len(tl.clips) {
-		destIndex = len(tl.clips) - 1
-	}
-	if destIndex == fromIdx {
-		return false
-	}
-	return tl.moveClipLocked(fromIdx, destIndex)
+	return tl.moveClipLocked(fromIdx, min(max(destIndex, 0), len(tl.clips)-1))
 }
 
 // MoveClipToSlot moves clipID to a magnetic gap slotIndex in [0, len(clips)].
 func (tl *Timeline) MoveClipToSlot(clipID string, slotIndex int) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	if len(tl.clips) <= 1 {
+	fromIdx, ok := tl.byID[clipID]
+	if !ok || len(tl.clips) <= 1 {
 		return false
 	}
-	fromIdx := -1
-	for i, c := range tl.clips {
-		if c.ID == clipID {
-			fromIdx = i
-			break
-		}
-	}
-	if fromIdx < 0 {
-		return false
-	}
-	if slotIndex < 0 {
-		slotIndex = 0
-	}
-	if slotIndex > len(tl.clips) {
-		slotIndex = len(tl.clips)
-	}
+	slotIndex = min(max(slotIndex, 0), len(tl.clips))
 	if slotIndex == fromIdx || slotIndex == fromIdx+1 {
 		return false
 	}
-	dest := slotIndex
 	if slotIndex > fromIdx {
-		dest = slotIndex - 1
+		slotIndex--
 	}
-	return tl.moveClipLocked(fromIdx, dest)
+	return tl.moveClipLocked(fromIdx, slotIndex)
 }
 
 func (tl *Timeline) moveClipLocked(fromIdx, destIdx int) bool {
@@ -1069,9 +893,8 @@ func (tl *Timeline) moveClipLocked(fromIdx, destIdx int) bool {
 		return false
 	}
 	c := tl.clips[fromIdx]
-	without := slices.Delete(tl.clips, fromIdx, fromIdx+1)
-	tl.clips = slices.Insert(without, destIdx, c)
-	tl.recomputeLocked()
+	tl.clips = slices.Insert(slices.Delete(tl.clips, fromIdx, fromIdx+1), destIdx, c)
+	tl.rebuildIndexLocked()
 	return true
 }
 
@@ -1079,35 +902,34 @@ func (tl *Timeline) moveClipLocked(fromIdx, destIdx int) bool {
 func (tl *Timeline) FirstClipForAsset(assetID string) (Clip, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	for _, c := range tl.clips {
+	for i, c := range tl.clips {
 		if c.AssetID == assetID {
-			return c, true
+			return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), true
 		}
 	}
 	return Clip{}, false
 }
 
-// PreferredClipForAsset returns the first selected clip matching assetID if any,
-// otherwise the first clip matching assetID.
+// PreferredClipForAsset returns the first selected clip matching assetID if any, otherwise the first match.
 func (tl *Timeline) PreferredClipForAsset(assetID string) (Clip, bool) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	var first Clip
-	foundFirst := false
-	for _, c := range tl.clips {
+	firstIdx := -1
+	for i, c := range tl.clips {
 		if c.AssetID != assetID {
 			continue
 		}
 		if tl.selected[c.ID] {
-			return c, true
+			return tl.clipAtLocked(i, tl.bitPrefixLocked(i)), true
 		}
-		if !foundFirst {
-			first = c
-			foundFirst = true
+		if firstIdx < 0 {
+			firstIdx = i
 		}
 	}
-	return first, foundFirst
+	if firstIdx >= 0 {
+		return tl.clipAtLocked(firstIdx, tl.bitPrefixLocked(firstIdx)), true
+	}
+	return Clip{}, false
 }
 
 // RenameAssetClips updates the display Name of every clip referencing assetID.
@@ -1127,17 +949,14 @@ func (tl *Timeline) RenameAssetClips(assetID, newName string) int {
 	return updated
 }
 
-// SyncAssetDuration reconciles SourceDuration and cut bounds for clips referencing assetID
-// once media inspection resolves an authoritative duration, returning true if any clip changed.
+// SyncAssetDuration reconciles SourceDuration and cut bounds for clips referencing assetID.
 func (tl *Timeline) SyncAssetDuration(assetID string, newDuration time.Duration) bool {
 	if assetID == "" || newDuration <= 0 {
 		return false
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-
-	changed := false
-	minDur := minClipDurFor(newDuration)
+	changed, minDur := false, minClipDurFor(newDuration)
 	for i := range tl.clips {
 		if tl.clips[i].AssetID != assetID {
 			continue
@@ -1156,24 +975,85 @@ func (tl *Timeline) SyncAssetDuration(assetID string, newDuration time.Duration)
 		}
 	}
 	if changed {
-		tl.recomputeLocked()
+		tl.rebuildIndexLocked()
 	}
 	return changed
 }
 
-// FormatTrimDelta formats a signed trim delta in seconds with 2 decimal places (e.g. "+2.10s", "-1.50s", "+0.00s").
+// FormatTimecode formats a duration as tabular HH:MM:SS.cc (centiseconds).
+func FormatTimecode(d time.Duration) string {
+	centis := int64((max(d, 0) + 5*time.Millisecond) / (10 * time.Millisecond))
+	cc, totalSec := centis%100, centis/100
+	sec, totalMin := totalSec%60, totalSec/60
+	var buf [24]byte
+	pos := appendTwoOrMoreDigits(buf[:0], totalMin/60)
+	pos = append(pos, ':', byte('0'+totalMin%60/10), byte('0'+totalMin%60%10), ':', byte('0'+sec/10), byte('0'+sec%10), '.', byte('0'+cc/10), byte('0'+cc%10))
+	return string(pos)
+}
+
+func appendRulerLabel(dst []byte, d, step time.Duration) []byte {
+	d = max(d, 0)
+	if step > 0 && step < time.Second {
+		tenths := int64((d + 50*time.Millisecond) / (100 * time.Millisecond))
+		totalSec := tenths / 10
+		totalMin := totalSec / 60
+		if hours := totalMin / 60; hours > 0 {
+			dst = append(appendTwoOrMoreDigits(dst, hours), ':')
+		}
+		return append(dst, byte('0'+totalMin%60/10), byte('0'+totalMin%60%10), ':', byte('0'+totalSec%60/10), byte('0'+totalSec%60%10), '.', byte('0'+tenths%10))
+	}
+	totalSec := int64((d + 500*time.Millisecond) / time.Second)
+	totalMin := totalSec / 60
+	if hours := totalMin / 60; hours > 0 {
+		dst = append(appendTwoOrMoreDigits(dst, hours), ':')
+	}
+	return append(dst, byte('0'+totalMin%60/10), byte('0'+totalMin%60%10), ':', byte('0'+totalSec%60/10), byte('0'+totalSec%60%10))
+}
+
+// FormatRulerLabel formats a concise ruler tick label adapted to the active major tick step.
+func FormatRulerLabel(d time.Duration, step time.Duration) string {
+	var buf [24]byte
+	return string(appendRulerLabel(buf[:0], d, step))
+}
+
+// FormatTrimDelta formats a signed trim delta in seconds with 2 decimal places.
 func FormatTrimDelta(delta time.Duration) string {
-	sign := "+"
-	abs := delta
+	sign, abs := byte('+'), delta
 	if delta < 0 {
-		sign = "-"
-		abs = -delta
+		sign, abs = '-', -delta
 	}
 	centis := int64((abs + 5*time.Millisecond) / (10 * time.Millisecond))
 	if centis == 0 {
-		sign = "+"
+		sign = '+'
 	}
-	secs := centis / 100
-	frac := centis % 100
-	return fmt.Sprintf("%s%d.%02ds", sign, secs, frac)
+	var buf [24]byte
+	pos := strconv.AppendInt(append(buf[:0], sign), centis/100, 10)
+	return string(append(pos, '.', byte('0'+centis%100/10), byte('0'+centis%100%10), 's'))
+}
+
+func appendTwoOrMoreDigits(dst []byte, v int64) []byte {
+	if v < 100 {
+		return append(dst, byte('0'+v/10), byte('0'+v%10))
+	}
+	return strconv.AppendInt(dst, v, 10)
+}
+
+func toIDSet(ids []string) map[string]struct{} {
+	if len(ids) == 0 {
+		return nil
+	}
+	m := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			m[id] = struct{}{}
+		}
+	}
+	return m
+}
+
+func minClipDurFor(sourceDur time.Duration) time.Duration {
+	if sourceDur <= 0 {
+		return 0
+	}
+	return max(min(MinClipDuration, sourceDur), time.Millisecond)
 }

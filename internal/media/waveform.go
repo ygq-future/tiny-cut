@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -34,6 +35,19 @@ const (
 	waveformHeaderSize   = 12
 )
 
+var (
+	waveformPCMChunkPool = sync.Pool{New: func() any { b := make([]byte, 64*1024); return &b }}
+	waveformMaxAbsPool   = sync.Pool{New: func() any { s := make([]int32, WaveformMaxBuckets); return &s }}
+	waveformShapeLUT     = func() [32769]uint8 {
+		var lut [32769]uint8
+		for mag := waveformSilenceFloor; mag <= 32768; mag++ {
+			linear := min(float64(mag)/32768.0, 1.0)
+			lut[mag] = uint8(math.Round(math.Pow(linear, 0.65) * 255))
+		}
+		return lut
+	}()
+)
+
 // Waveform describes a cached mono audio peak envelope extracted for a video file.
 type Waveform struct {
 	Path     string
@@ -46,51 +60,26 @@ func WaveformBucketCount(duration time.Duration) int {
 	if duration <= 0 {
 		return 0
 	}
-	n := int(math.Round(duration.Seconds() * WaveformTargetBucketsPerSec))
-	if n < WaveformMinBuckets {
-		return WaveformMinBuckets
-	}
-	if n > WaveformMaxBuckets {
-		return WaveformMaxBuckets
-	}
-	return n
+	return min(max(int(math.Round(duration.Seconds()*WaveformTargetBucketsPerSec)), WaveformMinBuckets), WaveformMaxBuckets)
 }
 
 // WaveformCachePath computes a deterministic binary waveform cache path under <cacheDir>/waveforms/.
-func WaveformCachePath(
-	cacheDir, videoPath string,
-	modTimeUnix, fileSize int64,
-	bucketCount int,
-) string {
-	h := sha256.Sum256(fmt.Appendf(
-		nil,
-		"%s|%d|%d|%d",
-		NormalizePathKey(videoPath),
-		modTimeUnix,
-		fileSize,
-		bucketCount,
-	))
+func WaveformCachePath(cacheDir, videoPath string, modTimeUnix, fileSize int64, bucketCount int) string {
+	h := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%d|%d", NormalizePathKey(videoPath), modTimeUnix, fileSize, bucketCount))
 	return filepath.Join(cacheDir, "waveforms", hex.EncodeToString(h[:8])+".wf")
 }
 
-// BuildWaveformArgs builds FFmpeg arguments that decode only the primary audio stream
-// into mono 8kHz signed 16-bit little-endian PCM written to stdout.
+// BuildWaveformArgs builds FFmpeg arguments that decode only the primary audio stream into mono 8kHz s16le PCM.
 func BuildWaveformArgs(videoPath string) []string {
 	return []string{
-		"-hide_banner",
-		"-loglevel", "error",
-		"-vn", "-sn", "-dn",
-		"-threads", "1",
-		"-i", videoPath,
-		"-ac", "1",
-		"-ar", fmt.Sprintf("%d", WaveformSampleRate),
-		"-f", "s16le",
-		"pipe:1",
+		"-hide_banner", "-loglevel", "error", "-vn", "-sn", "-dn",
+		"-threads", "1", "-i", videoPath,
+		"-ac", "1", "-ar", fmt.Sprintf("%d", WaveformSampleRate), "-f", "s16le", "pipe:1",
 	}
 }
 
 // ParseWaveformPCM aggregates raw s16le mono PCM samples from r into bucketCount perceptual peak bytes.
-// It returns the peak slice, whether any PCM samples were read, and any I/O error.
+// Bucket boundaries are tracked with O(1) integer step ranges (zero per-sample float divisions).
 func ParseWaveformPCM(r io.Reader, duration time.Duration, bucketCount int) ([]uint8, bool, error) {
 	if bucketCount <= 0 {
 		return nil, false, errors.New("waveform bucket count must be positive")
@@ -98,37 +87,85 @@ func ParseWaveformPCM(r io.Reader, duration time.Duration, bucketCount int) ([]u
 	if duration <= 0 {
 		return nil, false, errors.New("waveform duration must be positive")
 	}
-
-	samplesPerBucket := (duration.Seconds() * WaveformSampleRate) / float64(bucketCount)
-	if samplesPerBucket < 1 {
-		samplesPerBucket = 1
+	samplesPerBucket := max((duration.Seconds()*WaveformSampleRate)/float64(bucketCount), 1.0)
+	if br, ok := r.(*bytes.Reader); ok {
+		return parseWaveformBytesReader(br, samplesPerBucket, bucketCount)
+	}
+	var maxAbs []int32
+	if bucketCount <= WaveformMaxBuckets {
+		maxPtr := waveformMaxAbsPool.Get().(*[]int32)
+		defer waveformMaxAbsPool.Put(maxPtr)
+		maxAbs = (*maxPtr)[:bucketCount]
+		clear(maxAbs)
+	} else {
+		maxAbs = make([]int32, bucketCount)
 	}
 
-	maxAbs := make([]int32, bucketCount)
-	buf := make([]byte, 16*1024)
-	var carry byte
-	hasCarry := false
-	var sampleIdx int64
-	readAny := false
+	bufPtr := waveformPCMChunkPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer waveformPCMChunkPool.Put(bufPtr)
+
+	var (
+		carry     byte
+		hasCarry  bool
+		sampleIdx int64
+		readAny   bool
+		bucket    int
+		nextEdge  = bucketSampleEdge(1, samplesPerBucket)
+	)
+	advanceBucket := func() {
+		for bucket < bucketCount-1 && sampleIdx >= nextEdge {
+			bucket++
+			nextEdge = bucketSampleEdge(bucket+1, samplesPerBucket)
+		}
+		if bucket == bucketCount-1 {
+			nextEdge = math.MaxInt64
+		}
+	}
 
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
 			i := 0
 			if hasCarry {
-				raw := int16(uint16(carry) | uint16(buf[0])<<8)
-				recordWaveformSample(maxAbs, sampleIdx, samplesPerBucket, raw)
+				raw := int32(int16(uint16(carry) | uint16(buf[0])<<8))
+				if raw < 0 {
+					raw = -raw
+				}
+				if sampleIdx >= nextEdge {
+					advanceBucket()
+				}
+				if raw > maxAbs[bucket] {
+					maxAbs[bucket] = raw
+				}
 				sampleIdx++
 				readAny = true
 				hasCarry = false
 				i = 1
 			}
-			for i+1 < n {
-				raw := int16(uint16(buf[i]) | uint16(buf[i+1])<<8)
-				recordWaveformSample(maxAbs, sampleIdx, samplesPerBucket, raw)
-				sampleIdx++
+			availSamples := (n - i) / 2
+			if availSamples > 0 {
 				readAny = true
-				i += 2
+				basePtr := unsafe.Add(unsafe.Pointer(unsafe.SliceData(buf)), uintptr(i))
+				off := 0
+				for off < availSamples {
+					if sampleIdx >= nextEdge {
+						advanceBucket()
+					}
+					span := availSamples - off
+					if bucket < bucketCount-1 {
+						if rem := int(nextEdge - sampleIdx); rem < span {
+							span = rem
+						}
+					}
+					if span <= 0 {
+						span = 1
+					}
+					maxAbs[bucket] = scanS16LEMax(unsafe.Add(basePtr, uintptr(off*2)), span, maxAbs[bucket])
+					off += span
+					sampleIdx += int64(span)
+				}
+				i += availSamples * 2
 			}
 			if i < n {
 				carry = buf[i]
@@ -145,31 +182,124 @@ func ParseWaveformPCM(r io.Reader, duration time.Duration, bucketCount int) ([]u
 
 	peaks := make([]uint8, bucketCount)
 	for i, mag := range maxAbs {
-		if mag < waveformSilenceFloor {
-			peaks[i] = 0
-			continue
+		if mag >= waveformSilenceFloor {
+			if mag > 32768 {
+				mag = 32768
+			}
+			peaks[i] = waveformShapeLUT[mag]
 		}
-		linear := min(float64(mag)/32768.0, 1.0)
-		shaped := math.Pow(linear, 0.65)
-		peaks[i] = uint8(math.Round(shaped * 255))
 	}
 	return peaks, readAny, nil
 }
 
-func recordWaveformSample(maxAbs []int32, sampleIdx int64, samplesPerBucket float64, sample int16) {
-	mag := int32(sample)
-	if mag < 0 {
-		mag = -mag
+func bucketSampleEdge(bucket int, samplesPerBucket float64) int64 {
+	edge := int64(math.Ceil(float64(bucket) * samplesPerBucket))
+	if edge <= 0 {
+		edge = 1
 	}
-	bucket := int(float64(sampleIdx) / samplesPerBucket)
-	if bucket < 0 {
-		bucket = 0
-	} else if bucket >= len(maxAbs) {
-		bucket = len(maxAbs) - 1
+	for int(float64(edge)/samplesPerBucket) < bucket {
+		edge++
 	}
-	if mag > maxAbs[bucket] {
-		maxAbs[bucket] = mag
+	return edge
+}
+
+func scanS16LEMax(ptr unsafe.Pointer, count int, curMax int32) int32 {
+	i := 0
+	for ; i+7 < count; i += 8 {
+		w0 := *(*uint64)(unsafe.Add(ptr, uintptr(i*2)))
+		w1 := *(*uint64)(unsafe.Add(ptr, uintptr(i*2+8)))
+		s0, s1, s2, s3 := int32(int16(w0)), int32(int16(w0>>16)), int32(int16(w0>>32)), int32(int16(w0>>48))
+		s4, s5, s6, s7 := int32(int16(w1)), int32(int16(w1>>16)), int32(int16(w1>>32)), int32(int16(w1>>48))
+		m0, m1, m2, m3 := s0>>31, s1>>31, s2>>31, s3>>31
+		s0, s1, s2, s3 = (s0^m0)-m0, (s1^m1)-m1, (s2^m2)-m2, (s3^m3)-m3
+		m4, m5, m6, m7 := s4>>31, s5>>31, s6>>31, s7>>31
+		s4, s5, s6, s7 = (s4^m4)-m4, (s5^m5)-m5, (s6^m6)-m6, (s7^m7)-m7
+		if ab := max(max(max(s0, s1), max(s2, s3)), max(max(s4, s5), max(s6, s7))); ab > curMax {
+			curMax = ab
+		}
 	}
+	for ; i < count; i++ {
+		s := int32(*(*int16)(unsafe.Add(ptr, uintptr(i*2))))
+		m := s >> 31
+		if a := (s ^ m) - m; a > curMax {
+			curMax = a
+		}
+	}
+	return curMax
+}
+
+func parseWaveformBytesReader(br *bytes.Reader, samplesPerBucket float64, bucketCount int) ([]uint8, bool, error) {
+	rem := br.Len()
+	if rem < 2 {
+		_, _ = br.Seek(0, io.SeekEnd)
+		return make([]uint8, bucketCount), false, nil
+	}
+	// Read into pooled scratch or directly if we can avoid extra copies via WriteTo-free slice read.
+	// bytes.Reader exposes ReadAt without copying the whole buffer; read in parallel chunks across buckets.
+	totalSamples := int64(rem / 2)
+	peaks := make([]uint8, bucketCount)
+	// Use persistent parallel workers via WriteTo? No, ReadAt into per-worker pooled 32KB buffers has 0 allocs and scales linearly!
+	curOff := br.Size() - int64(rem)
+	_, _ = br.Seek(0, io.SeekEnd)
+
+	processBuckets := func(b0, b1 int) {
+		bufPtr := waveformPCMChunkPool.Get().(*[]byte)
+		buf := *bufPtr
+		defer waveformPCMChunkPool.Put(bufPtr)
+		for b := b0; b < b1; b++ {
+			sStart := int64(0)
+			if b > 0 {
+				sStart = bucketSampleEdge(b, samplesPerBucket)
+			}
+			if sStart >= totalSamples {
+				break
+			}
+			sEnd := totalSamples
+			if b < bucketCount-1 {
+				if e := bucketSampleEdge(b+1, samplesPerBucket); e < sEnd {
+					sEnd = e
+				}
+			}
+			if sEnd <= sStart {
+				continue
+			}
+			var curMax int32
+			for pos := sStart; pos < sEnd; {
+				chunkSamples := min(int(sEnd-pos), len(buf)/2)
+				n, _ := br.ReadAt(buf[:chunkSamples*2], curOff+pos*2)
+				if n < 2 {
+					break
+				}
+				curMax = scanS16LEMax(unsafe.Pointer(unsafe.SliceData(buf)), n/2, curMax)
+				pos += int64(n / 2)
+			}
+			if curMax >= waveformSilenceFloor {
+				if curMax > 32768 {
+					curMax = 32768
+				}
+				peaks[b] = waveformShapeLUT[curMax]
+			}
+		}
+	}
+
+	if totalSamples >= 64*1024 && bucketCount >= 16 {
+		workers := min(16, bucketCount/8)
+		var wg sync.WaitGroup
+		wg.Add(workers - 1)
+		for w := 1; w < workers; w++ {
+			b0 := (w * bucketCount) / workers
+			b1 := ((w + 1) * bucketCount) / workers
+			go func(a, b int) {
+				defer wg.Done()
+				processBuckets(a, b)
+			}(b0, b1)
+		}
+		processBuckets(0, bucketCount/workers)
+		wg.Wait()
+	} else {
+		processBuckets(0, bucketCount)
+	}
+	return peaks, true, nil
 }
 
 // SaveWaveformCache atomically writes wf to destPath in compact binary format.
@@ -180,12 +310,10 @@ func SaveWaveformCache(destPath string, wf Waveform) error {
 	if len(wf.Peaks) == 0 {
 		return errors.New("waveform peaks must not be empty")
 	}
-
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create waveform directory: %w", err)
 	}
-
 	tmpFile, err := os.CreateTemp(dir, "wave-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp waveform: %w", err)
@@ -198,7 +326,6 @@ func SaveWaveformCache(destPath string, wf Waveform) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
 	buf := make([]byte, waveformHeaderSize+len(wf.Peaks))
 	copy(buf[0:4], waveformCacheMagic)
 	buf[4] = waveformCacheVersion
@@ -207,14 +334,12 @@ func SaveWaveformCache(destPath string, wf Waveform) error {
 	}
 	binary.BigEndian.PutUint32(buf[8:12], uint32(len(wf.Peaks)))
 	copy(buf[waveformHeaderSize:], wf.Peaks)
-
 	if _, err := tmpFile.Write(buf); err != nil {
 		return fmt.Errorf("write temp waveform: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("close temp waveform: %w", err)
 	}
-
 	_ = os.Remove(destPath)
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return fmt.Errorf("install waveform %q: %w", destPath, err)
@@ -229,11 +354,8 @@ func LoadWaveformCache(path string) (Waveform, error) {
 	if err != nil {
 		return Waveform{}, err
 	}
-	if len(data) < waveformHeaderSize {
-		return Waveform{}, errors.New("waveform cache truncated")
-	}
-	if string(data[0:4]) != waveformCacheMagic {
-		return Waveform{}, errors.New("invalid waveform cache magic")
+	if len(data) < waveformHeaderSize || string(data[0:4]) != waveformCacheMagic {
+		return Waveform{}, errors.New("invalid waveform cache")
 	}
 	if data[4] != waveformCacheVersion {
 		return Waveform{}, fmt.Errorf("unsupported waveform cache version %d", data[4])
@@ -244,47 +366,24 @@ func LoadWaveformCache(path string) (Waveform, error) {
 	}
 	peaks := make([]uint8, count)
 	copy(peaks, data[waveformHeaderSize:])
-	return Waveform{
-		Path:     path,
-		Peaks:    peaks,
-		HasAudio: data[5]&1 != 0,
-	}, nil
+	return Waveform{Path: path, Peaks: peaks, HasAudio: data[5]&1 != 0}, nil
 }
 
 // ExtractWaveform generates (or reuses) a cached waveform peak file at destPath.
-func ExtractWaveform(
-	ctx context.Context,
-	ffmpegPath, videoPath, destPath string,
-	duration time.Duration,
-	bucketCount int,
-) (Waveform, error) {
-	if strings.TrimSpace(ffmpegPath) == "" {
-		return Waveform{}, errors.New("ffmpeg executable is not configured")
+func ExtractWaveform(ctx context.Context, ffmpegPath, videoPath, destPath string, duration time.Duration, bucketCount int) (Waveform, error) {
+	if strings.TrimSpace(ffmpegPath) == "" || strings.TrimSpace(destPath) == "" || duration <= 0 || bucketCount <= 0 {
+		return Waveform{}, errors.New("invalid waveform extraction parameters")
 	}
-	if strings.TrimSpace(destPath) == "" {
-		return Waveform{}, errors.New("waveform destination path is empty")
-	}
-	if duration <= 0 {
-		return Waveform{}, errors.New("waveform duration must be positive")
-	}
-	if bucketCount <= 0 {
-		return Waveform{}, errors.New("waveform bucket count must be positive")
-	}
-
 	if cached, err := LoadWaveformCache(destPath); err == nil && len(cached.Peaks) == bucketCount {
 		return cached, nil
 	}
-
 	absVideo := videoPath
 	if abs, err := filepath.Abs(videoPath); err == nil {
 		absVideo = abs
 	}
-
-	args := BuildWaveformArgs(absVideo)
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
+	cmd := exec.CommandContext(runCtx, ffmpegPath, BuildWaveformArgs(absVideo)...)
 	configureBackgroundCmd(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -292,25 +391,18 @@ func ExtractWaveform(
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-
 	if err := cmd.Start(); err != nil {
 		return Waveform{}, fmt.Errorf("start ffmpeg waveform: %w", err)
 	}
-
 	peaks, anySample, parseErr := ParseWaveformPCM(stdout, duration, bucketCount)
 	waitErr := cmd.Wait()
-
 	if runCtx.Err() != nil {
 		return Waveform{}, runCtx.Err()
 	}
 	if waitErr != nil {
 		errLower := strings.ToLower(stderr.String())
-		if isNoAudioStreamError(errLower) {
-			silent := Waveform{
-				Path:     destPath,
-				Peaks:    make([]uint8, bucketCount),
-				HasAudio: false,
-			}
+		if strings.Contains(errLower, "does not contain any stream") || strings.Contains(errLower, "matches no streams") {
+			silent := Waveform{Path: destPath, Peaks: make([]uint8, bucketCount)}
 			if saveErr := SaveWaveformCache(destPath, silent); saveErr != nil {
 				return Waveform{}, saveErr
 			}
@@ -321,30 +413,15 @@ func ExtractWaveform(
 	if parseErr != nil {
 		return Waveform{}, fmt.Errorf("parse waveform pcm: %w", parseErr)
 	}
-
-	wf := Waveform{
-		Path:     destPath,
-		Peaks:    peaks,
-		HasAudio: anySample,
-	}
+	wf := Waveform{Path: destPath, Peaks: peaks, HasAudio: anySample}
 	if err := SaveWaveformCache(destPath, wf); err != nil {
 		return Waveform{}, err
 	}
 	return wf, nil
 }
 
-func isNoAudioStreamError(stderrLower string) bool {
-	return strings.Contains(stderrLower, "does not contain any stream") ||
-		strings.Contains(stderrLower, "matches no streams")
-}
-
 // WaveformExtractFunc extracts audio waveform peaks and returns the cached Waveform.
-type WaveformExtractFunc func(
-	ctx context.Context,
-	ffmpegPath, videoPath, destPath string,
-	duration time.Duration,
-	bucketCount int,
-) (Waveform, error)
+type WaveformExtractFunc func(ctx context.Context, ffmpegPath, videoPath, destPath string, duration time.Duration, bucketCount int) (Waveform, error)
 
 // WaveformManagerOptions configures a bounded background WaveformManager.
 type WaveformManagerOptions struct {
@@ -355,265 +432,61 @@ type WaveformManagerOptions struct {
 	OnReady     func(videoPath string, wf Waveform)
 }
 
-type waveformEntryState uint8
-
-const (
-	wavePending waveformEntryState = iota
-	waveReady
-	waveFailed
-)
-
-type waveformEntry struct {
-	state waveformEntryState
-	wf    Waveform
-	epoch uint64
-}
-
-type waveformJob struct {
-	key         string
-	videoPath   string
+type waveformSpec struct {
 	duration    time.Duration
 	bucketCount int
-	epoch       uint64
 }
 
-// WaveformManager asynchronously extracts and caches clip audio waveforms off the UI rendering thread.
+// WaveformManager asynchronously extracts and caches clip audio waveforms off the UI thread.
 type WaveformManager struct {
-	opts WaveformManagerOptions
-
-	rootCtx    context.Context
-	rootCancel context.CancelFunc
-
-	mu      sync.Mutex
-	cond    *sync.Cond
-	closed  bool
-	epoch   uint64
-	entries map[string]waveformEntry
-	queue   []waveformJob
-	wg      sync.WaitGroup
+	pool *asyncMediaPool[Waveform, waveformSpec]
 }
 
 // NewWaveformManager creates and starts a bounded background waveform extraction pool.
 func NewWaveformManager(opts WaveformManagerOptions) *WaveformManager {
-	if opts.Workers <= 0 {
-		opts.Workers = 2
+	extractFn := opts.ExtractFunc
+	if extractFn == nil {
+		extractFn = ExtractWaveform
 	}
-	if opts.ExtractFunc == nil {
-		opts.ExtractFunc = ExtractWaveform
+	return &WaveformManager{
+		pool: newAsyncMediaPool(
+			opts.CacheDir, opts.Workers, opts.GetBinaries, opts.OnReady,
+			func(ctx context.Context, ffmpegPath, videoPath string, info os.FileInfo, spec waveformSpec) (Waveform, bool) {
+				destPath := WaveformCachePath(opts.CacheDir, videoPath, info.ModTime().Unix(), info.Size(), spec.bucketCount)
+				wf, err := extractFn(ctx, ffmpegPath, videoPath, destPath, spec.duration, spec.bucketCount)
+				if err != nil || len(wf.Peaks) == 0 {
+					return Waveform{}, false
+				}
+				if wf.Path == "" {
+					wf.Path = destPath
+				}
+				return wf, true
+			},
+			func(wf Waveform) string { return wf.Path },
+		),
 	}
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	m := &WaveformManager{
-		opts:       opts,
-		rootCtx:    rootCtx,
-		rootCancel: rootCancel,
-		entries:    make(map[string]waveformEntry),
-	}
-	m.cond = sync.NewCond(&m.mu)
-
-	for range opts.Workers {
-		m.wg.Add(1)
-		go m.workerLoop()
-	}
-	return m
 }
 
-// Request returns a ready Waveform immediately if cached in memory; otherwise it enqueues
-// background extraction once and returns false without blocking.
+// Request returns a ready Waveform immediately if cached; otherwise enqueues background extraction once.
 func (m *WaveformManager) Request(videoPath string, duration time.Duration) (Waveform, bool) {
-	if strings.TrimSpace(videoPath) == "" || duration <= 0 || m.opts.CacheDir == "" {
-		return Waveform{}, false
-	}
 	buckets := WaveformBucketCount(duration)
 	if buckets <= 0 {
 		return Waveform{}, false
 	}
-	key := NormalizePathKey(videoPath)
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return Waveform{}, false
-	}
-	if entry, exists := m.entries[key]; exists {
-		m.mu.Unlock()
-		if entry.state == waveReady {
-			return entry.wf, true
-		}
-		return Waveform{}, false
-	}
-
-	epoch := m.epoch
-	m.entries[key] = waveformEntry{state: wavePending, epoch: epoch}
-	m.queue = append(m.queue, waveformJob{
-		key:         key,
-		videoPath:   videoPath,
-		duration:    duration,
-		bucketCount: buckets,
-		epoch:       epoch,
-	})
-	m.cond.Signal()
-	m.mu.Unlock()
-	return Waveform{}, false
+	wf, st := m.pool.request(videoPath, waveformSpec{duration: duration, bucketCount: buckets}, false)
+	return wf, st == cacheEntryReady
 }
 
 // ActiveCachePaths returns all generated waveform cache file paths currently known in memory.
-func (m *WaveformManager) ActiveCachePaths() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *WaveformManager) ActiveCachePaths() []string { return m.pool.activeCachePaths() }
 
-	paths := make([]string, 0, len(m.entries))
-	for _, entry := range m.entries {
-		if entry.state == waveReady && entry.wf.Path != "" {
-			paths = append(paths, entry.wf.Path)
-		}
-	}
-	return paths
-}
-
-// InvalidatePath drops the cached entry for videoPath so future Requests re-extract,
-// returning the previously cached disk path if one existed.
+// InvalidatePath drops the cached entry for videoPath, returning the previously cached disk path.
 func (m *WaveformManager) InvalidatePath(videoPath string) string {
-	if strings.TrimSpace(videoPath) == "" {
-		return ""
-	}
-	key := NormalizePathKey(videoPath)
-	m.mu.Lock()
-	var prev string
-	if entry, ok := m.entries[key]; ok {
-		prev = entry.wf.Path
-	}
-	delete(m.entries, key)
-	m.mu.Unlock()
-	return prev
+	return m.pool.invalidatePath(videoPath)
 }
 
 // Reset clears all cached and pending in-memory waveform entries.
-func (m *WaveformManager) Reset() {
-	m.mu.Lock()
-	m.epoch++
-	clear(m.entries)
-	m.queue = nil
-	m.mu.Unlock()
-}
+func (m *WaveformManager) Reset() { m.pool.reset() }
 
 // Close cancels background extraction workers and waits for clean shutdown.
-func (m *WaveformManager) Close() {
-	m.rootCancel()
-
-	m.mu.Lock()
-	m.closed = true
-	m.queue = nil
-	m.cond.Broadcast()
-	m.mu.Unlock()
-
-	m.wg.Wait()
-}
-
-func (m *WaveformManager) workerLoop() {
-	defer m.wg.Done()
-
-	for {
-		m.mu.Lock()
-		for !m.closed && len(m.queue) == 0 {
-			m.cond.Wait()
-		}
-		if m.closed {
-			m.mu.Unlock()
-			return
-		}
-		job := m.queue[0]
-		m.queue = m.queue[1:]
-		m.mu.Unlock()
-
-		m.processJob(job)
-	}
-}
-
-func (m *WaveformManager) processJob(job waveformJob) {
-	if m.rootCtx.Err() != nil {
-		return
-	}
-
-	var bins Binaries
-	if m.opts.GetBinaries != nil {
-		bins = m.opts.GetBinaries()
-	}
-	if strings.TrimSpace(bins.FFmpeg) == "" {
-		m.clearPending(job)
-		return
-	}
-
-	info, err := os.Stat(job.videoPath)
-	if err != nil || info.IsDir() {
-		m.markFailed(job)
-		return
-	}
-
-	destPath := WaveformCachePath(
-		m.opts.CacheDir,
-		job.videoPath,
-		info.ModTime().Unix(),
-		info.Size(),
-		job.bucketCount,
-	)
-
-	wf, extractErr := m.opts.ExtractFunc(
-		m.rootCtx,
-		bins.FFmpeg,
-		job.videoPath,
-		destPath,
-		job.duration,
-		job.bucketCount,
-	)
-	if m.rootCtx.Err() != nil {
-		return
-	}
-	if extractErr != nil || len(wf.Peaks) == 0 {
-		m.markFailed(job)
-		return
-	}
-	if wf.Path == "" {
-		wf.Path = destPath
-	}
-
-	m.mu.Lock()
-	if m.closed || m.epoch != job.epoch {
-		m.mu.Unlock()
-		return
-	}
-	if cur, ok := m.entries[job.key]; !ok || cur.epoch != job.epoch {
-		m.mu.Unlock()
-		return
-	}
-	m.entries[job.key] = waveformEntry{
-		state: waveReady,
-		wf:    wf,
-		epoch: job.epoch,
-	}
-	onReady := m.opts.OnReady
-	m.mu.Unlock()
-
-	if onReady != nil {
-		onReady(job.videoPath, wf)
-	}
-}
-
-func (m *WaveformManager) clearPending(job waveformJob) {
-	m.mu.Lock()
-	if !m.closed && m.epoch == job.epoch {
-		if cur, ok := m.entries[job.key]; ok && cur.epoch == job.epoch && cur.state == wavePending {
-			delete(m.entries, job.key)
-		}
-	}
-	m.mu.Unlock()
-}
-
-func (m *WaveformManager) markFailed(job waveformJob) {
-	m.mu.Lock()
-	if !m.closed && m.epoch == job.epoch {
-		if cur, ok := m.entries[job.key]; ok && cur.epoch == job.epoch {
-			m.entries[job.key] = waveformEntry{state: waveFailed, epoch: job.epoch}
-		}
-	}
-	m.mu.Unlock()
-}
+func (m *WaveformManager) Close() { m.pool.close() }

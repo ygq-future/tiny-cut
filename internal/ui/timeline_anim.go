@@ -20,54 +20,44 @@ const (
 
 // TrimHUDState describes the active trim edge overlay state.
 type TrimHUDState struct {
-	Active     bool
-	ClipID     string
-	IsRight    bool
-	SourceTime time.Duration
-	Delta      time.Duration
-	AnchorX    float64
+	Active, IsRight   bool
+	ClipID            string
+	SourceTime, Delta time.Duration
+	AnchorX           float64
 }
 
 type timelineHistoryEntry struct {
-	Before              timeline.Snapshot
-	After               timeline.Snapshot
+	Before, After       timeline.Snapshot
 	RemovedAssets       []media.Asset
 	MediaSelectedBefore []string
 	MediaActiveBefore   string
 }
 
 type clipVisualAnim struct {
-	fromStartSec, toStartSec float64
-	fromDurSec, toDurSec     float64
-	fromYOff, toYOff         float32
-	fromAlpha, toAlpha       float32
-	start                    time.Time
-	dur                      time.Duration
+	fromStartSec, toStartSec, fromDurSec, toDurSec float64
+	fromYOff, toYOff, fromAlpha, toAlpha           float32
+	start                                          time.Time
+	dur                                            time.Duration
 }
 
 func (a clipVisualAnim) eval(now time.Time) (startSec, durSec float64, yOff, alpha float32, done bool) {
-	if a.dur <= 0 || now.IsZero() {
+	if a.dur <= 0 || now.IsZero() || now.Sub(a.start) >= a.dur {
 		return a.toStartSec, a.toDurSec, a.toYOff, a.toAlpha, true
 	}
-	elapsed := now.Sub(a.start)
-	if elapsed >= a.dur {
-		return a.toStartSec, a.toDurSec, a.toYOff, a.toAlpha, true
-	}
-	eased := easeOutCubic(float64(elapsed) / float64(a.dur))
-	startSec = a.fromStartSec + (a.toStartSec-a.fromStartSec)*eased
-	durSec = a.fromDurSec + (a.toDurSec-a.fromDurSec)*eased
-	yOff = a.fromYOff + (a.toYOff-a.fromYOff)*float32(eased)
-	alpha = a.fromAlpha + (a.toAlpha-a.fromAlpha)*float32(eased)
-	return startSec, durSec, yOff, alpha, false
+	e := easeOutCubic(float64(now.Sub(a.start)) / float64(a.dur))
+	return a.fromStartSec + (a.toStartSec-a.fromStartSec)*e,
+		a.fromDurSec + (a.toDurSec-a.fromDurSec)*e,
+		a.fromYOff + (a.toYOff-a.fromYOff)*float32(e),
+		a.fromAlpha + (a.toAlpha-a.fromAlpha)*float32(e),
+		false
 }
 
 type exitingClipAnim struct {
-	clip       timeline.Clip
-	startSec   float64
-	durSec     float64
-	isAltColor bool
-	start      time.Time
-	dur        time.Duration
+	clip             timeline.Clip
+	startSec, durSec float64
+	isAltColor       bool
+	start            time.Time
+	dur              time.Duration
 }
 
 type splitPulseAnim struct {
@@ -84,13 +74,10 @@ type splitClickState struct {
 }
 
 type timelineContextMenuState struct {
-	open       bool
-	localX     float32
-	localY     float32
-	hasSplit   bool
-	split      timeline.SplitPoint
-	hasClip    bool
-	timelineAt time.Duration
+	open, hasSplit, hasClip bool
+	localX, localY          float32
+	split                   timeline.SplitPoint
+	timelineAt              time.Duration
 }
 
 type trimEdge uint8
@@ -102,59 +89,41 @@ const (
 )
 
 type trimDragState struct {
-	active     bool
-	clipID     string
-	edge       trimEdge
-	origDur    time.Duration
-	sourceDur  time.Duration
-	pps        float64
-	anchorX    float64
-	origIn     time.Duration
-	origOut    time.Duration
-	beforeSnap timeline.Snapshot
-	lastSource time.Duration
-	lastDelta  time.Duration
-	hudAnchorX float64
+	active                              bool
+	clipID                              string
+	edge                                trimEdge
+	origDur, sourceDur, origIn, origOut time.Duration
+	lastSource, lastDelta               time.Duration
+	pps, anchorX, hudAnchorX            float64
+	beforeSnap                          timeline.Snapshot
 }
 
-// minInteractiveTrimDuration enforces a minimum visible pixel width while dragging trim handles
-// so clips can never be collapsed to sub-pixel invisibility at low zoom levels, while never
-// forcibly expanding an existing clip that is already shorter than the visual floor.
 func minInteractiveTrimDuration(pps float64, sourceDur, origDur time.Duration) time.Duration {
 	minDur := timeline.MinClipDuration
 	if pps > 0 {
-		visDur := time.Duration(math.Ceil((timelineTrimMinVisualPx / pps) * float64(time.Second)))
-		if visDur > minDur {
-			minDur = visDur
-		}
+		minDur = max(minDur, time.Duration(math.Ceil((timelineTrimMinVisualPx/pps)*float64(time.Second))))
 	}
-	if origDur > 0 && minDur > origDur {
-		minDur = origDur
+	if origDur > 0 {
+		minDur = min(minDur, origDur)
 	}
-	if sourceDur > 0 && minDur > sourceDur {
-		minDur = sourceDur
+	if sourceDur > 0 {
+		minDur = min(minDur, sourceDur)
 	}
 	return max(minDur, time.Millisecond)
 }
 
 type reorderDragState struct {
-	pending     bool
-	active      bool
-	clipID      string
-	pressX      float64
-	grabOffsetX float64
-	origIndex   int
-	targetSlot  int
-	cursorX     float64
+	pending, active              bool
+	clipID                       string
+	pressX, grabOffsetX, cursorX float64
+	origIndex, targetSlot        int
 }
 
 type floatAnim struct {
-	active bool
-	from   float32
-	to     float32
-	cur    float32
-	start  time.Time
-	dur    time.Duration
+	active        bool
+	from, to, cur float32
+	start         time.Time
+	dur           time.Duration
 }
 
 func (a *floatAnim) setTarget(target float32, now time.Time, dur time.Duration, animate bool) {
@@ -162,36 +131,21 @@ func (a *floatAnim) setTarget(target float32, now time.Time, dur time.Duration, 
 		return
 	}
 	if !animate || now.IsZero() || dur <= 0 {
-		a.active = false
-		a.from = target
-		a.to = target
-		a.cur = target
+		a.active, a.from, a.to, a.cur = false, target, target, target
 		return
 	}
-	a.active = true
-	a.from = a.cur
-	a.to = target
-	a.start = now
-	a.dur = dur
+	a.active, a.from, a.to, a.start, a.dur = true, a.cur, target, now, dur
 }
 
 func (a *floatAnim) step(now time.Time, instant bool) bool {
 	if !a.active {
 		return false
 	}
-	if instant || a.dur <= 0 || now.IsZero() {
-		a.cur = a.to
-		a.active = false
+	if instant || a.dur <= 0 || now.IsZero() || now.Sub(a.start) >= a.dur {
+		a.cur, a.active = a.to, false
 		return false
 	}
-	elapsed := now.Sub(a.start)
-	if elapsed >= a.dur {
-		a.cur = a.to
-		a.active = false
-		return false
-	}
-	eased := float32(easeOutCubic(float64(elapsed) / float64(a.dur)))
-	a.cur = a.from + (a.to-a.from)*eased
+	a.cur = a.from + (a.to-a.from)*float32(easeOutCubic(float64(now.Sub(a.start))/float64(a.dur)))
 	return true
 }
 
@@ -210,8 +164,7 @@ func (s *TimelineState) captureClipVisualPositionsLocked(clips []timeline.Clip, 
 	pos := make(map[string][2]float64, len(clips))
 	for _, c := range clips {
 		if anim, ok := s.clipAnims[c.ID]; ok {
-			startSec, durSec, _, _, done := anim.eval(now)
-			if !done {
+			if startSec, durSec, _, _, done := anim.eval(now); !done {
 				pos[c.ID] = [2]float64{startSec, durSec}
 				continue
 			}
@@ -221,101 +174,50 @@ func (s *TimelineState) captureClipVisualPositionsLocked(clips []timeline.Clip, 
 	return pos
 }
 
-func (s *TimelineState) scheduleClipReflowLocked(
-	prevClips []timeline.Clip,
-	prevPos map[string][2]float64,
-	newClips []timeline.Clip,
-	now time.Time,
-	animate bool,
-) {
+func (s *TimelineState) scheduleClipReflowLocked(prevClips []timeline.Clip, prevPos map[string][2]float64, newClips []timeline.Clip, now time.Time, animate bool) {
 	if !animate || now.IsZero() {
 		clear(s.clipAnims)
 		s.exitingClips = nil
 		return
 	}
-
 	newSet := make(map[string]struct{}, len(newClips))
 	for _, c := range newClips {
 		newSet[c.ID] = struct{}{}
-		toStart := c.TimelineStart.Seconds()
-		toDur := c.Duration().Seconds()
-
+		toStart, toDur := c.TimelineStart.Seconds(), c.Duration().Seconds()
 		if p, ok := prevPos[c.ID]; ok {
 			if math.Abs(p[0]-toStart) > 1e-4 || math.Abs(p[1]-toDur) > 1e-4 {
-				fromY := float32(0)
-				fromA := float32(1)
+				fromY, fromA := float32(0), float32(1)
 				if existing, hasAnim := s.clipAnims[c.ID]; hasAnim {
-					_, _, curY, curA, done := existing.eval(now)
-					if !done {
-						fromY = curY
-						fromA = curA
+					if _, _, curY, curA, done := existing.eval(now); !done {
+						fromY, fromA = curY, curA
 					}
 				}
-				s.clipAnims[c.ID] = clipVisualAnim{
-					fromStartSec: p[0],
-					toStartSec:   toStart,
-					fromDurSec:   p[1],
-					toDurSec:     toDur,
-					fromYOff:     fromY,
-					toYOff:       0,
-					fromAlpha:    fromA,
-					toAlpha:      1,
-					start:        now,
-					dur:          theme.Motion.Standard,
-				}
+				s.clipAnims[c.ID] = clipVisualAnim{p[0], toStart, p[1], toDur, fromY, 0, fromA, 1, now, theme.Motion.Standard}
 			}
 		} else {
-			s.clipAnims[c.ID] = clipVisualAnim{
-				fromStartSec: toStart,
-				toStartSec:   toStart,
-				fromDurSec:   toDur,
-				toDurSec:     toDur,
-				fromYOff:     4,
-				toYOff:       0,
-				fromAlpha:    0,
-				toAlpha:      1,
-				start:        now,
-				dur:          theme.Motion.Fast,
-			}
+			s.clipAnims[c.ID] = clipVisualAnim{toStart, toStart, toDur, toDur, 4, 0, 0, 1, now, theme.Motion.Fast}
 		}
 	}
-
 	for i, pc := range prevClips {
 		if _, kept := newSet[pc.ID]; kept {
 			continue
 		}
 		delete(s.clipAnims, pc.ID)
-		startSec := pc.TimelineStart.Seconds()
-		durSec := pc.Duration().Seconds()
+		startSec, durSec := pc.TimelineStart.Seconds(), pc.Duration().Seconds()
 		if p, ok := prevPos[pc.ID]; ok {
-			startSec = p[0]
-			durSec = p[1]
+			startSec, durSec = p[0], p[1]
 		}
-		s.exitingClips = append(s.exitingClips, exitingClipAnim{
-			clip:       pc,
-			startSec:   startSec,
-			durSec:     durSec,
-			isAltColor: i%2 == 1,
-			start:      now,
-			dur:        theme.Motion.Fast,
-		})
+		s.exitingClips = append(s.exitingClips, exitingClipAnim{pc, startSec, durSec, i%2 == 1, now, theme.Motion.Fast})
 	}
 }
 
-func (s *TimelineState) scheduleReorderMakeWayLocked(
-	clips []timeline.Clip,
-	dragID string,
-	targetSlot int,
-	now time.Time,
-	animate bool,
-) {
+func (s *TimelineState) scheduleReorderMakeWayLocked(clips []timeline.Clip, dragID string, targetSlot int, now time.Time, animate bool) {
 	origIdx := -1
 	var dragClip timeline.Clip
 	others := make([]timeline.Clip, 0, len(clips))
 	for i, c := range clips {
 		if c.ID == dragID {
-			origIdx = i
-			dragClip = c
+			origIdx, dragClip = i, c
 		} else {
 			others = append(others, c)
 		}
@@ -323,82 +225,49 @@ func (s *TimelineState) scheduleReorderMakeWayLocked(
 	if origIdx < 0 {
 		return
 	}
-
 	destIdx := targetSlot
 	if targetSlot > origIdx {
 		destIdx--
 	}
-	if destIdx < 0 {
-		destIdx = 0
-	} else if destIdx > len(others) {
-		destIdx = len(others)
-	}
-
-	preview := make([]timeline.Clip, 0, len(clips))
-	preview = append(preview, others[:destIdx]...)
-	preview = append(preview, dragClip)
-	preview = append(preview, others[destIdx:]...)
+	destIdx = min(max(destIdx, 0), len(others))
 
 	curStartSec := 0.0
-	for _, c := range preview {
+	visit := func(c timeline.Clip) {
 		durSec := c.Duration().Seconds()
 		if c.ID != dragID {
 			curRenderStart := c.TimelineStart.Seconds()
 			if anim, ok := s.clipAnims[c.ID]; ok {
-				rs, _, _, _, done := anim.eval(now)
-				if !done {
+				if rs, _, _, _, done := anim.eval(now); !done {
 					curRenderStart = rs
 				} else {
 					curRenderStart = anim.toStartSec
 				}
 			}
 			if !animate || now.IsZero() {
-				s.clipAnims[c.ID] = clipVisualAnim{
-					fromStartSec: curStartSec,
-					toStartSec:   curStartSec,
-					fromDurSec:   durSec,
-					toDurSec:     durSec,
-					fromYOff:     0,
-					toYOff:       0,
-					fromAlpha:    1,
-					toAlpha:      1,
-					start:        now,
-					dur:          0,
-				}
+				s.clipAnims[c.ID] = clipVisualAnim{curStartSec, curStartSec, durSec, durSec, 0, 0, 1, 1, now, 0}
 			} else if math.Abs(curRenderStart-curStartSec) > 1e-4 {
-				s.clipAnims[c.ID] = clipVisualAnim{
-					fromStartSec: curRenderStart,
-					toStartSec:   curStartSec,
-					fromDurSec:   durSec,
-					toDurSec:     durSec,
-					fromYOff:     0,
-					toYOff:       0,
-					fromAlpha:    1,
-					toAlpha:      1,
-					start:        now,
-					dur:          theme.Motion.Standard,
-				}
+				s.clipAnims[c.ID] = clipVisualAnim{curRenderStart, curStartSec, durSec, durSec, 0, 0, 1, 1, now, theme.Motion.Standard}
 			}
 		}
 		curStartSec += durSec
+	}
+	for _, c := range others[:destIdx] {
+		visit(c)
+	}
+	visit(dragClip)
+	for _, c := range others[destIdx:] {
+		visit(c)
 	}
 }
 
 func (s *TimelineState) stepTimelineAnimations(now time.Time, instant bool) bool {
 	active := s.stepAnimation(now, instant)
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	for id, anim := range s.clipAnims {
-		_, _, _, _, done := anim.eval(now)
-		if instant || done {
+		if _, _, _, _, done := anim.eval(now); instant || done {
 			if s.reorder.active && id != s.reorder.clipID {
-				anim.fromStartSec = anim.toStartSec
-				anim.fromDurSec = anim.toDurSec
-				anim.fromYOff = anim.toYOff
-				anim.fromAlpha = anim.toAlpha
-				anim.dur = 0
+				anim.fromStartSec, anim.fromDurSec, anim.fromYOff, anim.fromAlpha, anim.dur = anim.toStartSec, anim.toDurSec, anim.toYOff, anim.toAlpha, 0
 				s.clipAnims[id] = anim
 			} else {
 				delete(s.clipAnims, id)
@@ -407,7 +276,6 @@ func (s *TimelineState) stepTimelineAnimations(now time.Time, instant bool) bool
 			active = true
 		}
 	}
-
 	if len(s.exitingClips) > 0 {
 		kept := s.exitingClips[:0]
 		for _, ex := range s.exitingClips {
@@ -418,7 +286,6 @@ func (s *TimelineState) stepTimelineAnimations(now time.Time, instant bool) bool
 		}
 		s.exitingClips = kept
 	}
-
 	if s.splitPulse.active {
 		if instant || s.splitPulse.dur <= 0 || now.IsZero() || now.Sub(s.splitPulse.start) >= s.splitPulse.dur {
 			s.splitPulse.active = false
@@ -426,41 +293,18 @@ func (s *TimelineState) stepTimelineAnimations(now time.Time, instant bool) bool
 			active = true
 		}
 	}
-
-	if s.insertLineAnim.step(now, instant) {
-		active = true
+	for _, a := range []*floatAnim{&s.insertLineAnim, &s.trimHUDAnim, &s.trimHoverAnim, &s.reorderLiftAnim, &s.makeWayAnim, &s.splitHoverAnim} {
+		if a.step(now, instant) {
+			active = true
+		}
 	}
-	if s.trimHUDAnim.step(now, instant) {
-		active = true
-	}
-	if s.trimHoverAnim.step(now, instant) {
-		active = true
-	}
-	if s.reorderLiftAnim.step(now, instant) {
-		active = true
-	}
-	if s.makeWayAnim.step(now, instant) {
-		active = true
-	}
-	if s.splitHoverAnim.step(now, instant) {
-		active = true
-	}
-
 	return active
 }
 
-// HasActiveAnimations reports whether any timeline viewport or clip animation is currently running.
 func (s *TimelineState) HasActiveAnimations() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.animActive || len(s.exitingClips) > 0 || s.splitPulse.active {
-		return true
-	}
-	if !s.reorder.active && len(s.clipAnims) > 0 {
-		return true
-	}
-	if s.insertLineAnim.active || s.trimHUDAnim.active || s.trimHoverAnim.active || s.splitHoverAnim.active || s.reorderLiftAnim.active || s.makeWayAnim.active {
-		return true
-	}
-	return false
+	return s.animActive || len(s.exitingClips) > 0 || s.splitPulse.active || (!s.reorder.active && len(s.clipAnims) > 0) ||
+		s.insertLineAnim.active || s.trimHUDAnim.active || s.trimHoverAnim.active ||
+		s.splitHoverAnim.active || s.reorderLiftAnim.active || s.makeWayAnim.active
 }

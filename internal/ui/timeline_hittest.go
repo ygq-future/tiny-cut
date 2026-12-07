@@ -1,46 +1,33 @@
 package ui
 
 import (
-	mygoui "github.com/egoist/mygo/ui"
 	"math"
+	"sort"
 	"time"
+
+	mygoui "github.com/egoist/mygo/ui"
+
 	"tiny-cut/internal/timeline"
 	"tiny-cut/internal/ui/theme"
 )
 
 type trackLaneGeometry struct {
-	rulerH  float32
-	waveTop float32
-	waveH   float32
-	laneTop float32
-	clipH   float32
+	rulerH, waveTop, waveH, laneTop, clipH float32
 }
 
 func computeTrackLaneLayout(r mygoui.Rect) trackLaneGeometry {
 	rulerH := min(theme.Spacing.TimelineRulerHeight, r.H)
 	waveTop := r.Y + rulerH
 	waveH := min(theme.Spacing.TimelineWaveformHeight, max(r.H-rulerH-40, 0))
-	scrollReserve := theme.Spacing.TimelineScrollbarHeight
-	trackAvail := max(r.H-rulerH-waveH-scrollReserve, 0)
-	padTop := theme.Spacing.TimelineTrackPadTop
-	padBottom := theme.Spacing.TimelineTrackPadBottom
-	clipH := clampFloat32(
-		trackAvail-padTop-padBottom,
-		theme.Spacing.TimelineClipMinHeight,
-		theme.Spacing.TimelineClipMaxHeight,
-	)
+	trackAvail := max(r.H-rulerH-waveH-theme.Spacing.TimelineScrollbarHeight, 0)
+	padTop, padBottom := theme.Spacing.TimelineTrackPadTop, theme.Spacing.TimelineTrackPadBottom
+	clipH := clampFloat32(trackAvail-padTop-padBottom, theme.Spacing.TimelineClipMinHeight, theme.Spacing.TimelineClipMaxHeight)
 	if trackAvail < clipH+8 {
 		clipH = max(trackAvail-8, 20)
 	}
 	slack := trackAvail - clipH - padTop - padBottom
 	laneTop := waveTop + waveH + max(padTop+slack*0.5, min(padTop, (trackAvail-clipH)*0.5))
-	return trackLaneGeometry{
-		rulerH:  rulerH,
-		waveTop: waveTop,
-		waveH:   waveH,
-		laneTop: laneTop,
-		clipH:   clipH,
-	}
+	return trackLaneGeometry{rulerH, waveTop, waveH, laneTop, clipH}
 }
 
 func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, waveTop, waveH, laneTop, clipH float32) {
@@ -48,57 +35,75 @@ func computeTrackLaneGeometry(r mygoui.Rect) (rulerH, waveTop, waveH, laneTop, c
 	return g.rulerH, g.waveTop, g.waveH, g.laneTop, g.clipH
 }
 
-func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (int, timeline.Clip, trimEdge, bool) {
-	if y < float64(laneTop) || y > float64(laneTop+clipH) || len(clips) == 0 {
-		return 0, timeline.Clip{}, trimEdgeNone, false
+// visibleClipRange returns the [start, end) slice indices of clips overlapping [rX-pad, rX+rW+pad] in O(log N).
+func visibleClipRange(clips []timeline.Clip, vp timeline.Viewport, rW, pad float64) (int, int) {
+	n := len(clips)
+	if n == 0 {
+		return 0, 0
 	}
-	resolveEdge := func(x0, x1 float64) trimEdge {
-		w := x1 - x0
-		if w < timelineTrimHotzoneMinClipPx {
-			return trimEdgeNone
-		}
-		hz := min(float64(theme.Spacing.TimelineTrimHotzoneWidth), max(w*0.3, 2))
-		if x <= x0+hz {
-			return trimEdgeLeft
-		}
-		if x >= x1-hz {
-			return trimEdgeRight
-		}
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
+	minSec := (vp.ScrollX - pad) / pps
+	maxSec := (vp.ScrollX + rW + pad) / pps
+	lo := sort.Search(n, func(i int) bool { return clips[i].TimelineEnd.Seconds() >= minSec })
+	if lo >= n {
+		return n, n
+	}
+	hi := sort.Search(n, func(i int) bool { return clips[i].TimelineStart.Seconds() > maxSec })
+	return lo, hi
+}
+
+func resolveTrimEdge(x, x0, x1 float64) trimEdge {
+	w := x1 - x0
+	if w < timelineTrimHotzoneMinClipPx {
 		return trimEdgeNone
 	}
-	for i, c := range clips {
-		x0 := vp.TimeToX(c.TimelineStart)
-		x1 := vp.TimeToX(c.TimelineEnd)
+	hz := min(float64(theme.Spacing.TimelineTrimHotzoneWidth), max(w*0.3, 2))
+	if x <= x0+hz {
+		return trimEdgeLeft
+	}
+	if x >= x1-hz {
+		return trimEdgeRight
+	}
+	return trimEdgeNone
+}
+
+func hitTestClip(clips []timeline.Clip, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (int, timeline.Clip, trimEdge, bool) {
+	n := len(clips)
+	if y < float64(laneTop) || y > float64(laneTop+clipH) || n == 0 {
+		return 0, timeline.Clip{}, trimEdgeNone, false
+	}
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
+	targetSec := (x + vp.ScrollX) / pps
+	idx := sort.Search(n, func(i int) bool { return clips[i].TimelineEnd.Seconds() >= targetSec })
+	// Check idx (and idx-1 for exact boundary ties) in O(1).
+	for _, cand := range [2]int{idx - 1, idx} {
+		if cand < 0 || cand >= n {
+			continue
+		}
+		c := clips[cand]
+		x0, x1 := c.TimelineStart.Seconds()*pps-vp.ScrollX, c.TimelineEnd.Seconds()*pps-vp.ScrollX
 		if x >= x0 && x <= x1 {
-			return i, c, resolveEdge(x0, x1), true
+			return cand, c, resolveTrimEdge(x, x0, x1), true
 		}
 	}
 	first := clips[0]
-	firstX0 := vp.TimeToX(first.TimelineStart)
-	firstX1 := vp.TimeToX(first.TimelineEnd)
+	firstX0, firstX1 := first.TimelineStart.Seconds()*pps-vp.ScrollX, first.TimelineEnd.Seconds()*pps-vp.ScrollX
 	if x >= firstX0-2 && x < firstX0 {
-		return 0, first, resolveEdge(firstX0, firstX1), true
+		return 0, first, resolveTrimEdge(x, firstX0, firstX1), true
 	}
-	lastIdx := len(clips) - 1
-	last := clips[lastIdx]
-	lastX0 := vp.TimeToX(last.TimelineStart)
-	lastX1 := vp.TimeToX(last.TimelineEnd)
+	last := clips[n-1]
+	lastX0, lastX1 := last.TimelineStart.Seconds()*pps-vp.ScrollX, last.TimelineEnd.Seconds()*pps-vp.ScrollX
 	if x > lastX1 && x <= lastX1+2 {
-		return lastIdx, last, resolveEdge(lastX0, lastX1), true
+		return n - 1, last, resolveTrimEdge(x, lastX0, lastX1), true
 	}
 	return 0, timeline.Clip{}, trimEdgeNone, false
 }
 
-func splitHandleCenterY(laneTop, clipH float32) float32 {
-	return laneTop + clipH
-}
+func splitHandleCenterY(laneTop, clipH float32) float32 { return laneTop + clipH }
 
 func hitTestSplitHandle(splits []timeline.SplitPoint, vp timeline.Viewport, x, y float64, laneTop, clipH float32) (timeline.SplitPoint, bool) {
-	if clipH <= 0 {
-		return timeline.SplitPoint{}, false
-	}
-	cy := float64(splitHandleCenterY(laneTop, clipH))
-	if y < cy-6 || y > cy+10 {
+	cy := float64(laneTop + clipH)
+	if clipH <= 0 || y < cy-6 || y > cy+10 {
 		return timeline.SplitPoint{}, false
 	}
 	return nearestSplitPoint(splits, vp, x, float64(theme.Spacing.TimelineSplitHitRadius))
@@ -112,35 +117,37 @@ func hitTestSplitSeam(splits []timeline.SplitPoint, vp timeline.Viewport, x, y f
 }
 
 func nearestSplitPoint(splits []timeline.SplitPoint, vp timeline.Viewport, x, hitR float64) (timeline.SplitPoint, bool) {
-	if len(splits) == 0 {
+	n := len(splits)
+	if n == 0 {
 		return timeline.SplitPoint{}, false
 	}
-	var (
-		best     timeline.SplitPoint
-		bestDist float64
-		found    bool
-	)
-	for _, sp := range splits {
-		dist := math.Abs(x - vp.TimeToX(sp.Time))
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
+	targetSec := (x + vp.ScrollX) / pps
+	pos := sort.Search(n, func(i int) bool { return splits[i].Time.Seconds() >= targetSec })
+	var best timeline.SplitPoint
+	bestDist, found := math.Inf(1), false
+	for _, i := range [2]int{pos - 1, pos} {
+		if i < 0 || i >= n {
+			continue
+		}
+		dist := math.Abs(x - (splits[i].Time.Seconds()*pps - vp.ScrollX))
 		if dist <= hitR && (!found || dist < bestDist) {
-			best = sp
-			bestDist = dist
-			found = true
+			best, bestDist, found = splits[i], dist, true
 		}
 	}
 	return best, found
 }
 
 func computeReorderSlot(clips []timeline.Clip, origIndex int, vp timeline.Viewport, draggedCenterX float64) int {
-	destIdx := 0
-	for i, c := range clips {
-		if i == origIndex {
-			continue
-		}
-		mid := (vp.TimeToX(c.TimelineStart) + vp.TimeToX(c.TimelineEnd)) * 0.5
-		if draggedCenterX > mid {
-			destIdx++
-		}
+	pps := timeline.ClampPPS(vp.PixelsPerSecond)
+	targetSec := (draggedCenterX + vp.ScrollX) / pps
+	// Binary search count of clips with midpoint < targetSec, excluding origIndex.
+	pos := sort.Search(len(clips), func(i int) bool {
+		return (clips[i].TimelineStart+clips[i].TimelineEnd).Seconds()*0.5 >= targetSec
+	})
+	destIdx := pos
+	if origIndex >= 0 && origIndex < pos {
+		destIdx--
 	}
 	if destIdx >= origIndex {
 		return destIdx + 1
@@ -153,20 +160,19 @@ func reorderInsertLocalX(clips []timeline.Clip, origIndex, targetSlot int, vp ti
 	if targetSlot > origIndex {
 		destIdx--
 	}
-	boundarySec := 0.0
-	cnt := 0
-	for i, c := range clips {
-		if i == origIndex {
-			continue
+	var boundarySec float64
+	if destIdx > 0 && len(clips) > 0 {
+		switch {
+		case origIndex < 0 || origIndex >= len(clips):
+			boundarySec = clips[min(destIdx, len(clips))-1].TimelineEnd.Seconds()
+		case destIdx <= origIndex:
+			boundarySec = clips[destIdx-1].TimelineEnd.Seconds()
+		default:
+			endIdx := min(destIdx, len(clips)-1)
+			boundarySec = (clips[endIdx].TimelineEnd - clips[origIndex].Duration()).Seconds()
 		}
-		if cnt >= destIdx {
-			break
-		}
-		boundarySec += c.Duration().Seconds()
-		cnt++
 	}
-	pps := timeline.ClampPPS(vp.PixelsPerSecond)
-	return float32(boundarySec*pps - vp.ScrollX)
+	return float32(boundarySec*timeline.ClampPPS(vp.PixelsPerSecond) - vp.ScrollX)
 }
 
 func scrubEventTime(evTime, fallback time.Time) time.Time {
@@ -186,18 +192,15 @@ func (s *TimelineState) laneGeometry(fallbackVPWidth float64) (laneTop, clipH fl
 
 func (s *TimelineState) trackGeom(fallbackVPWidth float64) (waveTop, laneTop, clipH float32) {
 	s.mu.Lock()
-	laneTop = s.lastLaneTop
-	clipH = s.lastClipH
-	canvasH := s.lastCanvasBounds.H
+	laneTop, clipH, canvasH := s.lastLaneTop, s.lastClipH, s.lastCanvasBounds.H
 	s.mu.Unlock()
-	if clipH <= 0 {
-		geom := computeTrackLaneLayout(mygoui.Rect{W: float32(fallbackVPWidth), H: 140})
-		return geom.waveTop, geom.laneTop, geom.clipH
-	}
 	if canvasH <= 0 {
 		canvasH = 140
 	}
 	geom := computeTrackLaneLayout(mygoui.Rect{W: float32(fallbackVPWidth), H: canvasH})
+	if clipH <= 0 {
+		return geom.waveTop, geom.laneTop, geom.clipH
+	}
 	return geom.waveTop, laneTop, clipH
 }
 

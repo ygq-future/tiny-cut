@@ -13,15 +13,10 @@ import (
 )
 
 type wavePathCacheKey struct {
-	path       string
-	sourceIn   time.Duration
-	sourceDur  time.Duration
-	rawX0Bits  uint32
-	drawX0Bits uint32
-	drawX1Bits uint32
-	waveTop    uint32
-	waveH      uint32
-	ppsBits    uint64
+	path                                              string
+	sourceIn, sourceDur                               time.Duration
+	rawX0Bits, drawX0Bits, drawX1Bits, waveTop, waveH uint32
+	ppsBits                                           uint64
 }
 
 type headerFitCacheKey struct {
@@ -37,17 +32,11 @@ type timelineMediaCacheOptions struct {
 	OnInvalidate     func()
 }
 
-// timelineMediaCache owns timeline filmstrip/waveform extraction managers,
-// async GPU strip bitmap decoding and fade state, and main-thread geometry caches.
 type timelineMediaCache struct {
-	filmstrips *media.FilmstripManager
-	waveforms  *media.WaveformManager
-
-	stripCache *asyncBitmapCache
-
-	mediaAssetEpoch atomic.Uint64
-
-	// Main-thread-only geometry caches paired with timeline-static-layer.Cache().
+	filmstrips       *media.FilmstripManager
+	waveforms        *media.WaveformManager
+	stripCache       *asyncBitmapCache
+	mediaAssetEpoch  atomic.Uint64
 	wavePathCache    map[wavePathCacheKey][]*mygoui.Path
 	waveCacheEpoch   uint64
 	wavePathRebuilds atomic.Uint64
@@ -61,51 +50,32 @@ func newTimelineMediaCache(opts timelineMediaCacheOptions) *timelineMediaCache {
 		}
 	}
 	c := &timelineMediaCache{
-		stripCache: newAsyncBitmapCache(asyncBitmapCacheOptions{
-			MaxConcurrent: 1,
-			Decode:        mygoui.DecodeBitmap,
-			OnReady:       invalidate,
-		}),
+		stripCache: newAsyncBitmapCache(asyncBitmapCacheOptions{MaxConcurrent: 1, Decode: mygoui.DecodeBitmap, OnReady: invalidate}),
 	}
 	c.filmstrips = media.NewFilmstripManager(media.FilmstripManagerOptions{
-		CacheDir:    opts.CacheDir,
-		Workers:     2,
-		GetBinaries: opts.GetBinaries,
-		ExtractFunc: opts.FilmstripExtract,
-		OnReady: func(_ string, strip media.Filmstrip) {
-			// Prefetch the JPEG bitmap off-thread before invalidating the UI so
-			// RenderTimeline rebuilds once when the bitmap is ready to paint,
-			// without bumping mediaAssetEpoch (keeping waveform paths cached).
-			c.stripCache.Prefetch(strip.Path)
-		},
+		CacheDir: opts.CacheDir, Workers: 2, GetBinaries: opts.GetBinaries, ExtractFunc: opts.FilmstripExtract,
+		OnReady: func(_ string, strip media.Filmstrip) { c.stripCache.Prefetch(strip.Path) },
 	})
 	c.waveforms = media.NewWaveformManager(media.WaveformManagerOptions{
-		CacheDir:    opts.CacheDir,
-		Workers:     2,
-		GetBinaries: opts.GetBinaries,
-		ExtractFunc: opts.WaveformExtract,
-		OnReady: func(_ string, _ media.Waveform) {
-			// Pending waveforms never enter wavePathCache, so ready completions
-			// do not need to wipe already-cached waveform paths.
-			invalidate()
-		},
+		CacheDir: opts.CacheDir, Workers: 2, GetBinaries: opts.GetBinaries, ExtractFunc: opts.WaveformExtract,
+		OnReady: func(_ string, _ media.Waveform) { invalidate() },
 	})
 	return c
 }
 
-func (c *timelineMediaCache) HasFilmstrips() bool {
-	return c != nil && c.filmstrips != nil
-}
-
-func (c *timelineMediaCache) HasWaveforms() bool {
-	return c != nil && c.waveforms != nil
-}
-
+func (c *timelineMediaCache) HasFilmstrips() bool { return c != nil && c.filmstrips != nil }
+func (c *timelineMediaCache) HasWaveforms() bool  { return c != nil && c.waveforms != nil }
 func (c *timelineMediaCache) ActiveFilmstripPaths() []string {
 	if c == nil || c.filmstrips == nil {
 		return nil
 	}
 	return c.filmstrips.ActiveCachePaths()
+}
+func (c *timelineMediaCache) ActiveWaveformPaths() []string {
+	if c == nil || c.waveforms == nil {
+		return nil
+	}
+	return c.waveforms.ActiveCachePaths()
 }
 
 func (c *timelineMediaCache) InvalidateFilmstrip(videoPath string) {
@@ -113,8 +83,8 @@ func (c *timelineMediaCache) InvalidateFilmstrip(videoPath string) {
 		return
 	}
 	if c.filmstrips != nil {
-		if prevStripPath := c.filmstrips.InvalidatePath(videoPath); prevStripPath != "" {
-			c.stripCache.Invalidate(prevStripPath)
+		if prev := c.filmstrips.InvalidatePath(videoPath); prev != "" {
+			c.stripCache.Invalidate(prev)
 		}
 	}
 	c.mediaAssetEpoch.Add(1)
@@ -129,13 +99,6 @@ func (c *timelineMediaCache) ResetFilmstripCache() {
 		c.filmstrips.Reset()
 	}
 	c.mediaAssetEpoch.Add(1)
-}
-
-func (c *timelineMediaCache) ActiveWaveformPaths() []string {
-	if c == nil || c.waveforms == nil {
-		return nil
-	}
-	return c.waveforms.ActiveCachePaths()
 }
 
 func (c *timelineMediaCache) InvalidateWaveform(videoPath string) {
@@ -178,7 +141,7 @@ func (c *timelineMediaCache) RequestFilmstrip(videoPath string, dur time.Duratio
 	return c.filmstrips.RequestStatus(videoPath, dur)
 }
 
-func (c *timelineMediaCache) GetOrDecodeStrip(stripPath string, services mygoui.Services) (bmp *mygoui.Bitmap, failed bool) {
+func (c *timelineMediaCache) GetOrDecodeStrip(stripPath string, services mygoui.Services) (*mygoui.Bitmap, bool) {
 	if c == nil {
 		return nil, false
 	}
@@ -194,10 +157,7 @@ func (c *timelineMediaCache) StripFadeState(stripPath string) (hasBmp, failed, h
 }
 
 func (c *timelineMediaCache) HasDecodedFilmstrip(stripPath string) bool {
-	if c == nil {
-		return false
-	}
-	hasBmp, _, _, _ := c.stripCache.State(stripPath)
+	hasBmp, _, _ := c.StripFadeState(stripPath)
 	return hasBmp
 }
 
@@ -216,10 +176,9 @@ func (c *timelineMediaCache) FilmstripFadeAlpha(stripPath string, now time.Time,
 }
 
 func (c *timelineMediaCache) MarkFilmstripFadeStart(stripPath string, now time.Time, instant bool) {
-	if c == nil {
-		return
+	if c != nil {
+		c.stripCache.MarkFadeStart(stripPath, now, instant)
 	}
-	c.stripCache.MarkFadeStart(stripPath, now, instant)
 }
 
 func (c *timelineMediaCache) WaveformPathRebuilds() uint64 {
@@ -229,13 +188,7 @@ func (c *timelineMediaCache) WaveformPathRebuilds() uint64 {
 	return c.wavePathRebuilds.Load()
 }
 
-func (c *timelineMediaCache) WaveformPaths(
-	videoPath string,
-	assetDur time.Duration,
-	clip timeline.Clip,
-	rawX0, drawX0, drawX1, waveTop, waveH float32,
-	pps float64,
-) []*mygoui.Path {
+func (c *timelineMediaCache) WaveformPaths(videoPath string, assetDur time.Duration, clip timeline.Clip, rawX0, drawX0, drawX1, waveTop, waveH float32, pps float64) []*mygoui.Path {
 	if c == nil || c.waveforms == nil {
 		return nil
 	}
@@ -243,112 +196,79 @@ func (c *timelineMediaCache) WaveformPaths(
 	if !ready || !wf.HasAudio || len(wf.Peaks) == 0 {
 		return nil
 	}
-
-	nPeaks := len(wf.Peaks)
-	srcDurSec := clip.SourceDuration.Seconds()
-	span := drawX1 - drawX0
+	srcDurSec, span := clip.SourceDuration.Seconds(), drawX1-drawX0
 	if srcDurSec <= 0 || span <= 0.5 {
 		return nil
 	}
-
 	epoch := c.mediaAssetEpoch.Load()
 	if c.wavePathCache == nil || c.waveCacheEpoch != epoch || len(c.wavePathCache) > 256 {
-		c.wavePathCache = make(map[wavePathCacheKey][]*mygoui.Path)
-		c.waveCacheEpoch = epoch
+		c.wavePathCache, c.waveCacheEpoch = make(map[wavePathCacheKey][]*mygoui.Path), epoch
 	}
-	cacheKey := wavePathCacheKey{
-		path:       videoPath,
-		sourceIn:   clip.SourceIn,
-		sourceDur:  clip.SourceDuration,
-		rawX0Bits:  math.Float32bits(rawX0),
-		drawX0Bits: math.Float32bits(drawX0),
-		drawX1Bits: math.Float32bits(drawX1),
-		waveTop:    math.Float32bits(waveTop),
-		waveH:      math.Float32bits(waveH),
-		ppsBits:    math.Float64bits(pps),
+	key := wavePathCacheKey{
+		videoPath, clip.SourceIn, clip.SourceDuration,
+		math.Float32bits(rawX0), math.Float32bits(drawX0), math.Float32bits(drawX1),
+		math.Float32bits(waveTop), math.Float32bits(waveH), math.Float64bits(pps),
 	}
-	if paths, hit := c.wavePathCache[cacheKey]; hit {
+	if paths, hit := c.wavePathCache[key]; hit {
 		return paths
 	}
 
+	nPeaks := len(wf.Peaks)
 	maxH := max(waveH-1, 1.0)
 	const stepPx = float32(2.0)
-	type wavePt struct {
-		x   float32
-		amp float32
-	}
+	type wavePt struct{ x, amp float32 }
 	pts := make([]wavePt, 0, int(span/stepPx)+2)
-
+	scale := float64(nPeaks) / (srcDurSec * pps)
+	basePeak := (clip.SourceIn.Seconds() / srcDurSec) * float64(nPeaks)
+	maxIdx := float64(nPeaks - 1)
 	sampleAt := func(x0, x1 float32) float32 {
-		t0 := clip.SourceIn.Seconds() + float64(x0-rawX0)/pps
-		t1 := clip.SourceIn.Seconds() + float64(x1-rawX0)/pps
-		f0 := min(max((t0/srcDurSec)*float64(nPeaks), 0), float64(nPeaks-1))
-		f1 := min(max((t1/srcDurSec)*float64(nPeaks), f0), float64(nPeaks-1))
-		b0 := int(f0)
-		b1 := int(f1)
+		f0 := min(max(basePeak+float64(x0-rawX0)*scale, 0), maxIdx)
+		f1 := min(max(basePeak+float64(x1-rawX0)*scale, f0), maxIdx)
+		b0, b1 := int(f0), int(f1)
 		var norm float64
 		if b1 > b0 {
-			var maxPeak uint8
+			var mp uint8
 			for b := b0; b <= b1; b++ {
-				if wf.Peaks[b] > maxPeak {
-					maxPeak = wf.Peaks[b]
-				}
+				mp = max(mp, wf.Peaks[b])
 			}
-			norm = float64(maxPeak) / 255.0
+			norm = float64(mp) / 255.0
 		} else {
-			frac := f0 - float64(b0)
 			v0 := float64(wf.Peaks[b0])
-			v1 := float64(wf.Peaks[min(b0+1, nPeaks-1)])
-			norm = (v0 + (v1-v0)*frac) / 255.0
+			norm = (v0 + (float64(wf.Peaks[min(b0+1, nPeaks-1)])-v0)*(f0-float64(b0))) / 255.0
 		}
 		return float32(norm) * maxH
 	}
-
 	for x := drawX0; x < drawX1-0.5; x += stepPx {
-		nx := min(x+stepPx, drawX1)
-		pts = append(pts, wavePt{x: x, amp: sampleAt(x, nx)})
+		pts = append(pts, wavePt{x, sampleAt(x, min(x+stepPx, drawX1))})
 	}
 	lastAmp := sampleAt(max(drawX1-stepPx, drawX0), drawX1)
 	if len(pts) == 0 {
-		pts = append(pts, wavePt{x: drawX0, amp: lastAmp}, wavePt{x: drawX1, amp: lastAmp})
+		pts = append(pts, wavePt{drawX0, lastAmp}, wavePt{drawX1, lastAmp})
 	} else {
-		pts = append(pts, wavePt{x: drawX1, amp: lastAmp})
+		pts = append(pts, wavePt{drawX1, lastAmp})
 	}
 
 	var paths []*mygoui.Path
-	const minDrawAmp = float32(0.4)
 	for i := 0; i < len(pts); {
-		if pts[i].amp < minDrawAmp {
+		if pts[i].amp < 0.4 {
 			i++
 			continue
 		}
-		start := i
-		end := i
-		for end+1 < len(pts) && pts[end+1].amp >= minDrawAmp {
+		start, end := i, i
+		for end+1 < len(pts) && pts[end+1].amp >= 0.4 {
 			end++
 		}
-
 		path := &mygoui.Path{}
-		if start > 0 {
-			path.MoveTo(pts[start-1].x, waveTop)
-		} else {
-			path.MoveTo(pts[start].x, waveTop)
-		}
+		path.MoveTo(pts[max(start-1, 0)].x, waveTop)
 		for k := start; k <= end; k++ {
 			path.LineTo(pts[k].x, waveTop+max(pts[k].amp, 0.8))
 		}
-		if end+1 < len(pts) {
-			path.LineTo(pts[end+1].x, waveTop)
-		} else {
-			path.LineTo(pts[end].x, waveTop)
-		}
+		path.LineTo(pts[min(end+1, len(pts)-1)].x, waveTop)
 		path.Close()
 		paths = append(paths, path)
-
 		i = end + 1
 	}
-
-	c.wavePathCache[cacheKey] = paths
+	c.wavePathCache[key] = paths
 	c.wavePathRebuilds.Add(1)
 	return paths
 }
@@ -363,33 +283,26 @@ func (c *timelineMediaCache) FitHeaderText(p *mygoui.Painter, name string, maxW 
 	if c.headerFitCache == nil || len(c.headerFitCache) > 256 {
 		c.headerFitCache = make(map[headerFitCacheKey]string)
 	}
-	fitKey := headerFitCacheKey{name: name, maxWInt: int32(math.Round(float64(maxW)))}
-	if fitted, ok := c.headerFitCache[fitKey]; ok {
+	key := headerFitCacheKey{name, int32(math.Round(float64(maxW)))}
+	if fitted, ok := c.headerFitCache[key]; ok {
 		return fitted
 	}
 	fitted := fitTextToWidth(p, name, maxW, theme.Typography.SizeXS, theme.Typography.WeightMedium)
-	c.headerFitCache[fitKey] = fitted
+	c.headerFitCache[key] = fitted
 	return fitted
 }
 
 func fitTextToWidth(p *mygoui.Painter, text string, maxW, size float32, weight int) string {
-	span := mygoui.Span{Text: text, Size: size, Weight: weight}
-	if w, _ := p.MeasureText(0, span); w <= maxW {
+	if w, _ := p.MeasureText(0, mygoui.Span{Text: text, Size: size, Weight: weight}); w <= maxW {
 		return text
 	}
 	runes := []rune(text)
-	lo, hi := 0, len(runes)
-	best := ""
+	lo, hi, best := 1, len(runes), ""
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		if mid == 0 {
-			lo = mid + 1
-			continue
-		}
 		cand := string(runes[:mid]) + "…"
 		if w, _ := p.MeasureText(0, mygoui.Span{Text: cand, Size: size, Weight: weight}); w <= maxW {
-			best = cand
-			lo = mid + 1
+			best, lo = cand, mid+1
 		} else {
 			hi = mid - 1
 		}

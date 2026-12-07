@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"math"
+	"sort"
 	"time"
 )
 
@@ -18,34 +19,22 @@ const (
 
 // Viewport maps between timeline durations and horizontal canvas DIP coordinates.
 type Viewport struct {
+	Width           float64
 	PixelsPerSecond float64
 	ScrollX         float64
-	Width           float64
 }
 
 // NewViewport constructs a Viewport initialized with DefaultPixelsPerSecond.
 func NewViewport(width float64) Viewport {
-	if width < 0 || math.IsNaN(width) || math.IsInf(width, 0) {
-		width = 0
-	}
-	return Viewport{
-		PixelsPerSecond: DefaultPixelsPerSecond,
-		Width:           width,
-	}
+	return Viewport{Width: max(width, 0), PixelsPerSecond: DefaultPixelsPerSecond}
 }
 
 // ClampPPS constrains pps to [MinPixelsPerSecond, MaxPixelsPerSecond].
 func ClampPPS(pps float64) float64 {
-	if math.IsNaN(pps) || math.IsInf(pps, 0) || pps <= 0 {
+	if pps <= 0 || math.IsNaN(pps) || math.IsInf(pps, 0) {
 		return DefaultPixelsPerSecond
 	}
-	if pps < MinPixelsPerSecond {
-		return MinPixelsPerSecond
-	}
-	if pps > MaxPixelsPerSecond {
-		return MaxPixelsPerSecond
-	}
-	return pps
+	return min(max(pps, MinPixelsPerSecond), MaxPixelsPerSecond)
 }
 
 // ContentWidth returns the total pixel width of total at the current zoom level.
@@ -58,27 +47,19 @@ func (v Viewport) ContentWidth(total time.Duration) float64 {
 
 // MaxScrollX returns the maximum valid horizontal scroll offset for total.
 func (v Viewport) MaxScrollX(total time.Duration) float64 {
-	maxX := v.ContentWidth(total) - max(v.Width, 0)
-	if maxX < 0 {
+	if v.Width <= 0 {
 		return 0
 	}
-	return maxX
+	return max(v.ContentWidth(total)-v.Width, 0)
 }
 
 // ClampScroll constrains ScrollX to [0, MaxScrollX(total)].
 func (v *Viewport) ClampScroll(total time.Duration) {
-	v.PixelsPerSecond = ClampPPS(v.PixelsPerSecond)
-	if v.Width < 0 || math.IsNaN(v.Width) || math.IsInf(v.Width, 0) {
-		v.Width = 0
-	}
-	maxX := v.MaxScrollX(total)
-	if math.IsNaN(v.ScrollX) || v.ScrollX < 0 {
+	if math.IsNaN(v.ScrollX) || math.IsInf(v.ScrollX, 0) {
 		v.ScrollX = 0
 		return
 	}
-	if v.ScrollX > maxX {
-		v.ScrollX = maxX
-	}
+	v.ScrollX = min(max(v.ScrollX, 0), v.MaxScrollX(total))
 }
 
 // TimeToX converts a timeline duration to a horizontal offset relative to the viewport left edge.
@@ -88,26 +69,20 @@ func (v Viewport) TimeToX(t time.Duration) float64 {
 
 // XToTime converts a horizontal viewport offset to a non-negative timeline duration.
 func (v Viewport) XToTime(x float64) time.Duration {
-	pps := ClampPPS(v.PixelsPerSecond)
-	sec := (x + v.ScrollX) / pps
+	sec := (x + v.ScrollX) / ClampPPS(v.PixelsPerSecond)
 	if sec <= 0 || math.IsNaN(sec) || math.IsInf(sec, 0) {
 		return 0
 	}
 	return time.Duration(math.Round(sec * float64(time.Second)))
 }
 
-// ZoomAt scales PixelsPerSecond by factor while keeping the timeline timestamp under anchorX fixed,
-// returning the anchored timeline time in seconds.
+// ZoomAt scales PixelsPerSecond by factor while keeping the timeline timestamp under anchorX fixed.
 func (v *Viewport) ZoomAt(anchorX, factor float64, total time.Duration) float64 {
-	oldPPS := ClampPPS(v.PixelsPerSecond)
-	anchorTimeSec := (anchorX + v.ScrollX) / oldPPS
-	if anchorTimeSec < 0 || math.IsNaN(anchorTimeSec) || math.IsInf(anchorTimeSec, 0) {
-		anchorTimeSec = 0
-	}
 	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		factor = 1
 	}
-
+	oldPPS := ClampPPS(v.PixelsPerSecond)
+	anchorTimeSec := max((anchorX+v.ScrollX)/oldPPS, 0)
 	newPPS := ClampPPS(oldPPS * factor)
 	v.PixelsPerSecond = newPPS
 	v.ScrollX = anchorTimeSec*newPPS - anchorX
@@ -149,8 +124,7 @@ func (v *Viewport) FitInitial(total time.Duration) {
 		v.PixelsPerSecond = DefaultPixelsPerSecond
 		return
 	}
-	fitPPS := ClampPPS(v.fitUsableWidth() / total.Seconds())
-	v.PixelsPerSecond = min(fitPPS, DefaultPixelsPerSecond)
+	v.PixelsPerSecond = ClampPPS(min(v.fitUsableWidth()/total.Seconds(), DefaultPixelsPerSecond))
 }
 
 // FocusRange zooms and centers the viewport around [start, start+dur] within total.
@@ -158,10 +132,10 @@ func (v *Viewport) FocusRange(start, dur, total time.Duration) {
 	if dur <= 0 || v.Width <= 0 {
 		return
 	}
-	targetPPS := ClampPPS((v.Width * 0.55) / dur.Seconds())
-	v.PixelsPerSecond = targetPPS
+	newPPS := ClampPPS((v.Width * 0.55) / dur.Seconds())
 	centerSec := start.Seconds() + dur.Seconds()*0.5
-	v.ScrollX = centerSec*targetPPS - v.Width*0.5
+	v.PixelsPerSecond = newPPS
+	v.ScrollX = centerSec*newPPS - v.Width*0.5
 	v.ClampScroll(total)
 }
 
@@ -179,26 +153,15 @@ type rulerStepSpec struct {
 }
 
 var rulerSteps = []rulerStepSpec{
-	{major: 100 * time.Millisecond, subdivision: 2},
-	{major: 200 * time.Millisecond, subdivision: 2},
-	{major: 500 * time.Millisecond, subdivision: 5},
-	{major: 1 * time.Second, subdivision: 5},
-	{major: 2 * time.Second, subdivision: 4},
-	{major: 5 * time.Second, subdivision: 5},
-	{major: 10 * time.Second, subdivision: 5},
-	{major: 15 * time.Second, subdivision: 3},
-	{major: 30 * time.Second, subdivision: 3},
-	{major: 1 * time.Minute, subdivision: 4},
-	{major: 2 * time.Minute, subdivision: 4},
-	{major: 5 * time.Minute, subdivision: 5},
-	{major: 10 * time.Minute, subdivision: 5},
-	{major: 15 * time.Minute, subdivision: 3},
-	{major: 30 * time.Minute, subdivision: 3},
-	{major: 1 * time.Hour, subdivision: 4},
+	{100 * time.Millisecond, 2}, {200 * time.Millisecond, 2}, {500 * time.Millisecond, 5},
+	{1 * time.Second, 5}, {2 * time.Second, 4}, {5 * time.Second, 5},
+	{10 * time.Second, 5}, {15 * time.Second, 3}, {30 * time.Second, 3},
+	{1 * time.Minute, 4}, {2 * time.Minute, 4}, {5 * time.Minute, 5},
+	{10 * time.Minute, 5}, {15 * time.Minute, 3}, {30 * time.Minute, 3},
+	{1 * time.Hour, 4},
 }
 
-// ComputeRulerTicks generates only the visible major and minor ticks for v,
-// ensuring O(viewportWidth) work regardless of total timeline duration.
+// ComputeRulerTicks generates only the visible major and minor ticks for v in O(viewportWidth).
 func ComputeRulerTicks(v Viewport, minMajorPx float64) []RulerTick {
 	if v.Width <= 0 {
 		return nil
@@ -216,36 +179,38 @@ func ComputeRulerTicks(v Viewport, minMajorPx float64) []RulerTick {
 			break
 		}
 	}
-
-	minorStep := spec.major / time.Duration(spec.subdivision)
-	if minorStep <= 0 {
-		minorStep = spec.major
-	}
-
+	minorStep := max(spec.major/time.Duration(spec.subdivision), time.Nanosecond)
 	startTime := v.XToTime(-minMajorPx)
 	endTime := v.XToTime(v.Width + minMajorPx)
 	if endTime < startTime {
 		return nil
 	}
-
 	firstIdx := max(int64(startTime/minorStep), 0)
 	lastIdx := int64(endTime/minorStep) + 1
 	count := max(int(lastIdx-firstIdx+1), 0)
 	ticks := make([]RulerTick, 0, count)
-
+	type labelSpan struct{ tickIdx, start, end int }
+	var stackSpans [64]labelSpan
+	spans := stackSpans[:0]
+	var stackBuf [512]byte
+	labelBuf := stackBuf[:0]
+	minorSec := minorStep.Seconds() * pps
+	scrollX := v.ScrollX
 	for i := firstIdx; i <= lastIdx; i++ {
 		t := time.Duration(i) * minorStep
 		major := i%spec.subdivision == 0
-		label := ""
 		if major {
-			label = FormatRulerLabel(t, spec.major)
+			start := len(labelBuf)
+			labelBuf = appendRulerLabel(labelBuf, t, spec.major)
+			spans = append(spans, labelSpan{len(ticks), start, len(labelBuf)})
 		}
-		ticks = append(ticks, RulerTick{
-			Time:  t,
-			X:     v.TimeToX(t),
-			Major: major,
-			Label: label,
-		})
+		ticks = append(ticks, RulerTick{Time: t, X: float64(i)*minorSec - scrollX, Major: major})
+	}
+	if len(labelBuf) > 0 {
+		allLabels := string(labelBuf)
+		for _, sp := range spans {
+			ticks[sp.tickIdx].Label = allLabels[sp.start:sp.end]
+		}
 	}
 	return ticks
 }
@@ -257,29 +222,22 @@ type InsertSlot struct {
 	X            float64
 }
 
-// ComputeInsertSlot resolves which magnetic boundary index localX snaps to among clips.
+// ComputeInsertSlot resolves which magnetic boundary index localX snaps to among clips in O(log N).
 func ComputeInsertSlot(clips []Clip, v Viewport, localX float64) InsertSlot {
+	pps := ClampPPS(v.PixelsPerSecond)
 	if len(clips) == 0 {
-		return InsertSlot{
-			Index:        0,
-			BoundaryTime: 0,
-			X:            v.TimeToX(0),
-		}
+		return InsertSlot{X: -v.ScrollX}
 	}
-	for i, c := range clips {
-		midX := (v.TimeToX(c.TimelineStart) + v.TimeToX(c.TimelineEnd)) * 0.5
-		if localX < midX {
-			return InsertSlot{
-				Index:        i,
-				BoundaryTime: c.TimelineStart,
-				X:            v.TimeToX(c.TimelineStart),
-			}
-		}
+	// Convert localX to timeline seconds once and binary-search clip midpoints.
+	targetSec := (localX + v.ScrollX) / pps
+	idx := sort.Search(len(clips), func(i int) bool {
+		midSec := (clips[i].TimelineStart + clips[i].TimelineEnd).Seconds() * 0.5
+		return targetSec < midSec
+	})
+	if idx < len(clips) {
+		bt := clips[idx].TimelineStart
+		return InsertSlot{Index: idx, BoundaryTime: bt, X: bt.Seconds()*pps - v.ScrollX}
 	}
-	last := clips[len(clips)-1]
-	return InsertSlot{
-		Index:        len(clips),
-		BoundaryTime: last.TimelineEnd,
-		X:            v.TimeToX(last.TimelineEnd),
-	}
+	bt := clips[len(clips)-1].TimelineEnd
+	return InsertSlot{Index: len(clips), BoundaryTime: bt, X: bt.Seconds()*pps - v.ScrollX}
 }

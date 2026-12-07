@@ -47,19 +47,15 @@ Use this map to jump directly to the owning file before reading code:
 | Timeline Domain | `internal/timeline/timeline.go` | Clips, trim, split/merge, reorder, selection, undo/redo snapshots |
 | Timeline Domain | `internal/timeline/viewport.go` | Pixels-per-second zoom, scroll clamping, coordinate transforms |
 | Timeline State | `internal/ui/timeline.go` | `TimelineState` struct, queries, media cache hooks, render frame snapshot |
-| Timeline State | `internal/ui/timeline_edits.go` | Clip insert/delete/trim/split/merge/reorder, undo/redo, project load |
-| Timeline State | `internal/ui/timeline_viewport.go` | Zoom, scroll, fit toggle, auto-follow, scrub, viewport animations |
-| Timeline Input | `internal/ui/timeline_hittest.go` | Track lane geometry, clip/split hit-testing, reorder slot math, cursor shape |
-| Timeline Input | `internal/ui/timeline_gestures.go` | Canvas pointer down/move/up, wheel scroll/zoom, gesture cancellation |
-| Timeline Input | `internal/ui/timeline_drag_scroll.go` | Media drag-and-drop, edge auto-scroll, horizontal scrollbar gestures |
+| Timeline State | `internal/ui/timeline_edits.go` | Clip edits, undo/redo, project load, viewport zoom/scroll/fit/auto-follow |
+| Timeline Input | `internal/ui/timeline_hittest.go` | Track lane geometry, O(log N) clip/split hit-testing, visible range culling |
+| Timeline Input | `internal/ui/timeline_gestures.go` | Pointer gestures, media drag-and-drop, edge auto-scroll, horizontal scrollbar |
 | Timeline View | `internal/ui/timeline_view.go` | Top-level `RenderTimeline`, toolbar, FPS control, scrollbar |
-| Timeline View | `internal/ui/timeline_view_canvas.go` | Canvas static/dynamic layers, ruler, clip blocks, empty state |
-| Timeline View | `internal/ui/timeline_view_overlays.go` | Trim/floating HUD, split point markers/hover, context menu |
-| Timeline View | `internal/ui/timeline_view_media.go` | Filmstrip tiles, audio half-waveform, clip header badges |
+| Timeline View | `internal/ui/timeline_view_canvas.go` | Canvas static/dynamic layers, ruler, clip blocks, filmstrip, waveform, overlays |
 | Inspector | `internal/ui/inspector.go` | Inspector snapshot collection, pane/header layout, shared card primitives |
 | Inspector | `internal/ui/inspector_cards.go` | Preview, clip, media, export, and shortcut cards + formatters |
 | Shell & Preview | `internal/ui/shell.go`, `shell_view.go` | Top-level app shell state, keyboard shortcuts, layout composition |
-| Shell & Preview | `internal/ui/preview.go` | `ui/video` playback, scrubbing sync, snapshot capture |
+| Shell & Preview | `internal/ui/preview.go`, `preview_deck.go`, `scrub_worker.go` | Playback controller, player deck, >3x fast-forward, video/audio scrub workers |
 | Theme | `internal/ui/theme/theme.go` | Centralized light/dark monochrome palette, typography, spacing, radii |
 
 ## Core Invariants
