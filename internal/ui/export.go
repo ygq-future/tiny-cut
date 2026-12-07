@@ -89,6 +89,7 @@ type ExportState struct {
 	totalDur          time.Duration
 	eligibility       media.LosslessEligibility
 	lossless          bool
+	compress          bool
 	outputPath        string
 	customOutputPath  bool
 	defaultExportDir  string
@@ -101,6 +102,7 @@ type ExportState struct {
 	rawLog            string
 	actionErr         string
 	logExpanded       bool
+	cancelConfirmOpen bool
 	jobSeq            uint64
 	runCancel         context.CancelFunc
 	services          mygoui.Services
@@ -212,6 +214,7 @@ type ExportInlineSnapshot struct {
 	TotalDur         time.Duration
 	Eligibility      media.LosslessEligibility
 	Lossless         bool
+	Compress         bool
 	OutputPath       string
 	PreferredEncoder string
 	Progress         media.ExportProgress
@@ -289,6 +292,7 @@ func (s *ExportState) inlineSnapshotLocked() ExportInlineSnapshot {
 		TotalDur:         s.totalDur,
 		Eligibility:      s.eligibility,
 		Lossless:         s.lossless,
+		Compress:         s.effectiveCompressLocked(),
 		OutputPath:       s.outputPath,
 		PreferredEncoder: s.preferredEncoder,
 		Progress:         s.progress,
@@ -475,6 +479,7 @@ func (s *ExportState) Open() bool {
 	s.rawLog = ""
 	s.actionErr = ""
 	s.logExpanded = false
+	s.cancelConfirmOpen = false
 	s.mu.Unlock()
 
 	s.invalidate()
@@ -524,6 +529,7 @@ func (s *ExportState) SetOutputPath(path string) {
 }
 
 // SetLossless enables or disables fast lossless stream-copy concatenation when eligible.
+// Enabling lossless turns off compression since stream-copy does not re-encode.
 func (s *ExportState) SetLossless(on bool) bool {
 	s.mu.Lock()
 	if s.closed || s.status == ExportRunning {
@@ -536,9 +542,28 @@ func (s *ExportState) SetLossless(on bool) bool {
 		return false
 	}
 	s.lossless = on
+	if on {
+		s.compress = false
+	}
 	s.mu.Unlock()
 	s.invalidate()
 	return true
+}
+
+// SetCompress enables or disables the default compression preset for re-encoded exports.
+// Enabling compression turns off lossless stream-copy mode.
+func (s *ExportState) SetCompress(on bool) {
+	s.mu.Lock()
+	if s.closed || s.status == ExportRunning {
+		s.mu.Unlock()
+		return
+	}
+	s.compress = on
+	if on {
+		s.lossless = false
+	}
+	s.mu.Unlock()
+	s.invalidate()
 }
 
 // TargetFPS returns the project target frame rate active for export (0 = Auto, or 24/30/60).
@@ -648,6 +673,7 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 
 	frozenTLClips := append([]timeline.Clip(nil), s.tlClips...)
 	wantLossless := s.lossless
+	wantCompress := s.compress
 	targetFPS := s.targetFPS
 	origPrefEnc := s.preferredEncoder
 	prefEnc := origPrefEnc
@@ -687,9 +713,11 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 
 	mode := media.ExportModeReencode
 	activeEncoder := prefEnc
+	compress := wantCompress
 	if wantLossless && s.eligibility.Eligible {
 		mode = media.ExportModeLossless
 		activeEncoder = "copy"
+		compress = false
 	}
 	var encoders []string
 	if mode == media.ExportModeReencode && s.preferredEncoder != "" {
@@ -720,6 +748,7 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 	s.rawLog = ""
 	s.actionErr = ""
 	s.logExpanded = false
+	s.cancelConfirmOpen = false
 	s.services = services
 
 	req := media.ExportRequest{
@@ -727,6 +756,7 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 		OutputPath: s.outputPath,
 		Mode:       mode,
 		Target:     s.target,
+		Compress:   compress,
 		FFmpegPath: bins.FFmpeg,
 		Encoders:   encoders,
 	}
@@ -832,16 +862,19 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 			freshElig := media.CheckLosslessEligibilityForTarget(freshClips, targetFPS)
 			freshMode := media.ExportModeReencode
 			freshEnc := prefEnc
+			freshCompress := wantCompress
 			var freshEncoders []string
 			if wantLossless && freshElig.Eligible {
 				freshMode = media.ExportModeLossless
 				freshEnc = "copy"
+				freshCompress = false
 			} else if origPrefEnc != "" {
 				freshEncoders = []string{origPrefEnc}
 			}
 			req.Clips = freshClips
 			req.Target = freshTarget
 			req.Mode = freshMode
+			req.Compress = freshCompress
 			req.Encoders = freshEncoders
 
 			s.mu.Lock()
@@ -901,6 +934,7 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 		s.stage = ExportStageExport
 		s.prepDone = 0
 		s.prepTotal = 0
+		s.cancelConfirmOpen = false
 
 		if err == nil {
 			s.status = ExportDone
@@ -956,14 +990,54 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 	return true
 }
 
+// CancelConfirmOpen reports whether the stop-export confirmation modal is currently visible.
+func (s *ExportState) CancelConfirmOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cancelConfirmOpen
+}
+
+// RequestCancel opens the confirmation dialog before stopping an active export job.
+func (s *ExportState) RequestCancel() {
+	s.mu.Lock()
+	if s.closed || s.status != ExportRunning {
+		s.mu.Unlock()
+		return
+	}
+	s.cancelConfirmOpen = true
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+// DismissCancelConfirm closes the stop-export confirmation dialog without interrupting the export.
+func (s *ExportState) DismissCancelConfirm() {
+	s.mu.Lock()
+	changed := s.cancelConfirmOpen
+	s.cancelConfirmOpen = false
+	s.mu.Unlock()
+	if changed {
+		s.invalidate()
+	}
+}
+
+// ConfirmCancel closes the confirmation dialog and cancels the active export job.
+func (s *ExportState) ConfirmCancel() {
+	s.Cancel()
+}
+
 // Cancel stops an active export job and triggers temporary artifact cleanup.
 func (s *ExportState) Cancel() {
 	s.mu.Lock()
 	var cancel context.CancelFunc
+	changed := s.cancelConfirmOpen
+	s.cancelConfirmOpen = false
 	if s.status == ExportRunning {
 		cancel = s.runCancel
 	}
 	s.mu.Unlock()
+	if changed {
+		s.invalidate()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -975,6 +1049,7 @@ func (s *ExportState) Close() {
 	alreadyClosed := s.closed
 	s.closed = true
 	cancel := s.runCancel
+	s.cancelConfirmOpen = false
 	s.mu.Unlock()
 
 	if !alreadyClosed {
@@ -1077,6 +1152,17 @@ func (s *ExportState) LosslessEnabled() bool {
 	return s.lossless
 }
 
+// CompressEnabled reports whether compressed export mode is selected.
+func (s *ExportState) CompressEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveCompressLocked()
+}
+
+func (s *ExportState) effectiveCompressLocked() bool {
+	return s.compress && (!s.lossless || !s.eligibility.Eligible)
+}
+
 // OutputPath returns the configured destination MP4 path.
 func (s *ExportState) OutputPath() string {
 	s.mu.Lock()
@@ -1168,6 +1254,7 @@ type exportModalSnapshot struct {
 	totalDur     time.Duration
 	elig         media.LosslessEligibility
 	lossless     bool
+	compress     bool
 	outPath      string
 	prefEnc      string
 	prog         media.ExportProgress
@@ -1196,6 +1283,7 @@ func (s *ExportState) modalSnapshot(services mygoui.Services) exportModalSnapsho
 		totalDur:     s.totalDur,
 		elig:         s.eligibility,
 		lossless:     s.lossless,
+		compress:     s.effectiveCompressLocked(),
 		outPath:      s.outputPath,
 		prefEnc:      s.preferredEncoder,
 		prog:         s.progress,

@@ -35,6 +35,7 @@ func RenderExportModal(
 		PreventDismiss: snap.status == ExportRunning,
 	}, func() {
 		useLossless := snap.lossless && snap.elig.Eligible
+		useCompress := snap.compress && !useLossless
 		formatText := i18n.T(lang, i18n.KeyExportFormatStandard)
 		encoderText := snap.prefEnc
 		if encoderText == "" {
@@ -43,6 +44,8 @@ func RenderExportModal(
 		if useLossless {
 			formatText = i18n.T(lang, i18n.KeyExportFormatLossless)
 			encoderText = i18n.T(lang, i18n.KeyExportEncoderCopy)
+		} else if useCompress {
+			formatText = i18n.T(lang, i18n.KeyExportFormatCompressed)
 		}
 		if snap.status == ExportRunning && snap.prog.Encoder != "" {
 			if snap.prog.Encoder == "copy" {
@@ -146,6 +149,33 @@ func RenderExportModal(
 						}
 					})
 					mygoui.Text(c, i18n.T(lang, i18n.KeyExportLosslessHint)).
+						FontSize(theme.Typography.SizeXS).
+						TextColor(pal.TextMuted)
+				})
+		}
+
+		// Default compression preset toggle (mutually exclusive with lossless stream-copy)
+		if snap.status != ExportRunning {
+			compressVal := useCompress
+			mygoui.Column(c).
+				FillWidth().
+				Padding(theme.Spacing.SM, theme.Spacing.MD).
+				Gap(theme.Spacing.XS).
+				Background(pal.SurfaceElevated).
+				Border(1, pal.Border).
+				Radius(theme.Radius.MD).
+				Children(func() {
+					mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
+						mygoui.Text(c, i18n.T(lang, i18n.KeyExportCompressLabel)).
+							FontSize(theme.Typography.SizeBase).
+							FontWeight(theme.Typography.WeightMedium).
+							TextColor(pal.Text).
+							Grow(1)
+						if components.Switch(c, pal, &compressVal, i18n.T(lang, i18n.KeyExportCompressLabel)).Changed() {
+							s.SetCompress(compressVal)
+						}
+					})
+					mygoui.Text(c, i18n.T(lang, i18n.KeyExportCompressHint)).
 						FontSize(theme.Typography.SizeXS).
 						TextColor(pal.TextMuted)
 				})
@@ -322,7 +352,7 @@ func renderExportRunningState(
 			Variant: components.ButtonDefault,
 			Size:    components.ButtonSizeSM,
 		}).Clicked() {
-			s.Cancel()
+			s.RequestCancel()
 		}
 	})
 }
@@ -527,4 +557,48 @@ func renderExportFailedState(
 			s.Start(services)
 		}
 	})
+}
+
+func renderExportCancelConfirmModal(
+	c *mygoui.Context,
+	s *ExportState,
+	pal theme.Palette,
+	lang i18n.Language,
+) {
+	if s == nil {
+		return
+	}
+	open := s.CancelConfirmOpen()
+	modalOpen := open
+	components.Modal(c, pal, &modalOpen, components.ModalOptions{
+		Title:      i18n.T(lang, i18n.KeyExportConfirmCancelTitle),
+		CloseLabel: i18n.T(lang, i18n.KeyExportClose),
+		MaxWidth:   theme.Spacing.CardMaxWidth,
+	}, func() {
+		mygoui.Text(c, i18n.T(lang, i18n.KeyExportConfirmCancelBody)).
+			FontSize(theme.Typography.SizeBase).
+			TextColor(pal.TextMuted)
+
+		mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(theme.Spacing.SM).Children(func() {
+			mygoui.Box(c).Grow(1)
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyExportConfirmCloseContinue), components.ButtonOptions{
+				Key:     "export-cancel-confirm-keep",
+				Variant: components.ButtonDefault,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.DismissCancelConfirm()
+			}
+			if components.Button(c, pal, i18n.T(lang, i18n.KeyExportConfirmCancelAction), components.ButtonOptions{
+				Key:     "export-cancel-confirm-stop",
+				Variant: components.ButtonPrimary,
+				Size:    components.ButtonSizeSM,
+			}).Clicked() {
+				s.ConfirmCancel()
+			}
+		})
+	})
+
+	if !modalOpen && open {
+		s.DismissCancelConfirm()
+	}
 }

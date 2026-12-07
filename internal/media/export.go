@@ -25,6 +25,20 @@ const (
 	ExportModeLossless ExportMode = "lossless"
 )
 
+const (
+	// DefaultCompressCRF targets compact software H.264 output (comparable to CompressO Standard).
+	DefaultCompressCRF = "31"
+	// DefaultCompressNVENCQ calibrates NVENC constant quality to match libx264 slow CRF ~31 bitrate/SSIM.
+	DefaultCompressNVENCQ = "39"
+	// DefaultCompressQSVQ calibrates Intel QSV ICQ to match libx264 slow CRF ~31 compression ratio.
+	DefaultCompressQSVQ = "36"
+	// DefaultCompressAMFQPI and DefaultCompressAMFQPP calibrate AMD AMF CQP to match libx264 slow CRF ~31.
+	DefaultCompressAMFQPI = "36"
+	DefaultCompressAMFQPP = "38"
+	// DefaultCompressAudioBitrate reduces stereo AAC bitrate from 192k to 96k for compressed exports.
+	DefaultCompressAudioBitrate = "96k"
+)
+
 // ExportClip describes a single timeline segment prepared for export.
 type ExportClip struct {
 	Path      string
@@ -81,6 +95,7 @@ type ExportRequest struct {
 	Target     TargetSpec
 	FFmpegPath string
 	Encoders   []string
+	Compress   bool
 }
 
 // ExportResult describes a completed exported MP4 file.
@@ -92,6 +107,7 @@ type ExportResult struct {
 	Duration   time.Duration
 	FileSize   int64
 	Elapsed    time.Duration
+	Compressed bool
 }
 
 // ExportError captures a structured export failure with FFmpeg command logs.
@@ -289,7 +305,15 @@ func BuildExportFilterComplex(clips []ExportClip, target TargetSpec) (filterGrap
 func BuildExportReencodeArgs(clips []ExportClip, target TargetSpec, encoder, outputPath string) []string {
 	resolved := normalizeExportTarget(clips, target)
 	filterGraph, videoOut, audioOut := BuildExportFilterComplex(clips, resolved)
-	return buildExportReencodeArgsWithFilter(clips, resolved, encoder, outputPath, "-filter_complex", filterGraph, videoOut, audioOut)
+	return buildExportReencodeArgsWithFilter(clips, resolved, encoder, outputPath, "-filter_complex", filterGraph, videoOut, audioOut, false)
+}
+
+// BuildExportCompressedArgs constructs FFmpeg CLI arguments for the default compression preset
+// (calibrated H.264 CFR + metadata strip + AAC 48kHz Stereo 96kbps + faststart).
+func BuildExportCompressedArgs(clips []ExportClip, target TargetSpec, encoder, outputPath string) []string {
+	resolved := normalizeExportTarget(clips, target)
+	filterGraph, videoOut, audioOut := BuildExportFilterComplex(clips, resolved)
+	return buildExportReencodeArgsWithFilter(clips, resolved, encoder, outputPath, "-filter_complex", filterGraph, videoOut, audioOut, true)
 }
 
 func buildExportReencodeArgsWithFilter(
@@ -301,6 +325,7 @@ func buildExportReencodeArgsWithFilter(
 	filterValue string,
 	videoOut string,
 	audioOut string,
+	compress bool,
 ) []string {
 	args := []string{
 		"-hide_banner",
@@ -326,7 +351,13 @@ func buildExportReencodeArgsWithFilter(
 		"-map", videoOut,
 		"-map", audioOut,
 	)
-	args = appendVideoEncoderArgs(args, encoder)
+	audioBitrate := "192k"
+	if compress {
+		args = appendCompressedVideoEncoderArgs(args, encoder)
+		audioBitrate = DefaultCompressAudioBitrate
+	} else {
+		args = appendVideoEncoderArgs(args, encoder)
+	}
 	args = append(args,
 		"-pix_fmt", "yuv420p",
 		"-fps_mode", "cfr",
@@ -334,12 +365,30 @@ func buildExportReencodeArgsWithFilter(
 		"-c:a", "aac",
 		"-ar", "48000",
 		"-ac", "2",
-		"-b:a", "192k",
+		"-b:a", audioBitrate,
+	)
+	if compress {
+		args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
+	}
+	args = append(args,
 		"-movflags", "+faststart",
 		"-f", "mp4",
 		outputPath,
 	)
 	return args
+}
+
+func appendCompressedVideoEncoderArgs(args []string, encoder string) []string {
+	switch strings.ToLower(strings.TrimSpace(encoder)) {
+	case "h264_nvenc":
+		return append(args, "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", DefaultCompressNVENCQ, "-b:v", "0")
+	case "h264_qsv":
+		return append(args, "-c:v", "h264_qsv", "-preset", "slow", "-global_quality", DefaultCompressQSVQ)
+	case "h264_amf":
+		return append(args, "-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", DefaultCompressAMFQPI, "-qp_p", DefaultCompressAMFQPP)
+	default:
+		return append(args, "-c:v", "libx264", "-preset", "slow", "-crf", DefaultCompressCRF)
+	}
 }
 
 // BuildExportLosslessConcatList builds an ffconcat v1.0 manifest with keyframe-snapped inpoint/outpoint directives.
@@ -493,6 +542,7 @@ func RunExport(
 
 	applog.Info("export started",
 		"mode", string(mode),
+		"compress", req.Compress,
 		"clips", len(req.Clips),
 		"duration", totalDur.String(),
 		"width", target.Width,
@@ -502,6 +552,13 @@ func RunExport(
 	)
 
 	if mode == ExportModeLossless {
+		if req.Compress {
+			return ExportResult{}, &ExportError{
+				Mode:    ExportModeLossless,
+				Encoder: "copy",
+				Err:     errors.New("compression cannot be combined with lossless stream-copy export"),
+			}
+		}
 		elig := CheckLosslessEligibility(req.Clips)
 		if !elig.Eligible {
 			applog.Warn("lossless export ineligible", "reason", string(elig.Reason))
@@ -587,11 +644,12 @@ func RunExport(
 			enc,
 			target,
 			func(tmpOut string) []string {
-				return buildExportReencodeArgsWithFilter(req.Clips, target, enc, tmpOut, filterFlag, filterValue, videoOut, audioOut)
+				return buildExportReencodeArgsWithFilter(req.Clips, target, enc, tmpOut, filterFlag, filterValue, videoOut, audioOut, req.Compress)
 			},
 			onProgress,
 		)
 		if err == nil {
+			res.Compressed = req.Compress
 			logExportOutcome(res, nil)
 			return res, nil
 		}

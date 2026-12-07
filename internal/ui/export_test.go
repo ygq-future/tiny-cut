@@ -478,6 +478,33 @@ func TestExportUI_CancelAndFailureLogDrawer(t *testing.T) {
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportCancelRunning)); err != nil {
 		t.Fatalf("click Cancel Export failed: %v", err)
 	}
+	tester.Frame()
+	if !shell.Export().Running() || !shell.Export().CancelConfirmOpen() {
+		t.Fatalf("expected cancel confirmation dialog while export remains running (running=%v confirm=%v)",
+			shell.Export().Running(), shell.Export().CancelConfirmOpen())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyExportConfirmCancelTitle)) {
+		t.Fatalf("expected KeyExportConfirmCancelTitle; texts=%v", tester.Texts())
+	}
+
+	// Dismissing confirmation keeps the export running.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportConfirmCloseContinue)); err != nil {
+		t.Fatalf("click Keep Exporting failed: %v", err)
+	}
+	tester.Frame()
+	if !shell.Export().Running() || shell.Export().CancelConfirmOpen() {
+		t.Fatalf("expected export to continue running after dismissing confirm (running=%v confirm=%v)",
+			shell.Export().Running(), shell.Export().CancelConfirmOpen())
+	}
+
+	// Re-open cancel confirmation and confirm termination.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportCancelRunning)); err != nil {
+		t.Fatalf("click Cancel Export second time failed: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportConfirmCancelAction)); err != nil {
+		t.Fatalf("click Confirm Stop Export failed: %v", err)
+	}
 	waitExportUntil(t, func() bool {
 		return shell.Export().Status() == ExportCanceled
 	})
@@ -1036,4 +1063,116 @@ func TestExport_UnrelatedAssetPreprocessDoesNotBlockExport(t *testing.T) {
 		t.Fatal("expected StartInline to succeed")
 	}
 	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportDone })
+}
+
+func TestExportUI_CompressToggleMutualExclusivityAndRequest(t *testing.T) {
+	srcDir := t.TempDir()
+	sameProbe := media.ProbeResult{
+		Width:           1920,
+		Height:          1080,
+		VideoCodec:      "h264",
+		PixFmt:          "yuv420p",
+		AvgFrameRate:    30,
+		RealFrameRate:   30,
+		HasAudio:        true,
+		AudioCodec:      "aac",
+		AudioSampleRate: 48000,
+		AudioChannels:   2,
+		Duration:        4 * time.Second,
+		Health:          media.HealthNative,
+	}
+
+	var (
+		mu          sync.Mutex
+		capturedReq media.ExportRequest
+	)
+	doneCh := make(chan struct{}, 2)
+	shell, pool := newExportTestShell(
+		t,
+		settings.Default(),
+		map[string]media.ProbeResult{"a.mp4": sameProbe},
+		func(_ context.Context, req media.ExportRequest, _ func(media.ExportProgress)) (media.ExportResult, error) {
+			mu.Lock()
+			capturedReq = req
+			mu.Unlock()
+			select {
+			case doneCh <- struct{}{}:
+			default:
+			}
+			return media.ExportResult{
+				OutputPath: req.OutputPath,
+				Mode:       req.Mode,
+				Encoder:    "libx264",
+				Target:     req.Target,
+				Duration:   4 * time.Second,
+				FileSize:   512 * 1024,
+				Elapsed:    400 * time.Millisecond,
+				Compressed: req.Compress,
+			}, nil
+		},
+		nil,
+		nil,
+		nil,
+	)
+	defer shell.Close()
+	defer pool.Close()
+
+	importTestClipAndAddToTimeline(t, shell, pool, filepath.Join(srcDir, "a.mp4"))
+
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		RenderShell(c, shell)
+	}, 1280, 760)
+	tester.SetLocale("zh-CN")
+	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
+	tester.Frame()
+
+	tester.Key(mygoui.Ctrl, mygoui.KeyE)
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyExportCompressLabel)) {
+		t.Fatalf("expected compress toggle label in export modal; texts=%v", tester.Texts())
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyExportCompressHint)) {
+		t.Fatal("expected compress preset hint in export modal")
+	}
+
+	// Toggle compress ON via the modal switch.
+	compSw, ok := tester.AccessByRole(mygoui.RoleSwitch, i18n.T(i18n.LangZhCN, i18n.KeyExportCompressLabel))
+	if !ok {
+		t.Fatal("expected accessible compress switch in export modal")
+	}
+	tester.ClickAt(compSw.Bounds.X+compSw.Bounds.W*0.5, compSw.Bounds.Y+compSw.Bounds.H*0.5)
+	tester.Frame()
+	if !shell.Export().CompressEnabled() {
+		t.Fatal("expected CompressEnabled() true after toggling compress switch")
+	}
+	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyExportFormatCompressed)) {
+		t.Fatalf("expected compressed output format badge; texts=%v", tester.Texts())
+	}
+
+	// Turning lossless ON disables compress; turning compress back ON disables lossless.
+	if !shell.Export().SetLossless(true) {
+		t.Fatal("expected SetLossless(true) to succeed on eligible clip")
+	}
+	tester.Frame()
+	if shell.Export().CompressEnabled() || !shell.Export().LosslessEnabled() {
+		t.Fatal("expected SetLossless(true) to disable compress")
+	}
+	shell.Export().SetCompress(true)
+	tester.Frame()
+	if !shell.Export().CompressEnabled() || shell.Export().LosslessEnabled() {
+		t.Fatal("expected SetCompress(true) to disable lossless")
+	}
+
+	// Start export and verify ExportRequest propagates Compress=true.
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportStart)); err != nil {
+		t.Fatalf("click export start failed: %v", err)
+	}
+	<-doneCh
+	waitExportUntil(t, func() bool { return shell.Export().Status() == ExportDone })
+
+	mu.Lock()
+	req := capturedReq
+	mu.Unlock()
+	if req.Mode != media.ExportModeReencode || !req.Compress {
+		t.Fatalf("expected ExportModeReencode with Compress=true, got mode=%s compress=%v", req.Mode, req.Compress)
+	}
 }

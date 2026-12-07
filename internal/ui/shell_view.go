@@ -31,7 +31,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 	}
 	lang := i18n.ResolveLanguage(cur.Language, sysLocale)
 
-	if !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen() && c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
+	if !s.export.IsOpen() && !s.export.CancelConfirmOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen() && c.Shortcut(mygoui.Ctrl, mygoui.KeyComma) {
 		s.ToggleSettings()
 	}
 
@@ -49,7 +49,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 
 		dropped := body.DroppedFiles()
 		dragOver := body.FileDragOver()
-		modalOpen := s.SettingsOpen() || s.mediaBin.ConfirmOpen() || s.export.IsOpen() || s.ExportCloseConfirmOpen() || s.UnsavedCloseConfirmOpen()
+		modalOpen := s.SettingsOpen() || s.mediaBin.ConfirmOpen() || s.export.IsOpen() || s.export.CancelConfirmOpen() || s.ExportCloseConfirmOpen() || s.UnsavedCloseConfirmOpen()
 		if len(dropped) > 0 && !modalOpen && !s.mediaBin.Busy() {
 			s.handleDroppedFiles(dropped, c.Services())
 		}
@@ -64,6 +64,7 @@ func RenderShell(c *mygoui.Context, s *ShellState) {
 	renderSettingsModal(c, s, pal, lang)
 	renderMediaConfirmModal(c, s.mediaBin, pal, lang)
 	RenderExportModal(c, s.export, pal, lang)
+	renderExportCancelConfirmModal(c, s.export, pal, lang)
 	renderExportCloseConfirmModal(c, s, pal, lang)
 	renderUnsavedCloseConfirmModal(c, s, pal, lang)
 }
@@ -155,7 +156,7 @@ func renderWorkspace(
 	lang i18n.Language,
 	dragOver bool,
 ) {
-	allowShortcuts := !s.SettingsOpen() && !s.export.IsOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen()
+	allowShortcuts := !s.SettingsOpen() && !s.export.IsOpen() && !s.export.CancelConfirmOpen() && !s.ExportCloseConfirmOpen() && !s.UnsavedCloseConfirmOpen()
 	if allowShortcuts && !s.mediaBin.ConfirmOpen() && !c.FocusTakesText() {
 		switch {
 		case c.Shortcut(mygoui.Ctrl|mygoui.Shift, mygoui.KeyS):

@@ -267,3 +267,49 @@ func TestHandleUpdateHandoff_WaitsAndRemovesBackup(t *testing.T) {
 		t.Fatalf("expected backup file %q to be removed by HandleUpdateHandoff, got err=%v", backupPath, err)
 	}
 }
+
+func TestRevealPath_ShellPrimaryAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "clip.mp4")
+	if err := os.WriteFile(target, []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var shellCalls, fallbackCalls []string
+	if err := revealPath(filepath.Join(dir, "missing.mp4"), func(p string) error {
+		shellCalls = append(shellCalls, p)
+		return nil
+	}, func(p string) {
+		fallbackCalls = append(fallbackCalls, p)
+	}); err == nil {
+		t.Fatal("expected error for missing path")
+	}
+	if len(shellCalls) != 0 || len(fallbackCalls) != 0 {
+		t.Fatalf("expected no reveal calls for missing path, got shell=%v fallback=%v", shellCalls, fallbackCalls)
+	}
+
+	if err := revealPath(target, func(p string) error {
+		shellCalls = append(shellCalls, p)
+		return nil
+	}, func(p string) {
+		fallbackCalls = append(fallbackCalls, p)
+	}); err != nil {
+		t.Fatalf("revealPath failed: %v", err)
+	}
+	if len(shellCalls) != 1 || shellCalls[0] != target || len(fallbackCalls) != 0 {
+		t.Fatalf("expected primary shell reveal only, got shell=%v fallback=%v", shellCalls, fallbackCalls)
+	}
+
+	shellCalls = nil
+	if err := revealPath(target, func(p string) error {
+		shellCalls = append(shellCalls, p)
+		return fmt.Errorf("shell busy")
+	}, func(p string) {
+		fallbackCalls = append(fallbackCalls, p)
+	}); err != nil {
+		t.Fatalf("revealPath fallback failed: %v", err)
+	}
+	if len(shellCalls) != 1 || len(fallbackCalls) != 1 || fallbackCalls[0] != target {
+		t.Fatalf("expected fallback after shell error, got shell=%v fallback=%v", shellCalls, fallbackCalls)
+	}
+}

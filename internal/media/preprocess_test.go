@@ -71,6 +71,25 @@ func runFakeFFmpegSubprocess(mode string, args []string) int {
 			return 1
 		}
 		return 0
+	case "export_compressed_ok":
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-c:v libx264 -preset slow -crf 31") ||
+			!strings.Contains(joined, "-b:a 96k") ||
+			!strings.Contains(joined, "-map_metadata -1 -map_chapters -1") {
+			fmt.Fprintf(os.Stderr, "expected compressed preset flags, got: %s\n", joined)
+			return 1
+		}
+		fmt.Println("out_time_us=500000")
+		fmt.Println("speed=3.5x")
+		fmt.Println("progress=continue")
+		fmt.Println("out_time_us=1000000")
+		fmt.Println("speed=4.0x")
+		fmt.Println("progress=end")
+		if err := os.WriteFile(outPath, []byte("compressed-mp4"), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	default:
 		return 1
 	}

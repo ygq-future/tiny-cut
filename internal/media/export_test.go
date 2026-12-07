@@ -294,6 +294,50 @@ func TestBuildExportReencodeArgs_SingleAndMultiClipEncoders(t *testing.T) {
 	}
 }
 
+func TestBuildExportCompressedArgs_EncodersAndAudio(t *testing.T) {
+	clips := []ExportClip{
+		{
+			Path:      `C:\media\a.mp4`,
+			SourceIn:  0,
+			SourceOut: 3000 * time.Millisecond,
+			Probe:     ProbeResult{Width: 1920, Height: 1080, HasAudio: true, AvgFrameRate: 30},
+		},
+	}
+	target := TargetSpec{Width: 1920, Height: 1080, FPS: 30}
+
+	cases := []struct {
+		encoder  string
+		wantArgs string
+	}{
+		{"h264_nvenc", "-c:v h264_nvenc -preset p5 -tune hq -rc vbr -cq 39 -b:v 0"},
+		{"h264_qsv", "-c:v h264_qsv -preset slow -global_quality 36"},
+		{"h264_amf", "-c:v h264_amf -quality quality -rc cqp -qp_i 36 -qp_p 38"},
+		{"libx264", "-c:v libx264 -preset slow -crf 31"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.encoder, func(t *testing.T) {
+			args := BuildExportCompressedArgs(clips, target, tc.encoder, `C:\out\compressed.mp4`)
+			joined := strings.Join(args, " ")
+			if !strings.Contains(joined, tc.wantArgs) {
+				t.Fatalf("expected %q in args %q", tc.wantArgs, joined)
+			}
+			for _, want := range []string{
+				"-pix_fmt yuv420p",
+				"-fps_mode cfr",
+				"-r 30",
+				"-c:a aac -ar 48000 -ac 2 -b:a 96k",
+				"-map_metadata -1 -map_chapters -1",
+				"-movflags +faststart",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("expected %q in args %q", want, joined)
+				}
+			}
+		})
+	}
+}
+
 func TestBuildExportLosslessConcatListAndArgs(t *testing.T) {
 	clips := []ExportClip{
 		{
@@ -533,6 +577,56 @@ func TestRunExport_RejectsIneligibleLossless(t *testing.T) {
 	}
 }
 
+func TestRunExport_CompressedSuccessAndRejectsLosslessCombo(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	probe := ProbeResult{
+		Width:           1920,
+		Height:          1080,
+		VideoCodec:      "h264",
+		PixFmt:          "yuv420p",
+		AvgFrameRate:    30,
+		RealFrameRate:   30,
+		HasAudio:        true,
+		AudioCodec:      "aac",
+		AudioSampleRate: 48000,
+		AudioChannels:   2,
+		Duration:        time.Second,
+	}
+	clips := []ExportClip{{Path: "a.mp4", SourceOut: time.Second, Probe: probe}}
+
+	// Reject combining lossless stream-copy with compression.
+	_, comboErr := RunExport(context.Background(), ExportRequest{
+		Clips:      clips,
+		OutputPath: filepath.Join(outDir, "invalid.mp4"),
+		Mode:       ExportModeLossless,
+		Compress:   true,
+		FFmpegPath: exe,
+	}, nil)
+	if comboErr == nil {
+		t.Fatal("expected error when combining ExportModeLossless with Compress=true")
+	}
+
+	t.Setenv("TINY_CUT_FAKE_FFMPEG", "export_compressed_ok")
+	res, err := RunExport(context.Background(), ExportRequest{
+		Clips:      clips,
+		OutputPath: filepath.Join(outDir, "compressed.mp4"),
+		Mode:       ExportModeReencode,
+		Compress:   true,
+		FFmpegPath: exe,
+		Encoders:   []string{"libx264"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunExport compressed failed: %v", err)
+	}
+	if !res.Compressed || res.Encoder != "libx264" || res.FileSize == 0 {
+		t.Fatalf("unexpected compressed export result: %+v", res)
+	}
+}
+
 func TestRunExport_RealFFmpegMixedClipsAntiFreezeAndLossless(t *testing.T) {
 	bins := DiscoverBinaries(DiscoverOptions{})
 	if !bins.Ready() {
@@ -674,5 +768,78 @@ func TestRunExport_RealFFmpegMixedClipsAntiFreezeAndLossless(t *testing.T) {
 	}
 	if lp.Duration < 1850*time.Millisecond || lp.Duration > 2150*time.Millisecond {
 		t.Fatalf("expected ~2.0s lossless stitched duration, got %v", lp.Duration)
+	}
+}
+
+func TestRunExport_RealFFmpegCompressedSmallerThanStandard(t *testing.T) {
+	bins := DiscoverBinaries(DiscoverOptions{})
+	if !bins.Ready() {
+		t.Skip("ffmpeg/ffprobe not found on host; skipping real FFmpeg compression test")
+	}
+
+	tmpDir := t.TempDir()
+	srcPath := filepath.Join(tmpDir, "source.mp4")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bins.FFmpeg,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=duration=2.0:size=640x360:rate=30",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k",
+		srcPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg generate source failed: %v\n%s", err, string(out))
+	}
+
+	probe, err := ProbeFile(ctx, bins.FFprobe, srcPath)
+	if err != nil {
+		t.Fatalf("probe source: %v", err)
+	}
+	clips := []ExportClip{{Path: srcPath, SourceIn: 0, SourceOut: 2 * time.Second, Probe: probe}}
+
+	stdOut := filepath.Join(tmpDir, "standard.mp4")
+	stdRes, err := RunExport(ctx, ExportRequest{
+		Clips:      clips,
+		OutputPath: stdOut,
+		Mode:       ExportModeReencode,
+		Compress:   false,
+		FFmpegPath: bins.FFmpeg,
+		Encoders:   []string{"libx264"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("standard RunExport failed: %v", err)
+	}
+	if stdRes.Compressed {
+		t.Fatal("expected Compressed=false for standard export")
+	}
+
+	compOut := filepath.Join(tmpDir, "compressed.mp4")
+	compRes, err := RunExport(ctx, ExportRequest{
+		Clips:      clips,
+		OutputPath: compOut,
+		Mode:       ExportModeReencode,
+		Compress:   true,
+		FFmpegPath: bins.FFmpeg,
+		Encoders:   []string{"libx264"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("compressed RunExport failed: %v", err)
+	}
+	if !compRes.Compressed {
+		t.Fatal("expected Compressed=true for compressed export")
+	}
+	if compRes.FileSize <= 0 || compRes.FileSize >= stdRes.FileSize {
+		t.Fatalf("expected compressed size (%d) < standard size (%d)", compRes.FileSize, stdRes.FileSize)
+	}
+
+	compProbe, err := ProbeFile(ctx, bins.FFprobe, compOut)
+	if err != nil {
+		t.Fatalf("probe compressed output: %v", err)
+	}
+	if compProbe.VideoCodec != "h264" || compProbe.IsVFR || !compProbe.HasAudio || compProbe.AudioCodec != "aac" {
+		t.Fatalf("unexpected compressed probe: %+v", compProbe)
 	}
 }

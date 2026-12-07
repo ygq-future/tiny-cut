@@ -177,15 +177,7 @@ func Run() error {
 		return mygo.Shell.OpenPath(dir)
 	}
 	revealFile := func(path string) error {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(absPath); err != nil {
-			return err
-		}
-		mygo.Shell.ShowItemInFolder(absPath)
-		return nil
+		return revealPath(path, revealItemWithShellAPI, mygo.Shell.ShowItemInFolder)
 	}
 	playFile := func(path string) error {
 		absPath, err := filepath.Abs(path)
@@ -583,4 +575,25 @@ func buildTrayMenu(lang i18n.Language, onShow, onSettings, onQuit func()) *mygo.
 			},
 		},
 	})
+}
+
+func revealPath(path string, shellReveal func(string) error, fallbackReveal func(string)) error {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(absPath); err != nil {
+		return err
+	}
+	if shellReveal != nil {
+		if err := shellReveal(absPath); err == nil {
+			return nil
+		} else {
+			applog.Warn("native shell reveal failed; falling back", "path", absPath, "err", err)
+		}
+	}
+	if fallbackReveal != nil {
+		fallbackReveal(absPath)
+	}
+	return nil
 }

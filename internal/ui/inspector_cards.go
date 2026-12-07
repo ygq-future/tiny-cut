@@ -334,6 +334,7 @@ func renderInspectorExportCard(
 				activeEncText = encLabel
 			}
 			useLossless := exp.Lossless && exp.Eligibility.Eligible
+			useCompress := exp.Compress && !useLossless
 			if useLossless {
 				activeEncText = i18n.T(lang, i18n.KeyExportEncoderCopy)
 			}
@@ -371,12 +372,19 @@ func renderInspectorExportCard(
 				pipeDot = pal.Danger
 				pipeText = i18n.Tf(lang, i18n.KeyInspectorExportMissing, exp.MissingClips)
 				pipeColor = pal.Danger
+			case useCompress:
+				pipeDot = pal.Accent
+				pipeText = i18n.T(lang, i18n.KeyInspectorExportCompress)
+				pipeColor = pal.Text
 			case exp.Eligibility.Eligible:
 				pipeDot = pal.Success
 				pipeText = i18n.T(lang, i18n.KeyInspectorExportLossless)
 			default:
 				pipeDot = pal.TextMuted
 				pipeText = i18n.T(lang, i18n.KeyInspectorExportReencode)
+				reasonKey = losslessIneligibleReasonKey(exp.Eligibility.Reason)
+			}
+			if exp.MissingClips == 0 && !exp.Eligibility.Eligible && reasonKey == "" {
 				reasonKey = losslessIneligibleReasonKey(exp.Eligibility.Reason)
 			}
 
@@ -418,6 +426,22 @@ func renderInspectorExportCard(
 					}
 				})
 			}
+
+			compRow := mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center)
+			if exp.Running {
+				compRow = compRow.Opacity(0.55).IgnoreInput(true)
+			}
+			compRow.Children(func() {
+				mygoui.Text(c, i18n.T(lang, i18n.KeyInspectorExportCompressSw)).
+					SingleLine().
+					FontSize(theme.Typography.SizeXS).
+					TextColor(pal.Text).
+					Grow(1)
+				compVal := useCompress
+				if components.Switch(c, pal, &compVal, i18n.T(lang, i18n.KeyInspectorExportCompressSw)).Changed() && !exp.Running && act.export != nil {
+					act.export.SetCompress(compVal)
+				}
+			})
 
 			// Output path labeled row + browse trigger, with truncated path directly below.
 			mygoui.Row(c).FillWidth().Gap(theme.Spacing.SM).AlignItems(mygoui.Center).Children(func() {
@@ -517,7 +541,7 @@ func renderInspectorExportCard(
 					Size:      components.ButtonSizeSM,
 					FillWidth: true,
 				}).Clicked() && act.export != nil {
-					act.export.Cancel()
+					act.export.RequestCancel()
 				}
 			} else {
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyInspectorExportAction), components.ButtonOptions{
