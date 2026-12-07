@@ -20,6 +20,8 @@
 
 ## Code Retrieval (XERJ)
 - XERJ prefix: `"tcut"`
+- **Module Navigation**: Before reading source files across a feature, check the Core File Map in [docs/architecture.md](docs/architecture.md) to jump straight to the owning file.
+- **Targeted Reading for Large Files (>500 lines)**: Never read large `.go` files end-to-end in 700–800 line chunks. First use a bare `read` (declarations skeleton) or `xerj_def` / `grep` to locate the target symbol and line range, then read only the specific function/block needed.
 
 ## Coding & Completion Gate
 - Write behavioral tests at public interfaces/seams for every new slice or bug fix.

@@ -35,6 +35,33 @@ As vertical slices in [docs/tasks/tiny-cut-v1.md](tasks/tiny-cut-v1.md) are impl
 - `internal/project`: Lightweight `.tinycut.json` serialization and debounced atomic `autosave.json` crash recovery.
 - `internal/ui`: MyGo native GPU layout (`internal/ui/theme` centralized light/dark tokens & typography, immersive `TitleBarHidden` chrome, settings/about/update panel, left media bin, center `ui/video` preview with full-res snapshot action, bottom `ui.Canvas` timeline with synchronized read-only audio waveform lane and 120–180ms transition animations).
 
+## Core File Map (Quick Navigation)
+
+Use this map to jump directly to the owning file before reading code:
+
+| Area | File | Responsibility |
+| --- | --- | --- |
+| Localization | `internal/i18n/i18n.go` | `Language`, `Key`, locale resolution, `T` / `Tf` lookup |
+| Localization | `internal/i18n/keys.go` | Strongly-typed `Key` constants |
+| Localization | `internal/i18n/zh.go`, `en.go` | `zh-CN` and `en-US` string catalogs |
+| Timeline Domain | `internal/timeline/timeline.go` | Clips, trim, split/merge, reorder, selection, undo/redo snapshots |
+| Timeline Domain | `internal/timeline/viewport.go` | Pixels-per-second zoom, scroll clamping, coordinate transforms |
+| Timeline State | `internal/ui/timeline.go` | `TimelineState` struct, queries, media cache hooks, render frame snapshot |
+| Timeline State | `internal/ui/timeline_edits.go` | Clip insert/delete/trim/split/merge/reorder, undo/redo, project load |
+| Timeline State | `internal/ui/timeline_viewport.go` | Zoom, scroll, fit toggle, auto-follow, scrub, viewport animations |
+| Timeline Input | `internal/ui/timeline_hittest.go` | Track lane geometry, clip/split hit-testing, reorder slot math, cursor shape |
+| Timeline Input | `internal/ui/timeline_gestures.go` | Canvas pointer down/move/up, wheel scroll/zoom, gesture cancellation |
+| Timeline Input | `internal/ui/timeline_drag_scroll.go` | Media drag-and-drop, edge auto-scroll, horizontal scrollbar gestures |
+| Timeline View | `internal/ui/timeline_view.go` | Top-level `RenderTimeline`, toolbar, FPS control, scrollbar |
+| Timeline View | `internal/ui/timeline_view_canvas.go` | Canvas static/dynamic layers, ruler, clip blocks, empty state |
+| Timeline View | `internal/ui/timeline_view_overlays.go` | Trim/floating HUD, split point markers/hover, context menu |
+| Timeline View | `internal/ui/timeline_view_media.go` | Filmstrip tiles, audio half-waveform, clip header badges |
+| Inspector | `internal/ui/inspector.go` | Inspector snapshot collection, pane/header layout, shared card primitives |
+| Inspector | `internal/ui/inspector_cards.go` | Preview, clip, media, export, and shortcut cards + formatters |
+| Shell & Preview | `internal/ui/shell.go`, `shell_view.go` | Top-level app shell state, keyboard shortcuts, layout composition |
+| Shell & Preview | `internal/ui/preview.go` | `ui/video` playback, scrubbing sync, snapshot capture |
+| Theme | `internal/ui/theme/theme.go` | Centralized light/dark monochrome palette, typography, spacing, radii |
+
 ## Core Invariants
 
 1. **Pure Go / Zero Foreign Runtimes**: Application code, build orchestration, quality checks, and packaging all run strictly on the Go toolchain (`CGO_ENABLED=0` compatible).
