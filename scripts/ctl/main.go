@@ -270,13 +270,22 @@ func stageMod(root string, verbose bool) error {
 	if verbose && out != "" {
 		fmt.Print(out)
 	}
-	diffOut, err := execCaptured(root, "go", "mod", "tidy", "-diff")
-	if err != nil {
-		fmt.Fprint(os.Stderr, diffOut)
+	cmd := exec.Command("go", "mod", "tidy", "-diff")
+	cmd.Dir = root
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if stderr.Len() > 0 {
+			fmt.Fprint(os.Stderr, stderr.String())
+		}
+		if stdout.Len() > 0 {
+			fmt.Fprint(os.Stderr, stdout.String())
+		}
 		return errors.New("go.mod / go.sum are not tidy (run go mod tidy)")
 	}
-	if strings.TrimSpace(diffOut) != "" {
-		fmt.Fprint(os.Stderr, diffOut)
+	if strings.TrimSpace(stdout.String()) != "" {
+		fmt.Fprint(os.Stderr, stdout.String())
 		return errors.New("go.mod / go.sum diff detected (run go mod tidy)")
 	}
 	return nil

@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  lint-and-test:
+    name: Lint & Test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +26,44 @@ jobs:
           go install golang.org/x/tools/gopls@v0.23.0
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-      - name: Verify Tag Matches Canonical Version SSOT & Run Quality Gate
+      - name: Format & Mod Check
+        shell: pwsh
+        run: |
+          go run ./scripts/ctl quality --stage format
+          go run ./scripts/ctl quality --stage mod
+
+      - name: Vet, LSP & Lint
+        shell: pwsh
+        run: |
+          go run ./scripts/ctl quality --stage vet
+          go run ./scripts/ctl quality --stage lsp
+          go run ./scripts/ctl quality --stage lint
+
+      - name: Run Unit Tests
+        shell: pwsh
+        run: go run ./scripts/ctl quality --stage test
+
+  build-and-publish:
+    name: Build & Publish
+    needs: lint-and-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build & Verify Tag Matches Canonical Version
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: go run ./scripts/ctl quality
+        run: |
+          go run ./scripts/ctl quality --stage build
+          go run ./scripts/ctl quality --stage version
 
-      - name: Package Windows Release Artifact into out/dist
+      - name: Package Windows Release Artifacts into out/dist
         shell: pwsh
         run: go run ./scripts/ctl pack
 
