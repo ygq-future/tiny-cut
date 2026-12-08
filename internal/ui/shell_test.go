@@ -60,11 +60,6 @@ func TestShellUI_ThemeToggleAndSettingsPersistence(t *testing.T) {
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
 
-	// Portable badge is visible in portable mode.
-	if !tester.HasText(i18n.T(i18n.LangZhCN, i18n.KeyBadgePortable)) {
-		t.Fatal("expected portable badge in title bar")
-	}
-
 	// One-click theme toggle switches from default Dark to Light and persists to settings.json.
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyToggleThemeLight)); err != nil {
 		t.Fatalf("click theme toggle failed: %v", err)

@@ -6,7 +6,6 @@ var zhCNCatalog = map[Key]string{
 	KeyActionOpen:           "打开",
 	KeyActionRecent:         "最近",
 	KeyActionSave:           "保存",
-	KeyBadgePortable:        "便携",
 	KeyToggleThemeDark:      "深色",
 	KeyToggleThemeLight:     "浅色",
 	KeyOpenSettings:         "设置",

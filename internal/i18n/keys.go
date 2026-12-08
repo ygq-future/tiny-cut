@@ -7,7 +7,6 @@ const (
 	KeyActionOpen           Key = "titlebar.open"
 	KeyActionRecent         Key = "titlebar.recent"
 	KeyActionSave           Key = "titlebar.save"
-	KeyBadgePortable        Key = "titlebar.portable_badge"
 	KeyToggleThemeDark      Key = "titlebar.switch_to_dark"
 	KeyToggleThemeLight     Key = "titlebar.switch_to_light"
 	KeyOpenSettings         Key = "titlebar.settings"

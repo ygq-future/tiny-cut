@@ -6,7 +6,6 @@ var enUSCatalog = map[Key]string{
 	KeyActionOpen:           "Open",
 	KeyActionRecent:         "Recent",
 	KeyActionSave:           "Save",
-	KeyBadgePortable:        "Portable",
 	KeyToggleThemeDark:      "Dark",
 	KeyToggleThemeLight:     "Light",
 	KeyOpenSettings:         "Settings",

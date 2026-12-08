@@ -443,27 +443,11 @@ func renderTitleBar(
 				}
 			})
 
-			// Center zone: draggable title bar handle + portable badge
+			// Center zone: draggable title bar handle
 			mygoui.Row(c).
 				Grow(1).
 				FillHeight().
-				Center().
-				Gap(theme.Spacing.SM).
-				DragWindow().
-				Children(func() {
-					if s.env.portable {
-						mygoui.Row(c).
-							Padding(theme.Spacing.XS/2, theme.Spacing.SM).
-							Background(pal.BadgeBg).
-							Radius(theme.Radius.Pill).
-							Children(func() {
-								mygoui.Text(c, i18n.T(lang, i18n.KeyBadgePortable)).
-									FontSize(theme.Typography.SizeXS).
-									FontWeight(theme.Typography.WeightMedium).
-									TextColor(pal.BadgeText)
-							})
-					}
-				})
+				DragWindow()
 
 			// Right zone: inspector toggle, dark/light toggle, settings trigger, and embedded window controls
 			mygoui.Row(c).Gap(theme.Spacing.XS).AlignItems(mygoui.Center).Children(func() {
