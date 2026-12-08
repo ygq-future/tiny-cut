@@ -67,7 +67,7 @@ jobs:
         shell: pwsh
         run: go run ./scripts/ctl pack
 
-      - name: Create Draft GitHub Release
+      - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,5 +78,4 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" out/dist/* \
             --title "$GITHUB_REF_NAME" \
-            --notes-file "$NOTES_FILE" \
-            --draft
+            --notes-file "$NOTES_FILE"
