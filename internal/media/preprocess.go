@@ -653,12 +653,16 @@ func formatFPSArg(fps float64) string {
 
 func appendVideoEncoderArgs(args []string, encoder string) []string {
 	switch strings.ToLower(strings.TrimSpace(encoder)) {
+	case "h264_videotoolbox":
+		return append(args, "-c:v", "h264_videotoolbox", "-q:v", "65", "-allow_sw", "1")
 	case "h264_nvenc":
 		return append(args, "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0")
 	case "h264_qsv":
 		return append(args, "-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20")
 	case "h264_amf":
 		return append(args, "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20")
+	case "h264_vaapi":
+		return append(args, "-c:v", "h264_vaapi", "-qp", "20")
 	default:
 		return append(args, "-c:v", "libx264", "-preset", "fast", "-crf", "18")
 	}

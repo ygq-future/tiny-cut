@@ -2,8 +2,20 @@
 
 package app
 
-import "errors"
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
 
-func revealItemWithShellAPI(string) error {
-	return errors.New("native shell reveal only implemented on Windows")
+func revealItemWithShellAPI(targetPath string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", "-R", targetPath).Run()
+	case "linux":
+		return exec.Command("xdg-open", filepath.Dir(targetPath)).Run()
+	default:
+		return fmt.Errorf("native shell reveal not implemented on %s", runtime.GOOS)
+	}
 }

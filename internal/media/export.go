@@ -35,6 +35,10 @@ const (
 	// DefaultCompressAMFQPI and DefaultCompressAMFQPP calibrate AMD AMF CQP to match libx264 slow CRF ~31.
 	DefaultCompressAMFQPI = "36"
 	DefaultCompressAMFQPP = "38"
+	// DefaultCompressVideoToolboxQ calibrates Apple VideoToolbox quality to match libx264 slow CRF ~31.
+	DefaultCompressVideoToolboxQ = "45"
+	// DefaultCompressVAAPIQP calibrates Linux VAAPI QP to match libx264 slow CRF ~31.
+	DefaultCompressVAAPIQP = "34"
 	// DefaultCompressAudioBitrate reduces stereo AAC bitrate from 192k to 96k for compressed exports.
 	DefaultCompressAudioBitrate = "96k"
 )
@@ -380,12 +384,16 @@ func buildExportReencodeArgsWithFilter(
 
 func appendCompressedVideoEncoderArgs(args []string, encoder string) []string {
 	switch strings.ToLower(strings.TrimSpace(encoder)) {
+	case "h264_videotoolbox":
+		return append(args, "-c:v", "h264_videotoolbox", "-q:v", DefaultCompressVideoToolboxQ, "-allow_sw", "1")
 	case "h264_nvenc":
 		return append(args, "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", DefaultCompressNVENCQ, "-b:v", "0")
 	case "h264_qsv":
 		return append(args, "-c:v", "h264_qsv", "-preset", "slow", "-global_quality", DefaultCompressQSVQ)
 	case "h264_amf":
 		return append(args, "-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", DefaultCompressAMFQPI, "-qp_p", DefaultCompressAMFQPP)
+	case "h264_vaapi":
+		return append(args, "-c:v", "h264_vaapi", "-qp", DefaultCompressVAAPIQP)
 	default:
 		return append(args, "-c:v", "libx264", "-preset", "slow", "-crf", DefaultCompressCRF)
 	}

@@ -12,21 +12,45 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	// FFmpegBinaryName is the Windows executable name for ffmpeg.
-	FFmpegBinaryName = "ffmpeg.exe"
-	// FFprobeBinaryName is the Windows executable name for ffprobe.
-	FFprobeBinaryName = "ffprobe.exe"
 	// DefaultEssentialsURL is the official Gyan.dev Windows static essentials archive.
 	DefaultEssentialsURL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-	// WingetInstallCommand is the offline/CLI fallback command for installing FFmpeg.
+	// WingetInstallCommand is the offline/CLI fallback command for installing FFmpeg on Windows.
 	WingetInstallCommand = "winget install Gyan.FFmpeg"
 )
+
+var (
+	// FFmpegBinaryName is the platform-appropriate executable name for ffmpeg.
+	FFmpegBinaryName = ExecutableName("ffmpeg", runtime.GOOS)
+	// FFprobeBinaryName is the platform-appropriate executable name for ffprobe.
+	FFprobeBinaryName = ExecutableName("ffprobe", runtime.GOOS)
+)
+
+// ExecutableName returns base with ".exe" appended on Windows, or base unchanged on Unix platforms.
+func ExecutableName(base, goos string) string {
+	if goos == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
+// InstallCommandForOS returns a recommended CLI package-manager command for installing FFmpeg.
+func InstallCommandForOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "brew install ffmpeg"
+	case "linux":
+		return "sudo apt install ffmpeg"
+	default:
+		return WingetInstallCommand
+	}
+}
 
 // Source identifies where a binary was discovered.
 type Source string
@@ -495,6 +519,9 @@ func extractZipEntryAtomic(f *zip.File, destPath string) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("close temporary binary %q: %w", destPath, err)
 	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return fmt.Errorf("chmod temporary binary %q: %w", destPath, err)
+	}
 
 	_ = os.Remove(destPath)
 	if err := os.Rename(tmpPath, destPath); err != nil {
@@ -532,14 +559,14 @@ func FormatUserError(err error) string {
 	case strings.Contains(msg, "open zip archive"):
 		return "下载的压缩包已损坏，请重试或手动放入 bin 目录"
 	case strings.Contains(msg, "archive missing required binaries"):
-		return "下载包中缺少 ffmpeg.exe 或 ffprobe.exe，请手动放入 bin 目录"
+		return fmt.Sprintf("下载包中缺少 %s 或 %s，请手动放入 bin 目录", FFmpegBinaryName, FFprobeBinaryName)
 	default:
 		return "下载失败，请检查网络连接或使用下方离线方式：" + msg
 	}
 }
 
-// EncoderPriority defines the hardware-first H.264 encoder preference order.
-var EncoderPriority = []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
+// EncoderPriority defines the hardware-first H.264 encoder preference order across platforms.
+var EncoderPriority = []string{"h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi", "libx264"}
 
 // ParseAvailableEncoders returns all encoders from EncoderPriority present in
 // `ffmpeg -encoders` output, preserving strict priority order.

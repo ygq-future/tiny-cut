@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -58,8 +59,8 @@ var (
 	ErrPermissionDenied = errors.New("no write permission in install directory")
 	// ErrChecksumMismatch indicates the downloaded artifact SHA-256 digest did not match the release manifest.
 	ErrChecksumMismatch = errors.New("downloaded update checksum mismatch")
-	// ErrInvalidBinary indicates the staged file is not a valid Windows PE executable.
-	ErrInvalidBinary = errors.New("staged update is not a valid windows executable")
+	// ErrInvalidBinary indicates the staged file is not a valid executable for the current platform.
+	ErrInvalidBinary = errors.New("staged update is not a valid executable")
 	// ErrVersionMismatch indicates the staged executable reported an unexpected version banner.
 	ErrVersionMismatch = errors.New("staged update version verification failed")
 )
@@ -135,13 +136,16 @@ func StageUpdate(ctx context.Context, opts StageOptions) (string, error) {
 
 	stagedPath := downloadPath
 	if opts.Release.AssetIsZip {
-		extractedPath, err := extractExeFromZip(downloadPath, targetDir)
+		extractedPath, err := extractBinaryFromZip(downloadPath, targetDir, runtime.GOOS)
 		if err != nil {
 			return "", err
 		}
 		_ = os.Remove(downloadPath)
 		stagedPath = extractedPath
 	} else {
+		if err := os.Chmod(stagedPath, 0o755); err != nil {
+			return "", fmt.Errorf("chmod staged binary: %w", err)
+		}
 		keepDownload = true
 	}
 
@@ -152,7 +156,7 @@ func StageUpdate(ctx context.Context, opts StageOptions) (string, error) {
 		}
 	}()
 
-	if err := verifyPEHeader(stagedPath); err != nil {
+	if err := verifyBinaryHeader(stagedPath, runtime.GOOS); err != nil {
 		return "", err
 	}
 
@@ -428,7 +432,7 @@ func isHexString(s string) bool {
 	return true
 }
 
-func extractExeFromZip(zipPath, destDir string) (string, error) {
+func extractBinaryFromZip(zipPath, destDir, goos string) (string, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return "", fmt.Errorf("open update zip: %w", err)
@@ -437,11 +441,12 @@ func extractExeFromZip(zipPath, destDir string) (string, error) {
 		_ = zr.Close()
 	}()
 
+	targetName := media.ExecutableName("TinyCut", goos)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		if !strings.EqualFold(filepath.Base(f.Name), "TinyCut.exe") {
+		if !strings.EqualFold(filepath.Base(f.Name), targetName) {
 			continue
 		}
 
@@ -449,10 +454,10 @@ func extractExeFromZip(zipPath, destDir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("open zip entry %q: %w", f.Name, err)
 		}
-		tmpOut, err := os.CreateTemp(destDir, ".tinycut-update-exe-*.tmp")
+		tmpOut, err := os.CreateTemp(destDir, ".tinycut-update-bin-*.tmp")
 		if err != nil {
 			_ = rc.Close()
-			return "", fmt.Errorf("create staged exe: %w", err)
+			return "", fmt.Errorf("create staged binary: %w", err)
 		}
 		outPath := tmpOut.Name()
 		ok := false
@@ -465,19 +470,22 @@ func extractExeFromZip(zipPath, destDir string) (string, error) {
 
 		if _, err := io.Copy(tmpOut, rc); err != nil {
 			_ = rc.Close()
-			return "", fmt.Errorf("extract zip exe: %w", err)
+			return "", fmt.Errorf("extract zip binary: %w", err)
 		}
 		_ = rc.Close()
 		if err := tmpOut.Close(); err != nil {
-			return "", fmt.Errorf("close staged exe: %w", err)
+			return "", fmt.Errorf("close staged binary: %w", err)
+		}
+		if err := os.Chmod(outPath, 0o755); err != nil {
+			return "", fmt.Errorf("chmod staged binary: %w", err)
 		}
 		ok = true
 		return outPath, nil
 	}
-	return "", fmt.Errorf("%w: zip archive missing TinyCut.exe", ErrInvalidBinary)
+	return "", fmt.Errorf("%w: zip archive missing %s", ErrInvalidBinary, targetName)
 }
 
-func verifyPEHeader(path string) error {
+func verifyBinaryHeader(path, goos string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidBinary, err)
@@ -485,12 +493,27 @@ func verifyPEHeader(path string) error {
 	defer func() {
 		_ = f.Close()
 	}()
-	var magic [2]byte
+	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		return fmt.Errorf("%w: short header", ErrInvalidBinary)
 	}
-	if magic[0] != 'M' || magic[1] != 'Z' {
-		return fmt.Errorf("%w: missing MZ header", ErrInvalidBinary)
+	switch goos {
+	case "windows":
+		if magic[0] != 'M' || magic[1] != 'Z' {
+			return fmt.Errorf("%w: missing MZ header", ErrInvalidBinary)
+		}
+	case "darwin":
+		// Mach-O 32/64 (big/little endian) or Universal Fat binary magic.
+		m := uint32(magic[0])<<24 | uint32(magic[1])<<16 | uint32(magic[2])<<8 | uint32(magic[3])
+		switch m {
+		case 0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA:
+		default:
+			return fmt.Errorf("%w: missing Mach-O header", ErrInvalidBinary)
+		}
+	case "linux":
+		if magic[0] != 0x7f || magic[1] != 'E' || magic[2] != 'L' || magic[3] != 'F' {
+			return fmt.Errorf("%w: missing ELF header", ErrInvalidBinary)
+		}
 	}
 	return nil
 }

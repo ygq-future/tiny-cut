@@ -7,6 +7,6 @@ import (
 	"net/url"
 )
 
-func resolveOSProxy(*http.Request) (*url.URL, error) {
-	return nil, nil
+func resolveOSProxy(req *http.Request) (*url.URL, error) {
+	return http.ProxyFromEnvironment(req)
 }

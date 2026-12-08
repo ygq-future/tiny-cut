@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -28,8 +29,8 @@ var (
 	ErrRateLimited = errors.New("github api rate limit exceeded")
 	// ErrNoRelease indicates the repository has no published non-draft release yet.
 	ErrNoRelease = errors.New("no published github release found")
-	// ErrNoCompatibleAsset indicates the release does not contain a compatible Windows x64 binary.
-	ErrNoCompatibleAsset = errors.New("no compatible windows-amd64 asset in release")
+	// ErrNoCompatibleAsset indicates the release does not contain a compatible binary for the current platform.
+	ErrNoCompatibleAsset = errors.New("no compatible platform asset in release")
 )
 
 // ReleaseAsset describes a single downloadable file attached to a GitHub Release.
@@ -125,7 +126,7 @@ func CheckLatest(ctx context.Context, opts CheckOptions) (CheckResult, error) {
 		latestVer += "-" + strings.Join(parsedLatest.PreRelease, ".")
 	}
 
-	asset, isZip, ok := SelectWindowsAMD64Asset(latestVer, rel.Assets)
+	asset, isZip, ok := SelectAssetForPlatform(latestVer, runtime.GOOS, runtime.GOARCH, rel.Assets)
 	if !ok {
 		return CheckResult{}, ErrNoCompatibleAsset
 	}
@@ -160,18 +161,37 @@ func CheckLatest(ctx context.Context, opts CheckOptions) (CheckResult, error) {
 // SelectWindowsAMD64Asset chooses the best Windows x64 distribution artifact from release assets.
 // It prefers the standalone single-file `.exe` and falls back to the portable `.zip`.
 func SelectWindowsAMD64Asset(version string, assets []ReleaseAsset) (asset ReleaseAsset, isZip bool, ok bool) {
+	return SelectAssetForPlatform(version, "windows", "amd64", assets)
+}
+
+// SelectAssetForPlatform chooses the best distribution artifact for the given OS/arch pair.
+// It prefers the standalone executable and falls back to the portable `.zip` archive.
+func SelectAssetForPlatform(version, goos, goarch string, assets []ReleaseAsset) (asset ReleaseAsset, isZip bool, ok bool) {
 	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	exactExe := fmt.Sprintf("TinyCut-v%s-windows-amd64.exe", ver)
-	exactZip := fmt.Sprintf("TinyCut-v%s-windows-amd64-portable.zip", ver)
+	goos = strings.ToLower(strings.TrimSpace(goos))
+	goarch = strings.ToLower(strings.TrimSpace(goarch))
+	ext := ""
+	if goos == "windows" {
+		ext = ".exe"
+	}
+	exactBin := fmt.Sprintf("TinyCut-v%s-%s-%s%s", ver, goos, goarch, ext)
+	exactZip := fmt.Sprintf("TinyCut-v%s-%s-%s-portable.zip", ver, goos, goarch)
 
 	for _, a := range assets {
-		if strings.EqualFold(a.Name, exactExe) && a.BrowserDownloadURL != "" {
+		if strings.EqualFold(a.Name, exactBin) && a.BrowserDownloadURL != "" {
 			return a, false, true
 		}
 	}
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
-		if strings.HasSuffix(lower, ".exe") && strings.Contains(lower, "windows") && strings.Contains(lower, "amd64") && a.BrowserDownloadURL != "" {
+		if a.BrowserDownloadURL == "" || !strings.Contains(lower, goos) || !strings.Contains(lower, goarch) {
+			continue
+		}
+		if goos == "windows" {
+			if strings.HasSuffix(lower, ".exe") {
+				return a, false, true
+			}
+		} else if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".sha256") && !strings.HasSuffix(lower, ".txt") {
 			return a, false, true
 		}
 	}
@@ -182,7 +202,7 @@ func SelectWindowsAMD64Asset(version string, assets []ReleaseAsset) (asset Relea
 	}
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
-		if strings.HasSuffix(lower, ".zip") && strings.Contains(lower, "windows") && strings.Contains(lower, "amd64") && a.BrowserDownloadURL != "" {
+		if strings.HasSuffix(lower, ".zip") && strings.Contains(lower, goos) && strings.Contains(lower, goarch) && a.BrowserDownloadURL != "" {
 			return a, true, true
 		}
 	}

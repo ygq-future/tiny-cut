@@ -526,7 +526,12 @@ func writePortableZip(archivePath, srcBinPath string) error {
 		_ = srcFile.Close()
 	}()
 
-	binEntry, err := zw.Create(filepath.Base(srcBinPath))
+	binHeader := &zip.FileHeader{
+		Name:   filepath.Base(srcBinPath),
+		Method: zip.Deflate,
+	}
+	binHeader.SetMode(0o755)
+	binEntry, err := zw.CreateHeader(binHeader)
 	if err != nil {
 		_ = zw.Close()
 		return err
