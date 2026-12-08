@@ -89,7 +89,7 @@ type ApplyOptions struct {
 }
 
 // StageUpdate downloads the release asset into a sibling temp file next to TargetExePath,
-// verifies its SHA-256 checksum (when ChecksumURL is provided), extracts tiny-cut.exe if zipped,
+// verifies its SHA-256 checksum (when ChecksumURL is provided), extracts TinyCut.exe if zipped,
 // validates the PE header and `--version` output, and returns the staged file path.
 func StageUpdate(ctx context.Context, opts StageOptions) (string, error) {
 	if strings.TrimSpace(opts.Release.AssetURL) == "" {
@@ -441,7 +441,7 @@ func extractExeFromZip(zipPath, destDir string) (string, error) {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		if !strings.EqualFold(filepath.Base(f.Name), "tiny-cut.exe") {
+		if !strings.EqualFold(filepath.Base(f.Name), "TinyCut.exe") {
 			continue
 		}
 
@@ -474,7 +474,7 @@ func extractExeFromZip(zipPath, destDir string) (string, error) {
 		ok = true
 		return outPath, nil
 	}
-	return "", fmt.Errorf("%w: zip archive missing tiny-cut.exe", ErrInvalidBinary)
+	return "", fmt.Errorf("%w: zip archive missing TinyCut.exe", ErrInvalidBinary)
 }
 
 func verifyPEHeader(path string) error {

@@ -131,7 +131,7 @@ func validateVersionParity(canonical, releaseTag string) error {
 }
 
 func binaryPath(root string) string {
-	name := "tiny-cut"
+	name := "TinyCut"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -438,13 +438,13 @@ func cmdPack(root string) error {
 
 	srcPath := binaryPath(root)
 	ext := filepath.Ext(srcPath)
-	standaloneName := fmt.Sprintf("tiny-cut-v%s-%s-%s%s", ver, runtime.GOOS, runtime.GOARCH, ext)
+	standaloneName := fmt.Sprintf("TinyCut-v%s-%s-%s%s", ver, runtime.GOOS, runtime.GOARCH, ext)
 	standalonePath := filepath.Join(distDir, standaloneName)
 	if err := copyFile(srcPath, standalonePath); err != nil {
 		return err
 	}
 
-	portableName := fmt.Sprintf("tiny-cut-v%s-%s-%s-portable.zip", ver, runtime.GOOS, runtime.GOARCH)
+	portableName := fmt.Sprintf("TinyCut-v%s-%s-%s-portable.zip", ver, runtime.GOOS, runtime.GOARCH)
 	portablePath := filepath.Join(distDir, portableName)
 	if err := writePortableZip(portablePath, srcPath); err != nil {
 		return err

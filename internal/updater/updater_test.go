@@ -79,8 +79,8 @@ func TestCheckLatest_UpdateAvailableAndErrors(t *testing.T) {
 		"body": "Release notes",
 		"html_url": "https://github.com/ygq-future/tiny-cut/releases/tag/v0.2.0",
 		"assets": [
-			{"name": "tiny-cut-v0.2.0-windows-amd64-portable.zip", "browser_download_url": "` + srv.URL + `/zip", "size": 100},
-			{"name": "tiny-cut-v0.2.0-windows-amd64.exe", "browser_download_url": "` + srv.URL + `/exe", "size": 200},
+			{"name": "TinyCut-v0.2.0-windows-amd64-portable.zip", "browser_download_url": "` + srv.URL + `/zip", "size": 100},
+			{"name": "TinyCut-v0.2.0-windows-amd64.exe", "browser_download_url": "` + srv.URL + `/exe", "size": 200},
 			{"name": "SHA256SUMS.txt", "browser_download_url": "` + srv.URL + `/sums", "size": 64}
 		]
 	}`
@@ -97,7 +97,7 @@ func TestCheckLatest_UpdateAvailableAndErrors(t *testing.T) {
 	if !res.UpdateAvailable || res.LatestVersion != "0.2.0" {
 		t.Fatalf("unexpected CheckResult: %+v", res)
 	}
-	if res.Release.AssetName != "tiny-cut-v0.2.0-windows-amd64.exe" || res.Release.AssetIsZip {
+	if res.Release.AssetName != "TinyCut-v0.2.0-windows-amd64.exe" || res.Release.AssetIsZip {
 		t.Fatalf("expected standalone exe asset, got %+v", res.Release)
 	}
 	if res.Release.ChecksumURL != srv.URL+"/sums" {
@@ -151,7 +151,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
-	f, err := zw.Create("tiny-cut.exe")
+	f, err := zw.Create("TinyCut.exe")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +174,9 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 		case "/zip":
 			_, _ = w.Write(zipPayload)
 		case "/sums":
-			_, _ = fmt.Fprintf(w, "%s  tiny-cut-v0.2.0-windows-amd64.exe\n%s  tiny-cut-v0.2.0-windows-amd64-portable.zip\n", exeSumHex, zipSumHex)
+			_, _ = fmt.Fprintf(w, "%s  TinyCut-v0.2.0-windows-amd64.exe\n%s  TinyCut-v0.2.0-windows-amd64-portable.zip\n", exeSumHex, zipSumHex)
 		case "/bad-sums":
-			_, _ = fmt.Fprintf(w, "%s  tiny-cut-v0.2.0-windows-amd64.exe\n", strings.Repeat("0", 64))
+			_, _ = fmt.Fprintf(w, "%s  TinyCut-v0.2.0-windows-amd64.exe\n", strings.Repeat("0", 64))
 		default:
 			http.NotFound(w, r)
 		}
@@ -184,7 +184,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 	defer srv.Close()
 
 	installDir := t.TempDir()
-	targetExe := filepath.Join(installDir, "tiny-cut.exe")
+	targetExe := filepath.Join(installDir, "TinyCut.exe")
 
 	// 1. Standalone exe + valid checksum + custom VerifyBinary.
 	var stages []DownloadStage
@@ -193,7 +193,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 		HTTPClient:    srv.Client(),
 		Release: ReleaseInfo{
 			Version:     "0.2.0",
-			AssetName:   "tiny-cut-v0.2.0-windows-amd64.exe",
+			AssetName:   "TinyCut-v0.2.0-windows-amd64.exe",
 			AssetURL:    srv.URL + "/exe",
 			ChecksumURL: srv.URL + "/sums",
 		},
@@ -224,13 +224,13 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 		t.Fatalf("unexpected stages: %v", stages)
 	}
 
-	// 2. Zip fallback extracts tiny-cut.exe and cleans zip temp file.
+	// 2. Zip fallback extracts TinyCut.exe and cleans zip temp file.
 	stagedZipExe, err := StageUpdate(context.Background(), StageOptions{
 		TargetExePath: targetExe,
 		HTTPClient:    srv.Client(),
 		Release: ReleaseInfo{
 			Version:     "0.2.0",
-			AssetName:   "tiny-cut-v0.2.0-windows-amd64-portable.zip",
+			AssetName:   "TinyCut-v0.2.0-windows-amd64-portable.zip",
 			AssetURL:    srv.URL + "/zip",
 			AssetIsZip:  true,
 			ChecksumURL: srv.URL + "/sums",
@@ -252,7 +252,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 		HTTPClient:    srv.Client(),
 		Release: ReleaseInfo{
 			Version:     "0.2.0",
-			AssetName:   "tiny-cut-v0.2.0-windows-amd64.exe",
+			AssetName:   "TinyCut-v0.2.0-windows-amd64.exe",
 			AssetURL:    srv.URL + "/exe",
 			ChecksumURL: srv.URL + "/bad-sums",
 		},
@@ -266,7 +266,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 		HTTPClient:    srv.Client(),
 		Release: ReleaseInfo{
 			Version:   "0.2.0",
-			AssetName: "tiny-cut-v0.2.0-windows-amd64.exe",
+			AssetName: "TinyCut-v0.2.0-windows-amd64.exe",
 			AssetURL:  srv.URL + "/bad-exe",
 		},
 	}); !errors.Is(err, ErrInvalidBinary) {
@@ -284,7 +284,7 @@ func TestStageUpdate_ChecksumZipAndErrors(t *testing.T) {
 
 func TestApplyAndRelaunch_SwapAndRollback(t *testing.T) {
 	dir := t.TempDir()
-	currentExe := filepath.Join(dir, "tiny-cut.exe")
+	currentExe := filepath.Join(dir, "TinyCut.exe")
 	stagedExe := filepath.Join(dir, ".tinycut-update-1.tmp")
 	portableMarker := filepath.Join(dir, "portable")
 

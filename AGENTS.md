@@ -4,7 +4,7 @@
 
 ## Canonical Commands
 - Sync Dependencies: `go mod download`
-- Build Binary: `go run ./scripts/ctl build` (outputs to `out/bin/tiny-cut.exe`)
+- Build Binary: `go run ./scripts/ctl build` (outputs to `out/bin/TinyCut.exe`)
 - Run Tests: `go run ./scripts/ctl test` (coverage written to `out/coverage/coverage.out`)
 - Single Package Test: `go test -count=1 ./internal/<pkg>`
 - Single Quality Stage: `go run ./scripts/ctl quality --stage <format|mod|vet|lsp|lint|test|build|version>`

@@ -1,6 +1,6 @@
 <div align="center">
 
-# tiny-cut
+# TinyCut
 
 **轻量、精致、零冻帧的 Windows x64 单轨视频裁剪与拼接工具。**
 
@@ -17,11 +17,11 @@
 
 ---
 
-## 为什么做 tiny-cut？
+## 为什么做 TinyCut？
 
 传统开源非线性剪辑软件在处理可变帧率（VFR）或多格式混拼素材时，极易在成片中烧录长达数秒的**画面定格、声音照常**冻帧；而轻量化工具往往界面繁杂、暴露底层 FFmpeg 参数或难以稳定完成跨格式拼接。
 
-`tiny-cut` 刻意聚焦于一条极简工作流——**导入素材 → 单轨裁剪与排序 → 稳定拼接导出**——提供原生 GPU 级别的丝滑交互体验，零编码决策负担。
+TinyCut 刻意聚焦于一条极简工作流——**导入素材 → 单轨裁剪与排序 → 稳定拼接导出**——提供原生 GPU 级别的丝滑交互体验，零编码决策负担。
 
 ## 核心特性
 
@@ -39,14 +39,14 @@
 
 | 分发形态 | 文件名 | 数据目录 | 适用场景 |
 | --- | --- | --- | --- |
-| **标准独立版（EXE）** | `tiny-cut-v<ver>-windows-amd64.exe` | `%LOCALAPPDATA%\tiny-cut\` | 日常单文件直接运行 |
-| **便携版（Portable ZIP）** | `tiny-cut-v<ver>-windows-amd64-portable.zip` | `<exe-dir>\data\` | U 盘随身携带、零系统残留 |
+| **标准独立版（EXE）** | `TinyCut-v<ver>-windows-amd64.exe` | `%LOCALAPPDATA%\tiny-cut\` | 日常单文件直接运行 |
+| **便携版（Portable ZIP）** | `TinyCut-v<ver>-windows-amd64-portable.zip` | `<exe-dir>\data\` | U 盘随身携带、零系统残留 |
 
-> **便携模式**：只需在 `tiny-cut.exe` 同级目录放置一个空的 `portable` 文件（便携版压缩包已内置），所有设置、暂存、日志与缓存都将严格隔离在 `<exe-dir>\data\` 中。
+> **便携模式**：只需在 `TinyCut.exe` 同级目录放置一个空的 `portable` 文件（便携版压缩包已内置），所有设置、暂存、日志与缓存都将严格隔离在 `<exe-dir>\data\` 中。
 
 ### FFmpeg 依赖
 
-`tiny-cut` 按以下顺序自动查找 `ffmpeg.exe` 与 `ffprobe.exe`：
+TinyCut 按以下顺序自动查找 `ffmpeg.exe` 与 `ffprobe.exe`：
 1. 系统 `PATH`
 2. `<exe-dir>\bin\`
 3. `<AppDataDir>\bin\`
@@ -90,7 +90,7 @@
 # 启用本地 Git 钩子（克隆后执行一次）
 git config core.hooksPath .githooks
 
-# 构建可执行文件 -> out/bin/tiny-cut.exe
+# 构建可执行文件 -> out/bin/TinyCut.exe
 go run ./scripts/ctl build
 
 # 运行单元测试并生成覆盖率 -> out/coverage/coverage.out

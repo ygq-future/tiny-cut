@@ -161,8 +161,8 @@ func CheckLatest(ctx context.Context, opts CheckOptions) (CheckResult, error) {
 // It prefers the standalone single-file `.exe` and falls back to the portable `.zip`.
 func SelectWindowsAMD64Asset(version string, assets []ReleaseAsset) (asset ReleaseAsset, isZip bool, ok bool) {
 	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	exactExe := fmt.Sprintf("tiny-cut-v%s-windows-amd64.exe", ver)
-	exactZip := fmt.Sprintf("tiny-cut-v%s-windows-amd64-portable.zip", ver)
+	exactExe := fmt.Sprintf("TinyCut-v%s-windows-amd64.exe", ver)
+	exactZip := fmt.Sprintf("TinyCut-v%s-windows-amd64-portable.zip", ver)
 
 	for _, a := range assets {
 		if strings.EqualFold(a.Name, exactExe) && a.BrowserDownloadURL != "" {

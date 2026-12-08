@@ -55,7 +55,7 @@ func TestValidateCommitMessage(t *testing.T) {
 
 func TestWritePortableZip(t *testing.T) {
 	tmp := t.TempDir()
-	fakeBin := filepath.Join(tmp, "tiny-cut.exe")
+	fakeBin := filepath.Join(tmp, "TinyCut.exe")
 	if err := os.WriteFile(fakeBin, []byte("stub-binary"), 0o600); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
@@ -77,8 +77,8 @@ func TestWritePortableZip(t *testing.T) {
 	for _, f := range zr.File {
 		found[f.Name] = true
 	}
-	if !found["tiny-cut.exe"] {
-		t.Error("portable zip missing tiny-cut.exe")
+	if !found["TinyCut.exe"] {
+		t.Error("portable zip missing TinyCut.exe")
 	}
 	if !found["portable"] {
 		t.Error("portable zip missing portable marker file")
@@ -96,8 +96,8 @@ func TestBuildLDFlags(t *testing.T) {
 
 func TestWriteSHA256Sums(t *testing.T) {
 	dir := t.TempDir()
-	aPath := filepath.Join(dir, "tiny-cut-v0.1.0-windows-amd64.exe")
-	bPath := filepath.Join(dir, "tiny-cut-v0.1.0-windows-amd64-portable.zip")
+	aPath := filepath.Join(dir, "TinyCut-v0.1.0-windows-amd64.exe")
+	bPath := filepath.Join(dir, "TinyCut-v0.1.0-windows-amd64-portable.zip")
 	if err := os.WriteFile(aPath, []byte("exe-payload"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -116,8 +116,8 @@ func TestWriteSHA256Sums(t *testing.T) {
 	}
 	sumA := sha256.Sum256([]byte("exe-payload"))
 	sumB := sha256.Sum256([]byte("zip-payload"))
-	want := hex.EncodeToString(sumA[:]) + "  tiny-cut-v0.1.0-windows-amd64.exe\n" +
-		hex.EncodeToString(sumB[:]) + "  tiny-cut-v0.1.0-windows-amd64-portable.zip\n"
+	want := hex.EncodeToString(sumA[:]) + "  TinyCut-v0.1.0-windows-amd64.exe\n" +
+		hex.EncodeToString(sumB[:]) + "  TinyCut-v0.1.0-windows-amd64-portable.zip\n"
 	if strings.ReplaceAll(string(raw), "\r\n", "\n") != want {
 		t.Fatalf("SHA256SUMS.txt mismatch:\ngot:\n%s\nwant:\n%s", string(raw), want)
 	}

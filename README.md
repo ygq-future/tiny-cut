@@ -1,6 +1,6 @@
 <div align="center">
 
-# tiny-cut
+# TinyCut
 
 **A lightweight, anti-freeze, single-track video trimmer and concatenator for Windows x64.**
 
@@ -17,11 +17,11 @@ Built with pure Go ([`mygo`](https://github.com/egoist/mygo) native Direct3D 11 
 
 ---
 
-## Why tiny-cut?
+## Why TinyCut?
 
 Traditional open-source NLEs often burn multi-second **frozen frames** into exports when splicing variable-frame-rate (VFR) or mixed-format recordings. Lightweight cutters, on the other hand, tend to expose raw FFmpeg complexity or struggle with cross-format concatenation.
 
-`tiny-cut` stays intentionally focused on one workflow — **import → trim & reorder on a single magnetic track → export reliably** — with native GPU smoothness and zero encoding guesswork.
+TinyCut stays intentionally focused on one workflow — **import → trim & reorder on a single magnetic track → export reliably** — with native GPU smoothness and zero encoding guesswork.
 
 ## Highlights
 
@@ -39,19 +39,19 @@ Grab the latest release from [GitHub Releases](https://github.com/ygq-future/tin
 
 | Package | File | Data Directory | Best For |
 | --- | --- | --- | --- |
-| **Standalone EXE** | `tiny-cut-v<ver>-windows-amd64.exe` | `%LOCALAPPDATA%\tiny-cut\` | Everyday single-file use |
-| **Portable ZIP** | `tiny-cut-v<ver>-windows-amd64-portable.zip` | `<exe-dir>\data\` | USB drives & zero-residue setups |
+| **Standalone EXE** | `TinyCut-v<ver>-windows-amd64.exe` | `%LOCALAPPDATA%\tiny-cut\` | Everyday single-file use |
+| **Portable ZIP** | `TinyCut-v<ver>-windows-amd64-portable.zip` | `<exe-dir>\data\` | USB drives & zero-residue setups |
 
-> **Portable Mode**: Simply place an empty `portable` file next to `tiny-cut.exe` (included in the Portable ZIP) to isolate all settings, autosaves, logs, and caches inside `<exe-dir>\data\`.
+> **Portable Mode**: Simply place an empty `portable` file next to `TinyCut.exe` (included in the Portable ZIP) to isolate all settings, autosaves, logs, and caches inside `<exe-dir>\data\`.
 
 ### FFmpeg Dependency
 
-`tiny-cut` looks for `ffmpeg.exe` and `ffprobe.exe` in this order:
+TinyCut looks for `ffmpeg.exe` and `ffprobe.exe` in this order:
 1. System `PATH`
 2. `<exe-dir>\bin\`
 3. `<AppDataDir>\bin\`
 
-If neither is found on first launch, `tiny-cut` provides a **one-click in-app downloader** (or you can install manually via `winget install Gyan.FFmpeg`).
+If neither is found on first launch, TinyCut provides a **one-click in-app downloader** (or you can install manually via `winget install Gyan.FFmpeg`).
 
 ## Keyboard Shortcuts
 
@@ -90,7 +90,7 @@ All build, quality, and packaging workflows are implemented in pure Go under `sc
 # Enable local Git hooks (once after clone)
 git config core.hooksPath .githooks
 
-# Build binary -> out/bin/tiny-cut.exe
+# Build binary -> out/bin/TinyCut.exe
 go run ./scripts/ctl build
 
 # Run tests with coverage -> out/coverage/coverage.out
