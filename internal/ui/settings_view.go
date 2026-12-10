@@ -228,7 +228,7 @@ func renderSettingsModal(
 
 			verLabel := strings.TrimPrefix(strings.TrimSpace(s.env.appVersion), "v")
 			if verLabel == "" {
-				verLabel = "0.1.0"
+				verLabel = "0.1.1"
 			}
 			renderSettingRow(c, pal, i18n.T(lang, i18n.KeySettingsVersion), func() {
 				mygoui.Text(c, fmt.Sprintf("%s v%s", i18n.T(lang, i18n.KeyAppName), verLabel)).
