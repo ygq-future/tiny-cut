@@ -320,3 +320,87 @@ func TestProjectFile_PlaybackSettingsRoundTripAndLegacyDefaults(t *testing.T) {
 		t.Fatalf("unexpected legacy defaults: %+v", legacyDoc)
 	}
 }
+
+func TestProjectDocumentCachePreferenceAndExportMetadata(t *testing.T) {
+	dir := t.TempDir()
+
+	legacyPath := filepath.Join(dir, "legacy-cache.tinycut.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"assets":[],"clips":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.ClearsCacheOnExit() || legacy.HasExported() {
+		t.Fatalf("expected legacy project defaults to keep cache and no exports, got %+v", legacy)
+	}
+
+	doc := Document{Version: FormatVersion}
+	doc.SetClearCacheOnExit(false)
+	cp := doc.Clone()
+	*cp.ClearCacheOnExit = true
+	if doc.ClearsCacheOnExit() {
+		t.Fatal("Clone must deep-copy ClearCacheOnExit")
+	}
+
+	clearPref := Document{Version: FormatVersion}
+	clearPref.SetClearCacheOnExit(true)
+	if !clearPref.ClearsCacheOnExit() {
+		t.Fatal("explicit clear-cache preference must be honored without exports")
+	}
+
+	doc.RecordExportSuccess()
+	doc.RecordExportSuccess()
+	if !doc.HasExported() || doc.ExportCount != 2 {
+		t.Fatalf("unexpected export count after two successes: %d", doc.ExportCount)
+	}
+	if doc.ClearsCacheOnExit() {
+		t.Fatal("successful exports must retain the project cache")
+	}
+	doc.SetClearCacheOnExit(true)
+	if doc.ClearsCacheOnExit() {
+		t.Fatal("exported projects must never clear their cache on exit")
+	}
+	doc.SetClearCacheOnExit(false)
+
+	path := filepath.Join(dir, "exported.tinycut.json")
+	if err := SaveProjectFile(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ExportCount != 2 || loaded.ClearsCacheOnExit() {
+		t.Fatalf("cache/export metadata round-trip mismatch: %+v", loaded)
+	}
+
+	// A tampered exported project still retains its cache after normalization.
+	rawPath := filepath.Join(dir, "tampered.tinycut.json")
+	if err := os.WriteFile(rawPath, []byte(`{"version":1,"assets":[],"clips":[],"clear_cache_on_exit":true,"export_count":3}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tampered, err := Load(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tampered.ClearsCacheOnExit() {
+		t.Fatal("exported project must normalize to retain cache")
+	}
+
+	// A project that explicitly disabled cleanup round-trips that preference.
+	keepPath := filepath.Join(dir, "keep.tinycut.json")
+	keep := Document{Version: FormatVersion, Assets: []AssetRef{}, Clips: []ClipRef{}}
+	keep.SetClearCacheOnExit(false)
+	if err := SaveProjectFile(keepPath, keep); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := Load(keepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.ClearsCacheOnExit() {
+		t.Fatalf("expected explicit keep-cache preference to round-trip, got %+v", kept)
+	}
+}

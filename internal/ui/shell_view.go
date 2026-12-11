@@ -420,6 +420,7 @@ func renderTitleBar(
 					components.Tooltip(c, pal, statusDot, statusText, "")
 				})
 				exportRunning := s.export != nil && s.export.Running()
+				renderProjectCacheControl(c, s, pal, lang, projPath)
 				if components.Button(c, pal, i18n.T(lang, i18n.KeyActionOpen), components.ButtonOptions{
 					Key:      "tb-open",
 					Variant:  components.ButtonTitleBar,
@@ -528,6 +529,42 @@ func sameProjectPath(a, b string) bool {
 		return false
 	}
 	return media.NormalizePathKey(a) == media.NormalizePathKey(b)
+}
+
+func renderProjectCacheControl(
+	c *mygoui.Context,
+	s *ShellState,
+	pal theme.Palette,
+	lang i18n.Language,
+	projectPath string,
+) {
+	if s.project == nil || strings.TrimSpace(projectPath) == "" {
+		return
+	}
+	clearOnExit := s.project.ClearCacheOnExit()
+	exportCount := s.project.ExportCount()
+
+	labelKey := i18n.KeyProjectCacheKeepOnExit
+	tooltipKey := i18n.KeyTooltipProjectCacheKeep
+	if clearOnExit {
+		labelKey = i18n.KeyProjectCacheClearOnExit
+		tooltipKey = i18n.KeyTooltipProjectCacheClear
+	}
+	tooltip := i18n.T(lang, tooltipKey)
+	if exportCount > 0 {
+		tooltip = i18n.Tf(lang, i18n.KeyTooltipProjectCacheExported, exportCount)
+	}
+
+	if components.Button(c, pal, i18n.T(lang, labelKey), components.ButtonOptions{
+		Key:      "tb-project-cache",
+		Variant:  components.ButtonTitleBar,
+		Size:     components.ButtonSizeXS,
+		Active:   clearOnExit,
+		Disabled: exportCount > 0,
+		Tooltip:  tooltip,
+	}).Clicked() {
+		s.project.SetClearCacheOnExit(!clearOnExit)
+	}
 }
 
 func renderRecentProjectsControl(

@@ -464,6 +464,11 @@ func NewShellState(cfg ShellConfig) *ShellState {
 				st.LastExportDir = dir
 			})
 		},
+		OnExportSucceeded: func(media.ExportResult) {
+			if s.project != nil {
+				s.project.RecordExportSuccess()
+			}
+		},
 		OnPausePreview: func() {
 			if s.preview != nil {
 				s.preview.Pause()
@@ -1029,6 +1034,16 @@ func (s *ShellState) Settings() settings.Settings {
 	st.RecentProjects = slices.Clone(st.RecentProjects)
 	s.mu.Unlock()
 	return st
+}
+
+// ShouldClearCacheOnExit reports whether shutdown should clear the preprocessing cache.
+// Saved projects own their cache policy (default: keep). Untitled workspaces follow the
+// global settings switch.
+func (s *ShellState) ShouldClearCacheOnExit() bool {
+	if s.project != nil && strings.TrimSpace(s.project.Path()) != "" {
+		return s.project.ClearCacheOnExit()
+	}
+	return s.Settings().ClearCacheOnExit
 }
 
 // RecentProjects returns the most-recent-first list of saved or opened project paths.

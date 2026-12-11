@@ -55,6 +55,8 @@ type ProjectSession struct {
 	autosaver               *project.Autosaver
 	projectPath             string
 	projectDirty            bool
+	clearCacheOnExit        bool
+	exportCount             int
 	suppressAutosave        bool
 	preserveAutosaveOnClose bool
 	recoveredBannerOpen     bool
@@ -128,6 +130,80 @@ func (p *ProjectSession) Dirty() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.projectDirty
+}
+
+// ClearCacheOnExit reports whether this project's preprocessing cache should be cleared on exit.
+func (p *ProjectSession) ClearCacheOnExit() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clearCacheOnExit
+}
+
+// ExportCount reports how many successful exports this project has recorded.
+func (p *ProjectSession) ExportCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exportCount
+}
+
+// SetClearCacheOnExit stores this project's cache cleanup preference and persists it
+// for saved projects. Projects that have exported successfully always retain their cache.
+func (p *ProjectSession) SetClearCacheOnExit(on bool) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.exportCount > 0 {
+		on = false
+	}
+	p.clearCacheOnExit = on
+	path := p.projectPath
+	count := p.exportCount
+	p.mu.Unlock()
+
+	if path != "" {
+		if err := persistProjectMetadata(path, count, on); err != nil {
+			applog.Warn("persist project cache preference failed", "path", path, "err", err)
+			p.MarkEdited()
+		}
+	} else {
+		p.MarkEdited()
+	}
+	p.invalidate()
+}
+
+// RecordExportSuccess records a completed export in this project, keeps its preprocessing
+// cache on exit, and persists the metadata immediately for saved projects.
+func (p *ProjectSession) RecordExportSuccess() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.exportCount++
+	p.clearCacheOnExit = false
+	path := p.projectPath
+	count := p.exportCount
+	p.mu.Unlock()
+
+	if path != "" {
+		if err := persistProjectMetadata(path, count, false); err != nil {
+			applog.Warn("persist project export metadata failed", "path", path, "err", err)
+			p.MarkEdited()
+		}
+	} else {
+		p.MarkEdited()
+	}
+	p.invalidate()
+}
+
+func persistProjectMetadata(path string, exportCount int, clearCacheOnExit bool) error {
+	doc, err := project.Load(path)
+	if err != nil {
+		return err
+	}
+	doc.ExportCount = exportCount
+	doc.SetClearCacheOnExit(clearCacheOnExit)
+	return project.SaveProjectFile(path, doc)
 }
 
 // TitleBarStatus returns the current project path and dirty flag for title bar rendering.
@@ -250,6 +326,8 @@ func (p *ProjectSession) BuildDocument() project.Document {
 	p.mu.Lock()
 	projPath := p.projectPath
 	dirty := p.projectDirty
+	clearCacheOnExit := p.clearCacheOnExit
+	exportCount := p.exportCount
 	p.mu.Unlock()
 
 	volCopy := volume
@@ -268,10 +346,12 @@ func (p *ProjectSession) BuildDocument() project.Document {
 		AssetPosNS:    int64(assetPos),
 		Assets:        make([]project.AssetRef, 0, len(assetsSnap)),
 		Clips:         make([]project.ClipRef, 0, len(tlClips)),
+		ExportCount:   exportCount,
 		SavedAt:       time.Now().UTC(),
 		ProjectPath:   projPath,
 		Dirty:         dirty,
 	}
+	doc.SetClearCacheOnExit(clearCacheOnExit)
 	for _, a := range assetsSnap {
 		doc.Assets = append(doc.Assets, project.AssetRef{
 			ID:               a.ID,
@@ -496,6 +576,8 @@ func (p *ProjectSession) Reset() {
 	p.mu.Lock()
 	p.projectPath = ""
 	p.projectDirty = false
+	p.clearCacheOnExit = false
+	p.exportCount = 0
 	p.recoveredBannerOpen = false
 	p.recoveredMissing = 0
 	p.notice = localizedMsg{}
@@ -677,6 +759,8 @@ func (p *ProjectSession) applyDocument(doc project.Document, projectPath string,
 	p.mu.Lock()
 	p.projectPath = strings.TrimSpace(projectPath)
 	p.projectDirty = dirty
+	p.clearCacheOnExit = doc.ClearsCacheOnExit()
+	p.exportCount = doc.ExportCount
 	p.recoveredBannerOpen = recovered
 	if recovered {
 		p.recoveredMissing = missingCount

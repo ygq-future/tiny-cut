@@ -535,8 +535,9 @@ func Run() error {
 	if watchdog != nil {
 		watchdog.Stop()
 	}
+	clearCacheOnExit := shell.ShouldClearCacheOnExit()
 	shell.Close()
-	if shell.Settings().ClearCacheOnExit {
+	if clearCacheOnExit {
 		_ = settings.ClearDir(paths.CacheDir)
 	}
 	if runErr != nil {

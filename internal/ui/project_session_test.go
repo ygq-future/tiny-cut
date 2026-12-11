@@ -260,3 +260,64 @@ func TestInspector_CollectSnapshotNarrowDataSource(t *testing.T) {
 		t.Fatalf("expected inspected asset insp.mp4 and non-empty workspace, got %+v", snap)
 	}
 }
+
+func TestProjectSession_ProjectCachePreferenceAndExportMetadata(t *testing.T) {
+	dataRoot := t.TempDir()
+	sess, _, _ := setupStandaloneProjectSession(t, dataRoot, 20*time.Millisecond, nil)
+
+	if sess.ClearCacheOnExit() || sess.ExportCount() != 0 {
+		t.Fatalf("new project must default to keeping cache with zero exports, got clear=%v count=%d", sess.ClearCacheOnExit(), sess.ExportCount())
+	}
+
+	projPath := filepath.Join(t.TempDir(), "cache-pref.tinycut.json")
+	if err := sess.SaveToPath(projPath); err != nil {
+		t.Fatalf("SaveToPath failed: %v", err)
+	}
+	doc, err := project.Load(projPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ClearsCacheOnExit() || doc.ExportCount != 0 {
+		t.Fatalf("expected saved project to keep cache by default, got %+v", doc)
+	}
+
+	sess.SetClearCacheOnExit(true)
+	if !sess.ClearCacheOnExit() {
+		t.Fatal("expected in-memory project preference to update")
+	}
+	doc, err = project.Load(projPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.ClearsCacheOnExit() {
+		t.Fatalf("expected clear-cache preference persisted without an explicit save, got %+v", doc)
+	}
+
+	sess.RecordExportSuccess()
+	if sess.ExportCount() != 1 || sess.ClearCacheOnExit() {
+		t.Fatalf("expected export to record count and keep cache, got count=%d clear=%v", sess.ExportCount(), sess.ClearCacheOnExit())
+	}
+	doc, err = project.Load(projPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ExportCount != 1 || doc.ClearsCacheOnExit() {
+		t.Fatalf("expected export metadata persisted immediately, got %+v", doc)
+	}
+
+	sess.SetClearCacheOnExit(true)
+	if sess.ClearCacheOnExit() {
+		t.Fatal("exported project must not re-enable cache cleanup")
+	}
+
+	sess.Reset()
+	if sess.ClearCacheOnExit() || sess.ExportCount() != 0 {
+		t.Fatalf("Reset must restore new-project cache defaults, got clear=%v count=%d", sess.ClearCacheOnExit(), sess.ExportCount())
+	}
+	if err := sess.OpenFile(projPath); err != nil {
+		t.Fatalf("OpenFile failed: %v", err)
+	}
+	if sess.ExportCount() != 1 || sess.ClearCacheOnExit() {
+		t.Fatalf("expected reopened project to restore export metadata and retained cache, got clear=%v count=%d", sess.ClearCacheOnExit(), sess.ExportCount())
+	}
+}

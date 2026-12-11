@@ -61,6 +61,7 @@ type ExportConfig struct {
 	RevealFile          func(path string) error
 	PlayFile            func(path string) error
 	OnSaveLastExportDir func(dir string)
+	OnExportSucceeded   func(result media.ExportResult)
 	OnPausePreview      func()
 	OnTaskbarProgress   func(active bool, fraction float64)
 	OnInvalidate        func()
@@ -950,6 +951,9 @@ func (s *ExportState) Start(services mygoui.Services) bool {
 
 			if s.cfg.OnSaveLastExportDir != nil {
 				s.cfg.OnSaveLastExportDir(filepath.Dir(res.OutputPath))
+			}
+			if s.cfg.OnExportSucceeded != nil {
+				s.cfg.OnExportSucceeded(res)
 			}
 
 			if s.cfg.GetSettings != nil {

@@ -39,23 +39,25 @@ var (
 
 // Document is the lightweight JSON representation of a tiny-cut project or autosave session.
 type Document struct {
-	Version       int        `json:"version"`
-	TargetFPS     int        `json:"target_fps,omitempty"`
-	PlayheadNS    int64      `json:"playhead_ns"`
-	ZoomPPS       float64    `json:"zoom_pps,omitempty"`
-	ScrollX       float64    `json:"scroll_x,omitempty"`
-	Volume        *float64   `json:"volume,omitempty"`
-	Muted         bool       `json:"muted,omitempty"`
-	PlaybackRate  float64    `json:"playback_rate,omitempty"`
-	Playing       bool       `json:"playing,omitempty"`
-	PreviewMode   string     `json:"preview_mode,omitempty"`
-	ActiveAssetID string     `json:"active_asset_id,omitempty"`
-	AssetPosNS    int64      `json:"asset_pos_ns,omitempty"`
-	Assets        []AssetRef `json:"assets"`
-	Clips         []ClipRef  `json:"clips"`
-	SavedAt       time.Time  `json:"saved_at,omitzero"`
-	ProjectPath   string     `json:"project_path,omitempty"`
-	Dirty         bool       `json:"dirty,omitempty"`
+	Version          int        `json:"version"`
+	TargetFPS        int        `json:"target_fps,omitempty"`
+	PlayheadNS       int64      `json:"playhead_ns"`
+	ZoomPPS          float64    `json:"zoom_pps,omitempty"`
+	ScrollX          float64    `json:"scroll_x,omitempty"`
+	Volume           *float64   `json:"volume,omitempty"`
+	Muted            bool       `json:"muted,omitempty"`
+	PlaybackRate     float64    `json:"playback_rate,omitempty"`
+	Playing          bool       `json:"playing,omitempty"`
+	PreviewMode      string     `json:"preview_mode,omitempty"`
+	ActiveAssetID    string     `json:"active_asset_id,omitempty"`
+	AssetPosNS       int64      `json:"asset_pos_ns,omitempty"`
+	Assets           []AssetRef `json:"assets"`
+	Clips            []ClipRef  `json:"clips"`
+	ClearCacheOnExit *bool      `json:"clear_cache_on_exit,omitempty"`
+	ExportCount      int        `json:"export_count,omitempty"`
+	SavedAt          time.Time  `json:"saved_at,omitzero"`
+	ProjectPath      string     `json:"project_path,omitempty"`
+	Dirty            bool       `json:"dirty,omitempty"`
 }
 
 // AssetRef stores lightweight source and preprocessing cache references for a media pool item.
@@ -125,12 +127,43 @@ func DisplayName(path string) string {
 	return filepath.Base(trimmed)
 }
 
+// ClearsCacheOnExit reports whether this project requests cache cleanup on application exit.
+// Projects default to keeping their preprocessing cache; a project that has exported
+// successfully always retains it.
+func (d Document) ClearsCacheOnExit() bool {
+	if d.HasExported() {
+		return false
+	}
+	return d.ClearCacheOnExit != nil && *d.ClearCacheOnExit
+}
+
+// SetClearCacheOnExit stores the per-project cache cleanup preference.
+func (d *Document) SetClearCacheOnExit(on bool) {
+	v := on
+	d.ClearCacheOnExit = &v
+}
+
+// HasExported reports whether this project has completed at least one successful export.
+func (d Document) HasExported() bool {
+	return d.ExportCount > 0
+}
+
+// RecordExportSuccess increments the project export count and keeps this project's cache on exit.
+func (d *Document) RecordExportSuccess() {
+	d.ExportCount++
+	d.SetClearCacheOnExit(false)
+}
+
 // Clone returns a deep copy of Document.
 func (d Document) Clone() Document {
 	cp := d
 	if d.Volume != nil {
 		v := *d.Volume
 		cp.Volume = &v
+	}
+	if d.ClearCacheOnExit != nil {
+		v := *d.ClearCacheOnExit
+		cp.ClearCacheOnExit = &v
 	}
 	if d.Assets != nil {
 		cp.Assets = make([]AssetRef, len(d.Assets))
@@ -277,21 +310,30 @@ func normalizeDocument(doc Document) Document {
 	}
 
 	out := Document{
-		Version:       doc.Version,
-		TargetFPS:     media.NormalizeTargetFPS(doc.TargetFPS),
-		PlayheadNS:    max(doc.PlayheadNS, 0),
-		ZoomPPS:       zoomPPS,
-		ScrollX:       scrollX,
-		Volume:        volPtr,
-		Muted:         doc.Muted,
-		PlaybackRate:  rate,
-		Playing:       doc.Playing,
-		PreviewMode:   previewMode,
-		ActiveAssetID: activeAssetID,
-		AssetPosNS:    assetPosNS,
-		SavedAt:       doc.SavedAt,
-		ProjectPath:   strings.TrimSpace(doc.ProjectPath),
-		Dirty:         doc.Dirty,
+		Version:          doc.Version,
+		TargetFPS:        media.NormalizeTargetFPS(doc.TargetFPS),
+		PlayheadNS:       max(doc.PlayheadNS, 0),
+		ZoomPPS:          zoomPPS,
+		ScrollX:          scrollX,
+		Volume:           volPtr,
+		Muted:            doc.Muted,
+		PlaybackRate:     rate,
+		Playing:          doc.Playing,
+		PreviewMode:      previewMode,
+		ActiveAssetID:    activeAssetID,
+		AssetPosNS:       assetPosNS,
+		ClearCacheOnExit: doc.ClearCacheOnExit,
+		ExportCount:      max(doc.ExportCount, 0),
+		SavedAt:          doc.SavedAt,
+		ProjectPath:      strings.TrimSpace(doc.ProjectPath),
+		Dirty:            doc.Dirty,
+	}
+	if out.ClearCacheOnExit != nil {
+		v := *out.ClearCacheOnExit
+		out.ClearCacheOnExit = &v
+	}
+	if out.ExportCount > 0 {
+		out.SetClearCacheOnExit(false)
 	}
 
 	assets := make([]AssetRef, 0, len(doc.Assets))

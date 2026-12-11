@@ -15,6 +15,7 @@ import (
 
 	"tiny-cut/internal/i18n"
 	"tiny-cut/internal/media"
+	"tiny-cut/internal/project"
 	"tiny-cut/internal/settings"
 )
 
@@ -304,6 +305,7 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 
 	st := settings.Default()
 	st.AfterExport = settings.AfterExportReveal
+	st.ClearCacheOnExit = true
 
 	var shell *ShellState
 	var pool *media.Pool
@@ -350,8 +352,15 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 	defer pool.Close()
 
 	importTestClipAndAddToTimeline(t, shell, pool, filepath.Join(srcDir, "clip.mp4"))
-	if err := shell.SaveProjectToPath(filepath.Join(t.TempDir(), "clean.tinycut.json")); err != nil {
+	if !shell.ShouldClearCacheOnExit() {
+		t.Fatal("untitled workspace should follow the enabled global cache cleanup switch")
+	}
+	projPath := filepath.Join(t.TempDir(), "clean.tinycut.json")
+	if err := shell.SaveProjectToPath(projPath); err != nil {
 		t.Fatal(err)
+	}
+	if shell.ShouldClearCacheOnExit() {
+		t.Fatal("newly saved project should keep its cache by default")
 	}
 
 	tester := mygoui.NewTester(func(c *mygoui.Context) {
@@ -360,6 +369,19 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 	tester.SetLocale("zh-CN")
 	tester.SetTitleBar(mygoui.TitleBar{Height: 36, Right: 138})
 	tester.Frame()
+
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyProjectCacheKeepOnExit)); err != nil {
+		t.Fatalf("click project cache keep toggle failed: %v", err)
+	}
+	if !shell.ShouldClearCacheOnExit() || !shell.project.ClearCacheOnExit() {
+		t.Fatal("expected title bar toggle to enable cache cleanup for the project")
+	}
+	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyProjectCacheClearOnExit)); err != nil {
+		t.Fatalf("click project cache clear toggle failed: %v", err)
+	}
+	if shell.ShouldClearCacheOnExit() || shell.project.ClearCacheOnExit() {
+		t.Fatal("expected title bar toggle to keep the project cache again")
+	}
 
 	tester.Key(mygoui.Ctrl, mygoui.KeyE)
 	outPath := shell.Export().OutputPath()
@@ -404,6 +426,17 @@ func TestExportUI_ProgressCompletionRevealPlayAndLastDirPersistence(t *testing.T
 	}
 	if persisted.LastExportDir != filepath.Dir(outPath) {
 		t.Fatalf("expected LastExportDir %q persisted, got %q", filepath.Dir(outPath), persisted.LastExportDir)
+	}
+
+	waitExportUntil(t, func() bool {
+		doc, err := project.Load(projPath)
+		return err == nil && doc.ExportCount == 1 && !doc.ClearsCacheOnExit()
+	})
+	if shell.project.ExportCount() != 1 || shell.project.ClearCacheOnExit() {
+		t.Fatalf("expected project to record one export and retain cache, got count=%d clear=%v", shell.project.ExportCount(), shell.project.ClearCacheOnExit())
+	}
+	if shell.ShouldClearCacheOnExit() {
+		t.Fatal("successful export must keep the project cache despite the global cleanup switch")
 	}
 
 	if err := tester.Click(i18n.T(i18n.LangZhCN, i18n.KeyExportPlay)); err != nil {
