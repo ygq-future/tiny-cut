@@ -191,6 +191,10 @@ func NewShellState(cfg ShellConfig) *ShellState {
 	if autosavePath == "" && strings.TrimSpace(rt.DataRoot) != "" {
 		autosavePath = project.AutosavePath(rt.DataRoot)
 	}
+	settingsPath := strings.TrimSpace(rt.SettingsPath)
+	if settingsPath == "" && strings.TrimSpace(rt.DataRoot) != "" {
+		settingsPath = settings.FilePath(rt.DataRoot)
+	}
 
 	s := &ShellState{
 		env: shellEnv{
@@ -201,7 +205,7 @@ func NewShellState(cfg ShellConfig) *ShellState {
 			dataRoot:      rt.DataRoot,
 			cacheDir:      rt.CacheDir,
 			logsDir:       rt.LogsDir,
-			settingsPath:  rt.SettingsPath,
+			settingsPath:  settingsPath,
 			setup:         rt.Setup,
 			updater:       rt.Updater,
 			saveSettings:  rt.SaveSettings,

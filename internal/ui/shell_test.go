@@ -687,3 +687,26 @@ func TestShellUI_ClearUnusedCachePreservesActiveWaveformFile(t *testing.T) {
 		t.Fatalf("expected orphan waveform cache to be deleted, got err=%v", err)
 	}
 }
+
+func TestShellStateDerivesSettingsPathFromDataRoot(t *testing.T) {
+	dataRoot := t.TempDir()
+	shell := NewShellState(ShellConfig{
+		Runtime: ShellRuntimeConfig{
+			DataRoot: dataRoot,
+			CacheDir: filepath.Join(dataRoot, "cache"),
+			Initial:  settings.Default(),
+		},
+	})
+	defer shell.Close()
+
+	projPath := filepath.Join(t.TempDir(), "demo.tinycut.json")
+	shell.recordRecentProject(projPath)
+
+	persisted, err := settings.Load(settings.FilePath(dataRoot))
+	if err != nil {
+		t.Fatalf("load persisted settings: %v", err)
+	}
+	if len(persisted.RecentProjects) != 1 || persisted.RecentProjects[0] != projPath {
+		t.Fatalf("expected persisted recent projects [%q], got %v", projPath, persisted.RecentProjects)
+	}
+}
