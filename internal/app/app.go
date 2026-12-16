@@ -39,7 +39,7 @@ const (
 )
 
 // Version is the application semantic version, overridden at build time via -ldflags.
-var Version = "0.1.1"
+var Version = "0.1.2"
 
 // Metadata describes runtime build identity for diagnostics and CLI version output.
 type Metadata struct {
